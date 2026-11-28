@@ -87,8 +87,21 @@ struct HubTopProjectRow: View {
                     .foregroundColor(Broadsheet.ink)
                     .frame(minWidth: 56, alignment: .trailing)
             }
-            .padding(.vertical, 7)
+            .padding(.top, 7)
+            .padding(.bottom, project.topModelsInlineSummary == nil ? 7 : 2)
             .background(hovered ? Broadsheet.ink.opacity(0.05) : Color.clear)
+            if let modelsLine = project.topModelsInlineSummary {
+                HStack {
+                    Text(modelsLine)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Broadsheet.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 28)
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 5)
+            }
             InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.35))
         }
         .onHover { hovered = $0 }
@@ -101,11 +114,20 @@ struct HubTopProjectRow: View {
                 .font(.system(size: 10, weight: .bold, design: theme.fonts.labelDesign))
                 .foregroundColor(c.accent)
                 .frame(width: 16, alignment: .leading)
-            Text(project.project)
-                .font(.system(size: 12, weight: .medium, design: theme.fonts.bodyDesign))
-                .foregroundColor(bg.primaryTextColor)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(project.project)
+                    .font(.system(size: 12, weight: .medium, design: theme.fonts.bodyDesign))
+                    .foregroundColor(bg.primaryTextColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let modelsLine = project.topModelsInlineSummary {
+                    Text(modelsLine)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(bg.secondaryTextColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
             Spacer()
             Text("\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")")
                 .font(.system(size: 10, design: theme.fonts.bodyDesign))
@@ -131,11 +153,15 @@ struct HubTopProjectRow: View {
     private var tooltip: String {
         let days = max(1, project.activeDays)
         let perDay = project.totalCost / Double(days)
-        return String(
+        let base = String(
             format: "%@ — %@ across %d active day%@ (avg %@/day)",
             project.project, Fmt.money(project.totalCost), project.activeDays,
             project.activeDays == 1 ? "" : "s", Fmt.money(perDay)
         )
+        if let modelsLine = project.topModelsInlineSummary {
+            return "\(base) · Models: \(modelsLine)"
+        }
+        return base
     }
 }
 

@@ -189,6 +189,19 @@ export {
   refreshKoshaRegistry,
 } from "./pricing.js";
 export { ensurePrivateDirectory, writePrivateFile } from "./private-files.js";
+export type {
+  ModelFamily,
+  ProjectModelEntryLike,
+  ProjectModelMixItem,
+  ProjectModelMixSummary,
+} from "./project-models.js";
+export {
+  classifyModelFamily,
+  computeMatchedModelTotals,
+  formatTopProjectModels,
+  projectMatchesModelFilter,
+  summarizeProjectModels,
+} from "./project-models.js";
 export {
   canonicalizeProjectName,
   projectMatchKey,

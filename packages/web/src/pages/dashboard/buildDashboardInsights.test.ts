@@ -290,7 +290,45 @@ describe("buildDashboardInsights", () => {
 
     expect(insights.topProjects[0]?.project).toBe("tokmeter");
     expect(insights.topProjects[0]?.sparkline).toEqual([10, 20, 30]);
+    expect(insights.topProjects[0]?.topModels).toEqual([]);
     expect(insights.kpis.find((kpi) => kpi.label === "Cache share")?.value).toBe("20%");
+  });
+
+  it("extracts deduplicated topModels ordered by cost for project insights", () => {
+    const data = createTokmeterData();
+    data.projects[0] = {
+      ...data.projects[0]!,
+      models: [
+        {
+          model: "gemini-carbon",
+          provider: "antigravity",
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 20_000,
+          cost: 1.5,
+          percentageOfTotal: 10,
+        },
+        {
+          model: "gpt-astra",
+          provider: "antigravity",
+          inputTokens: 1,
+          outputTokens: 1,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 5_000,
+          cost: 12.0,
+          percentageOfTotal: 80,
+        },
+      ],
+    };
+
+    const insights = buildDashboardInsights(data, createLiveData());
+    expect(insights.topProjects[0]?.topModels).toEqual(["gpt-astra", "gemini-carbon"]);
+    expect(insights.topProjects[0]?.modelCount).toBe(2);
   });
 
   it("only treats a daily entry dated today as today, and buckets today's records by hour", () => {

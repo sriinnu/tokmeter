@@ -1,3 +1,4 @@
+import { summarizeProjectModels } from "@sriinnu/tokmeter-core/project-models";
 import type {
   TokmeterDailyEntry,
   TokmeterData,
@@ -42,6 +43,7 @@ export interface DashboardProjectInsight {
   activeDays: number;
   lastUsed: number;
   modelCount: number;
+  topModels: string[];
   providerCount: number;
   recentCost: number;
   sparkline: number[];
@@ -327,6 +329,7 @@ function aggregateProviderInsights(projects: TokmeterProjectSummary[]): Dashboar
 
 function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectInsight {
   const recentBreakdown = project.dailyBreakdown.slice(-SPARKLINE_WINDOW_DAYS);
+  const topModels = summarizeProjectModels(project).items.map((item) => item.model);
 
   return {
     project: project.project,
@@ -334,7 +337,8 @@ function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectI
     totalTokens: project.totalTokens,
     activeDays: project.activeDays,
     lastUsed: project.lastUsed,
-    modelCount: project.models.length,
+    modelCount: topModels.length || project.models.length,
+    topModels,
     providerCount: project.providers.length,
     recentCost: recentBreakdown.reduce((sum, entry) => sum + entry.cost, 0),
     sparkline: recentBreakdown.map((entry) => entry.cost || entry.totalTokens),

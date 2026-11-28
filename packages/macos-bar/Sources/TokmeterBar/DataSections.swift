@@ -560,12 +560,67 @@ struct SessionsSection: View {
 
         private var c: ThemeColors { theme.colors }
         private var agents: [ProjectAgent] { session.agents }
-        private var isShared: Bool { agents.count > 1 }
+        private var uniqueModels: [ProjectModelSummary] { session.uniqueModels }
+        private var showModelSplit: Bool { uniqueModels.count > 1 }
+        private var showAgentSplit: Bool { !showModelSplit && agents.count > 1 }
 
         /// Two colours can't tell five agents apart, so they fade by rank.
         private func agentColor(_ index: Int) -> Color {
             let base = index % 2 == 0 ? c.secondary : c.warm
             return base.opacity(max(0.45, 1 - Double(index / 2) * 0.3))
+        }
+
+        /// Assign a theme-harmonized family color to each model in the codebase split bar.
+        private func modelColor(_ model: String, rank: Int) -> Color {
+            let lower = model.lowercased()
+            let base: Color
+            if lower.contains("claude") || lower.hasPrefix("opus") || lower.hasPrefix("sonnet") || lower.hasPrefix("haiku") {
+                base = c.warm
+            } else if lower.contains("gpt") || lower.contains("codex") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") {
+                base = c.secondary
+            } else if lower.contains("gemini") {
+                base = c.primary
+            } else if lower.contains("deepseek") || lower.contains("qwen") || lower.contains("kimi") {
+                base = c.accent
+            } else {
+                base = rank % 2 == 0 ? c.secondary : c.warm
+            }
+            return base.opacity(max(0.55, 1 - Double(rank / 2) * 0.18))
+        }
+
+        /// Multi-model split for the codebase, even when a single multi-model harness ran all of them.
+        private var modelSplit: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                GeometryReader { geo in
+                    let gaps = CGFloat(uniqueModels.count - 1) * 2
+                    HStack(spacing: 2) {
+                        ForEach(Array(zip(uniqueModels, uniqueModels.shares).enumerated()), id: \.element.0.id) { index, pair in
+                            Capsule().fill(modelColor(pair.0.model, rank: index))
+                                .frame(width: safeDim((geo.size.width - gaps) * CGFloat(pair.1), floor: 2))
+                        }
+                    }
+                }
+                .frame(height: 4)
+                HStack(spacing: 8) {
+                    ForEach(Array(uniqueModels.prefix(3).enumerated()), id: \.element.id) { index, item in
+                        HStack(spacing: 3) {
+                            Circle()
+                                .fill(modelColor(item.model, rank: index))
+                                .frame(width: 5.5, height: 5.5)
+                            Text("\(item.model) \(item.legendAmount)")
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    if uniqueModels.count > 3 { Text("+\(uniqueModels.count - 3)").fixedSize() }
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundColor(theme.backgroundMode.secondaryTextColor)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(uniqueModels.map { "\($0.model) \($0.legendAmount)" }.joined(separator: ", "))
         }
 
         /// The split of a shared project: a bar, then who did what.
@@ -621,6 +676,13 @@ struct SessionsSection: View {
             .padding(.leading, 8)
         }
 
+        private var singleModelSubtitle: String {
+            if uniqueModels.count == 1 {
+                return "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
+            }
+            return "\(Fmt.number(session.totalTokens)) tokens today"
+        }
+
         private var standardRow: some View {
             HStack(spacing: 10) {
                 Circle().fill(c.secondary).frame(width: 6, height: 6)
@@ -630,14 +692,22 @@ struct SessionsSection: View {
                         .foregroundColor(theme.backgroundMode.primaryTextColor)
                         .lineLimit(1)
                         .help(session.project)
-                    Text("\(Fmt.number(session.totalTokens)) tokens today")
+                    Text(singleModelSubtitle)
                         .font(.system(size: 10, design: theme.fonts.bodyDesign))
                         .foregroundColor(theme.backgroundMode.secondaryTextColor)
+                        .lineLimit(1)
                 }
                 Spacer()
-                Text(Fmt.money(session.totalCost))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(theme.costInk)
+                HStack(spacing: 4) {
+                    Text(Fmt.money(session.totalCost))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundColor(theme.costInk)
+                    if !session.agentModels.isEmpty {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(theme.backgroundMode.secondaryTextColor.opacity(0.75))
+                    }
+                }
             }
         }
 
@@ -656,10 +726,16 @@ struct SessionsSection: View {
                         .font(.system(size: 13, weight: .heavy, design: .serif))
                         .monospacedDigit()
                         .foregroundColor(Broadsheet.ink)
+                    if !session.agentModels.isEmpty {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(Broadsheet.muted)
+                    }
                 }
-                Text("\(Fmt.number(session.totalTokens)) tokens today")
+                Text(singleModelSubtitle)
                     .font(.system(size: 10.5))
                     .foregroundColor(Broadsheet.muted)
+                    .lineLimit(1)
             }
             .accessibilityElement(children: .combine)
         }
@@ -671,7 +747,7 @@ struct SessionsSection: View {
                         SkinProjectRow(skin: skin, project: session, theme: theme)
                     } else if theme == .paper { broadsheetRow } else { standardRow }
                 }
-                if isShared { agentSplit }
+                if showModelSplit { modelSplit } else if showAgentSplit { agentSplit }
                 if expanded { expandedModels }
             }
             .contentShape(Rectangle())

@@ -156,6 +156,7 @@ describe("MCP input bounds", () => {
 
   it.each([
     ["tokmeter_models", { limit: 0 }],
+    ["tokmeter_projects", { model: "x".repeat(257) }],
     ["tokmeter_search", { model: "x".repeat(513) }],
     ["tokmeter_search", { min_cost: -1 }],
     ["tokmeter_receipt", { style: "invalid-style" }],

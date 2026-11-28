@@ -73,9 +73,9 @@ Accepts `scope`, `project` and `providers` filters.
 
 ### tokmeter_projects
 
-Show per-project token usage breakdown — cost, tokens, active days, models used, and date range. Use this to see which projects are consuming the most AI resources.
+Show per-project token usage breakdown — cost, tokens, active days, top models, providers, and date range. Use this to see which projects are consuming the most AI resources or find projects using a specific model.
 
-Accepts `scope`, `project`, `providers` and `limit` filters.
+Accepts `scope`, `project`, `providers`, `model` and `limit` filters.
 
 ### tokmeter_search
 

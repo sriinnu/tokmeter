@@ -7,6 +7,7 @@ import { DataGate } from "../../components/DataGate.js";
 import { EstimateNote } from "../../components/EstimateNote.js";
 import { KpiTile } from "../../components/KpiTile.js";
 import { PageHeader } from "../../components/PageHeader.js";
+import { ProjectModelMix } from "../../components/ProjectModelMix.js";
 import { EmptyState } from "../../components/states.js";
 import { TokenComposition } from "../../components/TokenComposition.js";
 import { Button } from "../../components/ui/button.js";
@@ -149,6 +150,11 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
           </div>
         </CardHeader>
         <CardContent className="px-0 pb-1 sm:px-0">
+          {project.models.length > 1 && (
+            <div className="border-b px-4 pb-3 sm:px-5">
+              <ProjectModelMix project={project} showLeverageCallout maxPills={6} />
+            </div>
+          )}
           <ModelTable models={project.models} shareBase={project.totalCost} />
         </CardContent>
       </Card>

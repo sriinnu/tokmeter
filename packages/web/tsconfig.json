@@ -8,6 +8,7 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "paths": {
       "@sriinnu/tokmeter-core": ["../core/dist/index.d.ts"],
+      "@sriinnu/tokmeter-core/project-models": ["../core/dist/project-models.d.ts"],
       "@sriinnu/tokmeter-core/project-name": ["../core/dist/project-name.d.ts"]
     }
   },
