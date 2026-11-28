@@ -145,6 +145,30 @@ final class BarFixesTests: XCTestCase {
         let older = try JSONDecoder().decode(ProjectData.self, from: Data(
             #"{"project":"old","totalCost":1,"totalTokens":1,"activeDays":1,"lastUsed":1}"#.utf8))
         XCTAssertTrue(older.agents.isEmpty)
+        XCTAssertTrue(older.uniqueModels.isEmpty)
+    }
+
+    func testProjectUniqueModelsDeduplicatesAcrossHarnessesAndHandlesFreeAndSynthetic() throws {
+        let json = #"""
+        {"project":"tokmeter","totalCost":18.7,"totalTokens":55400000,"activeDays":4,"lastUsed":1,
+         "providers":[{"provider":"antigravity","totalTokens":54200000,"cost":18.7,"models":[],"percentageOfTotal":1}],
+         "models":[
+           {"provider":"claude-code","model":"<synthetic>","totalTokens":0,"cost":0},
+           {"provider":"antigravity","model":"gpt-astra","totalTokens":7100000,"cost":14.2},
+           {"provider":"antigravity","model":"gpt-oss","totalTokens":12400000,"cost":3.1},
+           {"provider":"antigravity","model":"gemini-carbon","totalTokens":34700000,"cost":1.4},
+           {"provider":"opencode","model":"deepseek-flash-free","totalTokens":1200000,"cost":0},
+           {"provider":"claude-code","model":"gpt-astra@vertex","totalTokens":500000,"cost":0.8}
+         ]}
+        """#
+        let project = try JSONDecoder().decode(ProjectData.self, from: Data(json.utf8))
+        let unique = project.uniqueModels
+        XCTAssertEqual(unique.map(\.model), ["gpt-astra", "gpt-oss", "gemini-carbon", "deepseek-flash-free"])
+        XCTAssertEqual(unique[0].cost, 15.0, accuracy: 0.0001)
+        XCTAssertEqual(unique[0].providers, ["antigravity", "claude-code"])
+        XCTAssertEqual(unique[3].legendAmount, "1.2M tok")
+        XCTAssertEqual(project.topModelsInlineSummary, "gpt-astra, gpt-oss, gemini-carbon +1")
+        XCTAssertEqual(unique.shares.reduce(0, +), 1.0, accuracy: 0.0001)
     }
 
     func testRateCardExplainsItsPriceFlags() throws {

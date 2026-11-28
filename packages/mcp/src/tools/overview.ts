@@ -4,6 +4,11 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  computeMatchedModelTotals,
+  projectMatchesModelFilter,
+  summarizeProjectModels,
+} from "@sriinnu/tokmeter";
+import {
   barChart,
   fmtCost,
   fmtDate,
@@ -12,6 +17,7 @@ import {
   formatTable,
   getScopedView,
   header,
+  ModelFilter,
   noDataMessage,
   ProjectFilter,
   ProvidersArray,
@@ -198,18 +204,22 @@ export function registerOverviewTools(server: McpServer): void {
   // ────────────────────────────────────────────
   server.tool(
     "tokmeter_projects",
-    "Show per-project token usage breakdown — cost, tokens, active days, models used, and date range. " +
-      "Use this to see which projects are consuming the most AI resources.",
+    "Show per-project token usage breakdown — cost, tokens, active days, top models, providers, and date range. " +
+      "Use this to see which projects are consuming the most AI resources or find projects using a specific model.",
     {
       scope: ScopeEnum,
       project: ProjectFilter,
       providers: ProvidersArray,
+      model: ModelFilter,
       limit: ResultLimit.describe("Max projects to show (default: 20)"),
     },
     READ_ONLY_TOOL,
     async (params) => {
       const view = await getScopedView(params);
-      const projects = view.projects;
+      const modelNeedle = params.model?.trim() || undefined;
+      const projects = modelNeedle
+        ? view.projects.filter((p) => projectMatchesModelFilter(p, modelNeedle))
+        : view.projects;
 
       if (projects.length === 0) {
         return {
@@ -224,7 +234,7 @@ export function registerOverviewTools(server: McpServer): void {
 
       const lines = [
         header("PROJECTS"),
-        `  Scope: ${view.label}  │  ${projects.length} project(s)  │  Total: ${fmtCost(totalCost)}`,
+        `  Scope: ${view.label}  │  ${projects.length} project(s)${modelNeedle ? ` (model ~ "${modelNeedle}")` : ""}  │  Total: ${fmtCost(totalCost)}`,
         separator(),
         "",
       ];
@@ -232,11 +242,31 @@ export function registerOverviewTools(server: McpServer): void {
       for (const p of shown) {
         const share = totalCost > 0 ? (p.totalCost / totalCost) * 100 : 0;
         const bar = barChart(p.totalCost, maxCost, 20);
+        const mix = summarizeProjectModels(p);
+        const providerNames = p.providers.map((x) => x.provider).join(", ") || "—";
+        const topModels = mix.items
+          .slice(0, 5)
+          .map(
+            (m) => `${m.model} (${m.isFree ? "free" : fmtCost(m.cost)}, ${fmtNum(m.totalTokens)})`
+          )
+          .join(", ");
+        const overflow = mix.items.length > 5 ? ` +${mix.items.length - 5} more` : "";
+        lines.push(`  ${p.project} [${providerNames}]`);
+        if (modelNeedle) {
+          const matched = computeMatchedModelTotals(p, modelNeedle);
+          lines.push(
+            `    Model match (${modelNeedle}): ${fmtCost(matched.cost)}  │  Tokens: ${fmtNum(matched.totalTokens)}`
+          );
+        }
         lines.push(
-          `  ${p.project}`,
           `    Cost: ${fmtCost(p.totalCost)}  │  Share: ${fmtPct(share)}  │  Tokens: ${fmtNum(p.totalTokens)}`,
-          `    Active: ${p.activeDays} days  │  Models: ${p.models.length}  │  Providers: ${p.providers.length}`,
-          `    Range: ${fmtDate(p.firstUsed)} → ${fmtDate(p.lastUsed)}`,
+          `    Models (${mix.items.length}): ${topModels ? `${topModels}${overflow}` : "—"}`
+        );
+        if (mix.leverageNote) {
+          lines.push(`    Mix note: ${mix.leverageNote}`);
+        }
+        lines.push(
+          `    Active: ${p.activeDays} days  │  Range: ${fmtDate(p.firstUsed)} → ${fmtDate(p.lastUsed)}`,
           `    ${bar}  ${fmtCost(p.totalCost)}`,
           ""
         );

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Per-project model mix & orchestration visibility (Option B + C)**:
+  - **Shared core helper (`packages/core/src/project-models.ts`)**: deduplicates multi-harness models per project, classifies model families, detects Spend-vs-Volume orchestration divergence (`>= 15%`), and provides model filtering + matched slice totals.
+  - **macOS Menubar Bar & Hub**: renders the proportional model split bar and inline legend (`model $cost`) whenever multiple models touched a codebase—even inside a single multi-model harness like Antigravity—alongside single-model inline subtitles, expand chevrons, and top models in Hub project rows.
+  - **Web Dashboard**: adds `ProjectModelMix` pills + dual Spend ($) / Volume (Tokens) divergence bars on `ProjectsPage`, `ProjectDetailPage`, and top model names on `TopProjectsCard`, plus a **Model** filter dropdown alongside Provider filtering.
+  - **CLI & MCP**: updates `tokmeter projects` and `tokmeter_projects` to show top model names inline instead of bare counts and adds `--model` / `model` filtering.
+
 ## [1.26.0] - 2026-11-27
 
 ### Added

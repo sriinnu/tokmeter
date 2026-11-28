@@ -14,6 +14,10 @@
     "./project-name": {
       "types": "./dist/project-name.d.ts",
       "import": "./dist/project-name.js"
+    },
+    "./project-models": {
+      "types": "./dist/project-models.d.ts",
+      "import": "./dist/project-models.js"
     }
   },
   "files": [

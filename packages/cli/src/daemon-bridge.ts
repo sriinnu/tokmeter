@@ -2,7 +2,12 @@
  * Fast path for CLI read commands via the warm singleton daemon.
  */
 
-import { fetchDaemonJson, type TokmeterSummary } from "@sriinnu/tokmeter";
+import {
+  fetchDaemonJson,
+  type ProjectSummary,
+  projectMatchesModelFilter,
+  type TokmeterSummary,
+} from "@sriinnu/tokmeter";
 import {
   buildDaemonReadQuery,
   DAEMON_READ_ENDPOINTS,
@@ -48,9 +53,13 @@ export async function tryServeFromDaemon(
 
   if (res.ok) {
     if (args.json) {
-      console.log(JSON.stringify(res.data, null, 2));
+      const payload =
+        command === "projects" && args.model && Array.isArray(res.data)
+          ? (res.data as ProjectSummary[]).filter((p) => projectMatchesModelFilter(p, args.model))
+          : res.data;
+      console.log(JSON.stringify(payload, null, 2));
     } else {
-      printSummaryTables(command, res.data as TokmeterSummary);
+      printSummaryTables(command, res.data as TokmeterSummary, { model: args.model });
     }
     return true;
   }

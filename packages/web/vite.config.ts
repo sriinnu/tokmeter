@@ -211,6 +211,10 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: [
       {
+        find: "@sriinnu/tokmeter-core/project-models",
+        replacement: resolve(__dirname, "../core/src/project-models.ts"),
+      },
+      {
         find: "@sriinnu/tokmeter-core/project-name",
         replacement: resolve(__dirname, "../core/src/project-name.ts"),
       },

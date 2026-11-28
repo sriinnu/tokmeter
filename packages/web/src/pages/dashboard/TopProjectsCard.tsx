@@ -65,10 +65,18 @@ export function TopProjectsCard({ insights }: { insights: DashboardInsights }) {
                     >
                       {p.project}
                     </Link>
-                    <div className="text-xs text-muted-foreground">
-                      {p.modelCount} model{p.modelCount === 1 ? "" : "s"} · {p.activeDays} active
-                      day
-                      {p.activeDays === 1 ? "" : "s"}
+                    <div className="truncate text-xs text-muted-foreground">
+                      {p.topModels.length > 0 ? (
+                        <span className="font-mono" title={p.topModels.join(", ")}>
+                          {p.topModels.slice(0, 3).join(", ")}
+                          {p.topModels.length > 3 ? ` +${p.topModels.length - 3}` : ""}
+                        </span>
+                      ) : (
+                        <>
+                          {p.modelCount} model{p.modelCount === 1 ? "" : "s"}
+                        </>
+                      )}{" "}
+                      · {p.activeDays} active day{p.activeDays === 1 ? "" : "s"}
                     </div>
                   </TableCell>
                   <TableCell className="num text-right font-medium">

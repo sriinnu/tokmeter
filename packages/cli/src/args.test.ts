@@ -131,5 +131,9 @@ describe("parseArgs", () => {
     const barArgs = parseArgs(["node", "tokmeter", "bar", "--format", "waybar"]);
     expect(barArgs.command).toBe("bar");
     expect(barArgs.barFormat).toBe("waybar");
+
+    const projArgs = parseArgs(["node", "tokmeter", "projects", "--model", "gpt-astra"]);
+    expect(projArgs.command).toBe("projects");
+    expect(projArgs.model).toBe("gpt-astra");
   });
 });

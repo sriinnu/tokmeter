@@ -2,11 +2,14 @@
  * tokmeter CLI numeric/currency formatters and table renderers.
  */
 
-import type {
-  ModelSummary,
-  ProjectSummary,
-  TokmeterCore,
-  TokmeterSummary,
+import {
+  computeMatchedModelTotals,
+  formatTopProjectModels,
+  type ModelSummary,
+  type ProjectSummary,
+  projectMatchesModelFilter,
+  type TokmeterCore,
+  type TokmeterSummary,
 } from "@sriinnu/tokmeter";
 import Table from "cli-table3";
 
@@ -20,21 +23,36 @@ export function formatCost(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export function renderProjectsTable(projects: ProjectSummary[]): void {
+export function renderProjectsTable(projects: ProjectSummary[], modelFilter?: string): void {
+  const needle = modelFilter?.trim() || undefined;
+  const rows = needle ? projects.filter((p) => projectMatchesModelFilter(p, needle)) : projects;
   const table = new Table({
-    head: ["Project", "Tokens", "Cost", "Models", "Providers", "Active Days"],
-    colWidths: [25, 12, 10, 8, 10, 12],
+    head: ["Project", "Tokens", "Cost", "Top Models", "Providers", "Days"],
+    colWidths: [22, 14, 16, 32, 16, 6],
   });
 
-  for (const p of projects) {
-    table.push([
-      p.project,
-      formatNumber(p.totalTokens),
-      formatCost(p.totalCost),
-      p.models.length.toString(),
-      p.providers.length.toString(),
-      p.activeDays.toString(),
-    ]);
+  for (const p of rows) {
+    const providerList = p.providers.map((pr) => pr.provider).join(", ") || "—";
+    if (needle) {
+      const matched = computeMatchedModelTotals(p, needle);
+      table.push([
+        p.project,
+        `${formatNumber(matched.totalTokens)} (${formatNumber(p.totalTokens)})`,
+        `${formatCost(matched.cost)} (${formatCost(p.totalCost)})`,
+        formatTopProjectModels(p, 3),
+        providerList,
+        p.activeDays.toString(),
+      ]);
+    } else {
+      table.push([
+        p.project,
+        formatNumber(p.totalTokens),
+        formatCost(p.totalCost),
+        formatTopProjectModels(p, 3),
+        providerList,
+        p.activeDays.toString(),
+      ]);
+    }
   }
   console.log(table.toString());
 }
@@ -103,7 +121,11 @@ export function renderStats(stats: ReturnType<TokmeterCore["getStats"]>): void {
   console.log(table.toString());
 }
 
-export function printSummaryTables(command: string, summary: TokmeterSummary): void {
+export function printSummaryTables(
+  command: string,
+  summary: TokmeterSummary,
+  opts?: { model?: string }
+): void {
   if (summary.stats.totalRecords === 0) {
     console.log("No token usage data found.");
     console.log("\nMake sure you have session files from supported AI coding agents:");
@@ -123,14 +145,14 @@ export function printSummaryTables(command: string, summary: TokmeterSummary): v
       renderDailyTable(summary.daily);
       break;
     case "projects":
-      renderProjectsTable(summary.projects);
+      renderProjectsTable(summary.projects, opts?.model);
       break;
     case "stats":
       renderStats(summary.stats);
       break;
     default: {
       const stats = summary.stats;
-      renderProjectsTable(summary.projects);
+      renderProjectsTable(summary.projects, opts?.model);
       console.log(
         `\nTotal: ${formatNumber(stats.totalTokens)} tokens | ${formatCost(stats.totalCost)} | ${stats.activeDays} active days`
       );

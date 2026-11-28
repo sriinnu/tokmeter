@@ -373,6 +373,13 @@ export const ProjectFilter = z
   .optional()
   .describe("Filter by project name/path substring");
 
+export const ModelFilter = z
+  .string()
+  .trim()
+  .max(256)
+  .optional()
+  .describe("Filter by model name substring (e.g. 'gpt-astra', 'claude-opus')");
+
 export const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD");
 export const SinceDate = IsoDate.optional().describe(
   "Start date (YYYY-MM-DD) for custom date range"

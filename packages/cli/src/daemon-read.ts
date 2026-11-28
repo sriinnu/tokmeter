@@ -26,6 +26,7 @@ export const DAEMON_READ_ENDPOINTS: Record<string, string> = {
 export interface DaemonReadArgs {
   providers?: ProviderId[];
   project?: string;
+  model?: string;
   since?: string;
   until?: string;
   today?: boolean;

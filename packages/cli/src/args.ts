@@ -83,6 +83,7 @@ export interface CliArgs extends ScanOptions {
   gitDir?: string;
   barFormat?: "plain" | "ansi" | "tmux" | "starship" | "waybar" | "polybar" | "powershell" | "json";
   barSnippet?: "tmux" | "starship" | "waybar" | "polybar" | "zsh" | "fish" | "powershell";
+  model?: string;
 }
 
 export const PROVIDER_FLAG_MAP: Record<string, ProviderId> = {
@@ -258,6 +259,7 @@ Digest Options:
 
 Other Filters:
   --project NAME  Filter by project name substring
+  --model NAME    Filter projects by model name substring (e.g. gpt-astra)
   --claude        Only Claude Code
   --opencode      Only OpenCode
   --codex         Only Codex CLI
@@ -389,6 +391,13 @@ export function parseArgs(argv: string[]): CliArgs {
         args.project = rest[++i];
         if (!args.project) {
           console.error("Error: --project requires a name argument");
+          process.exit(1);
+        }
+        break;
+      case "--model":
+        args.model = rest[++i];
+        if (!args.model) {
+          console.error("Error: --model requires a model name argument");
           process.exit(1);
         }
         break;

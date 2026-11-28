@@ -205,8 +205,51 @@ struct ProjectData: Codable, Identifiable {
     /// two rows, because the two can bill differently.
     var agentModels: [ProjectAgentModel] {
         (models ?? [])
+            .filter { !Fmt.isEmptySynthetic(model: $0.model, tokens: $0.totalTokens, cost: $0.cost) }
             .filter { $0.cost > 0 || $0.totalTokens > 0 }
             .sorted { ($0.cost, $0.totalTokens) > ($1.cost, $1.totalTokens) }
+    }
+
+    /// Deduplicated models across all agents inside this project, ordered by cost
+    /// then tokens. Lets a single multi-model harness (e.g. Antigravity running
+    /// Claude, GPT, and Gemini on the same codebase) show its model mix inline.
+    var uniqueModels: [ProjectModelSummary] {
+        var order: [String] = []
+        var byName: [String: (raw: String, tokens: Int, cost: Double, providers: [String])] = [:]
+        for row in agentModels {
+            let short = Fmt.rowModelName(row.model)
+            if var cur = byName[short] {
+                cur.tokens += row.totalTokens
+                cur.cost += row.cost
+                if !cur.providers.contains(row.provider) {
+                    cur.providers.append(row.provider)
+                }
+                byName[short] = cur
+            } else {
+                order.append(short)
+                byName[short] = (row.model, row.totalTokens, row.cost, [row.provider])
+            }
+        }
+        return order.compactMap { short in
+            guard let cur = byName[short] else { return nil }
+            return ProjectModelSummary(
+                model: short,
+                rawModel: cur.raw,
+                totalTokens: cur.tokens,
+                cost: cur.cost,
+                providers: cur.providers
+            )
+        }
+        .sorted { ($0.cost, $0.totalTokens, $1.model) > ($1.cost, $1.totalTokens, $0.model) }
+    }
+
+    /// Compact inline model summary ("gpt-astra, gpt-oss, gemini-carbon +1").
+    var topModelsInlineSummary: String? {
+        let items = uniqueModels
+        guard !items.isEmpty else { return nil }
+        let shown = items.prefix(3).map(\.model)
+        let overflow = items.count - shown.count
+        return overflow > 0 ? "\(shown.joined(separator: ", ")) +\(overflow)" : shown.joined(separator: ", ")
     }
 }
 
@@ -231,8 +274,31 @@ struct ProjectAgentModel: Codable, Equatable, Identifiable {
     var id: String { "\(provider)::\(model)" }
 }
 
+struct ProjectModelSummary: Equatable, Identifiable {
+    let model: String
+    let rawModel: String
+    let totalTokens: Int
+    let cost: Double
+    let providers: [String]
+    var id: String { model }
+
+    var legendAmount: String {
+        cost > 0 ? Fmt.cost(cost) : "\(Fmt.number(totalTokens)) tok"
+    }
+}
+
 extension Array where Element == ProjectAgent {
     /// Each agent's share of the bar: by cost, or by tokens when nothing cost anything.
+    var shares: [Double] {
+        let cost = reduce(0) { $0 + $1.cost }
+        if cost > 0 { return map { $0.cost / cost } }
+        let tokens = reduce(0) { $0 + $1.totalTokens }
+        return tokens > 0 ? map { Double($0.totalTokens) / Double(tokens) } : map { _ in 0 }
+    }
+}
+
+extension Array where Element == ProjectModelSummary {
+    /// Each model's share of the bar: by cost, or by tokens when nothing cost anything.
     var shares: [Double] {
         let cost = reduce(0) { $0 + $1.cost }
         if cost > 0 { return map { $0.cost / cost } }

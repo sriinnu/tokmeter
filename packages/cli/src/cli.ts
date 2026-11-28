@@ -14,7 +14,12 @@ process.on("uncaughtException", (error) => {
 });
 
 import { homedir } from "node:os";
-import { localDateKey, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter";
+import {
+  localDateKey,
+  projectMatchesModelFilter,
+  sanitizeDataLabel,
+  TokmeterCore,
+} from "@sriinnu/tokmeter";
 import Table from "cli-table3";
 import { olderThanToIsoCutoff, parseArgs } from "./args.js";
 import { runBar } from "./commands/bar.js";
@@ -462,9 +467,13 @@ async function main() {
       case "daily":
         console.log(JSON.stringify(summary.daily, null, 2));
         break;
-      case "projects":
-        console.log(JSON.stringify(summary.projects, null, 2));
+      case "projects": {
+        const projects = args.model
+          ? summary.projects.filter((p) => projectMatchesModelFilter(p, args.model))
+          : summary.projects;
+        console.log(JSON.stringify(projects, null, 2));
         break;
+      }
       case "stats":
         console.log(JSON.stringify(summary.stats, null, 2));
         break;
@@ -474,7 +483,7 @@ async function main() {
     return;
   }
 
-  printSummaryTables(reportCmd, summary);
+  printSummaryTables(reportCmd, summary, { model: args.model });
 }
 
 main().catch((err) => {
