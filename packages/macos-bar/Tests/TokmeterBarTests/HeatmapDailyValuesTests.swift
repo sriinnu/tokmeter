@@ -5,6 +5,35 @@ import XCTest
 
 final class HeatmapDailyValuesTests: XCTestCase {
     @MainActor
+    func testSameTotalReloadInvalidatesOpenActivityQueries() {
+        let loader = TokmeterLoader(startPolling: false)
+        let day = DailyUsage(date: "2026-11-26", tokens: 150, cost: 1)
+        let revision = Date(timeIntervalSince1970: 1_795_760_000)
+        let filter = HubActivityFilter(project: "", provider: "codex")
+        var queries: [[HubActivityQuery]] = []
+
+        loader.allDaily = [day]
+        let observation = loader.$lastSuccessfulFetchAt.sink { fetchedAt in
+            // Model both the year and an open historical selection.
+            queries.append(["2026-11-29", day.date].map {
+                HubActivityQuery(filter: filter, date: $0, lastSuccessfulFetchAt: fetchedAt)
+            })
+        }
+        defer { observation.cancel() }
+
+        loader.lastSuccessfulFetchAt = revision
+        loader.lastSuccessfulFetchAt = revision.addingTimeInterval(30)
+
+        XCTAssertEqual(loader.allDaily, [day])
+        XCTAssertEqual(queries.count, 3)
+        for (prior, current) in zip(queries[1], queries[2]) {
+            XCTAssertEqual(prior.date, current.date)
+            XCTAssertEqual(prior.filter, current.filter)
+            XCTAssertNotEqual(prior, current)
+        }
+    }
+
+    @MainActor
     func testDailyValuesDisclosureFitsNarrowHubAndOffersNativeRowNavigation() throws {
         for theme in [AppTheme.terminal, .glass] {
             let model = ExpansionModel()

@@ -7,7 +7,7 @@ import Foundation
 
 // MARK: - View models (UI consumes these)
 
-struct DailyUsage: Identifiable, Hashable {
+struct DailyUsage: Identifiable, Equatable {
     // Use the date string as the stable ID — a fresh fetch that returns the
     // same days should reuse the existing SwiftUI rows (prevents Chart + row
     // re-renders on every 30s poll).

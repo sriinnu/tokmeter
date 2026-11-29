@@ -47,32 +47,34 @@ struct HubActivityRow: Decodable, Identifiable {
     var id: String { name }
 }
 
-private struct ActivityFilter: Hashable {
+struct HubActivityFilter: Hashable {
     var project = ""
     var provider = ""
 
     var isEmpty: Bool { project.isEmpty && provider.isEmpty }
 }
 
-private struct ActivityQuery: Hashable {
-    let filter: ActivityFilter
+struct HubActivityQuery: Hashable {
+    let filter: HubActivityFilter
     let date: String
-    let latest: DailyUsage?
+    // Attribution can change on a ledger refresh without changing day totals.
+    let lastSuccessfulFetchAt: Date?
 }
 
 struct HubActivityCard: View {
     let daily: [DailyUsage]
+    let lastSuccessfulFetchAt: Date?
     let theme: AppTheme
 
     @State private var metric: HubActivityMetric = .tokens
-    @State private var filter = ActivityFilter()
+    @State private var filter = HubActivityFilter()
     @State private var selectedDay: String?
-    @State private var seriesScope: ActivityFilter?
+    @State private var seriesScope: HubActivityFilter?
     @State private var series: HubActivityResponse?
     @State private var seriesFailed = false
     @State private var projects: [String] = []
     @State private var providers: [String] = []
-    @State private var detailScope: ActivityQuery?
+    @State private var detailScope: HubActivityQuery?
     @State private var detail: HubActivityDay?
     @State private var detailFailed = false
 
@@ -81,10 +83,8 @@ struct HubActivityCard: View {
     var body: some View {
         let now = Date()
         let today = LocalDay.todayKey(now)
-        let seriesQuery = ActivityQuery(filter: filter, date: today, latest: daily.last)
-        let detailQuery = selectedDay.map { date in
-            ActivityQuery(filter: filter, date: date, latest: date == today ? daily.last : nil)
-        }
+        let seriesQuery = query(for: today)
+        let detailQuery = selectedDay.map(query(for:))
 
         HubCard(theme: theme) {
             VStack(alignment: .leading, spacing: 12) {
@@ -192,7 +192,11 @@ struct HubActivityCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func loadSeries(_ query: ActivityQuery, asOf now: Date) async {
+    private func query(for date: String) -> HubActivityQuery {
+        HubActivityQuery(filter: filter, date: date, lastSuccessfulFetchAt: lastSuccessfulFetchAt)
+    }
+
+    private func loadSeries(_ query: HubActivityQuery, asOf now: Date) async {
         let calendar = Calendar(identifier: .gregorian)
         let firstDate = YearHeatmap.firstDay(today: calendar.startOfDay(for: now))
         do {
@@ -215,7 +219,7 @@ struct HubActivityCard: View {
         }
     }
 
-    private func loadDetail(_ query: ActivityQuery) async {
+    private func loadDetail(_ query: HubActivityQuery) async {
         do {
             let result = try await DaemonClient.shared.fetchHubActivity(
                 date: query.date,

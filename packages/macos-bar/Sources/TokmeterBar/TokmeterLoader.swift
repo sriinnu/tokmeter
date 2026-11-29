@@ -115,7 +115,7 @@ final class TokmeterLoader: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var recoveryTask: Task<Void, Never>?
     var recoveryAttempts = 0
-    var lastSuccessfulFetchAt: Date?
+    @Published var lastSuccessfulFetchAt: Date?
     var eventStream: DaemonEventStream?
 
     /// Debounce flag for the singleton daemon auto-start. Set true while a

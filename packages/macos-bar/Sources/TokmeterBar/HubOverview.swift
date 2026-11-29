@@ -54,7 +54,11 @@ struct HubOverviewPanel: View {
                 }
                 activityCard
                     .cascadeIn(delay: 0.26)
-                HubActivityCard(daily: loader.allDaily, theme: theme)
+                HubActivityCard(
+                    daily: loader.allDaily,
+                    lastSuccessfulFetchAt: loader.lastSuccessfulFetchAt,
+                    theme: theme
+                )
                     .cascadeIn(delay: 0.30)
                 if let comp = loader.crossToolComparison,
                    !comp.projections.isEmpty {
