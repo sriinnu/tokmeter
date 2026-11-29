@@ -17,6 +17,7 @@ import {
   computeRawProjectNamesFromState,
   computeStatsFromRecords,
   computeStatsFromState,
+  iterateAllDays,
 } from "./aggregate-consumers.js";
 import { aggregateRecordsByDay, type DailyAggregate, mergeDailyAggregate } from "./aggregates.js";
 import {
@@ -38,6 +39,7 @@ import {
 import { type CrossToolComparison, computeCrossToolComparison } from "./cross-tool.js";
 import { isBeforeToday, localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, priceCardsFor } from "./day-prices.js";
+import { computeHubActivity, type HubActivity, type HubActivityScope } from "./hub-activity.js";
 import { writeKoshaWishlist } from "./kosha-wishlist.js";
 import { computeModelRates, type ModelRatesResponse } from "./model-rates.js";
 import { createParsers } from "./parsers/index.js";
@@ -1272,6 +1274,19 @@ export class TokmeterCore {
       options,
       this.getAliases()
     );
+  }
+
+  getHubActivity(scope: HubActivityScope): HubActivity {
+    const aliases = this.getAliases();
+    const since = scope.date ?? scope.since;
+    const until = scope.date ?? scope.until;
+    // Keep date validation consistent with other aggregate reads.
+    createSummaryQuery({ since, until }, aliases);
+    return computeHubActivity(iterateAllDays(this.aggregates, this.todayAccumulator), aliases, {
+      ...scope,
+      since,
+      until,
+    });
   }
 
   /**

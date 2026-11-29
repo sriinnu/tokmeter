@@ -194,8 +194,10 @@ export function executeScopedRoute(
   scanDurationMs = 0
 ): ScopedRouteResult | null {
   const isScopedView = pathname === "/api/scoped-view";
+  const isHubActivity = pathname === "/api/hub-activity";
   const isScopedRoute =
     isScopedView ||
+    isHubActivity ||
     pathname === "/api/summary" ||
     pathname === "/api/stats" ||
     pathname === "/api/daily" ||
@@ -208,11 +210,21 @@ export function executeScopedRoute(
   if (parsed.error) {
     return { status: 400, body: { error: parsed.error } };
   }
-  if (!isScopedView && !parsed.hasScope) {
+  if (!isScopedView && !isHubActivity && !parsed.hasScope) {
     return null;
   }
 
   try {
+    if (isHubActivity) {
+      const params = new URL(url, "http://localhost").searchParams;
+      const date = params.get("date") || undefined;
+      const { since, until, project, providers } = parsed.options;
+      if (!date && (!since || !until)) {
+        return { status: 400, body: { error: "Specify date, or both since and until." } };
+      }
+      return { status: 200, body: core.getHubActivity({ date, since, until, project, providers }) };
+    }
+
     const records = core.getRecentRecords();
     const meta = {
       recordCount: records.length,

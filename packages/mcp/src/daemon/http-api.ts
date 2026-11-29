@@ -517,6 +517,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               "/api/today",
               "/api/statusline-context",
               "/api/bar-snapshot",
+              "/api/hub-activity",
               "/api/summary",
               "/api/live",
               "/api/projects",
