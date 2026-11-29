@@ -41,6 +41,8 @@ final class HeatmapDailyValuesTests: XCTestCase {
                 isARepeat: false, keyCode: 125))
             table.keyDown(with: down)
             XCTAssertEqual(table.selectedRow, 1)
+            _ = settle()
+            XCTAssertEqual(model.selectedDay, "2026-09-06")
 
             if let directory = ProcessInfo.processInfo.environment["TOKMETER_UI_QA_DIR"] {
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -63,6 +65,7 @@ final class HeatmapDailyValuesTests: XCTestCase {
 
 private final class ExpansionModel: ObservableObject {
     @Published var expanded = false
+    @Published var selectedDay: String?
 }
 
 private struct DailyValuesFixture: View {
@@ -75,7 +78,9 @@ private struct DailyValuesFixture: View {
     ]
 
     var body: some View {
-        HeatmapDailyValues(daily: daily, theme: theme, isExpanded: $model.expanded)
+        HeatmapDailyValues(daily: daily, theme: theme, isExpanded: $model.expanded) { day in
+            model.selectedDay = day
+        }
             .padding(12)
             .frame(width: 480)
             .fixedSize(horizontal: false, vertical: true)

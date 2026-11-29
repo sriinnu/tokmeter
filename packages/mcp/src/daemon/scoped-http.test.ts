@@ -271,6 +271,52 @@ describe("daemon scoped HTTP API & MCP delegation", () => {
     expect(parseDaemonScopeQuery("/api/stats?today=maybe").error).toMatch(/must be true or false/);
   });
 
+  it("serves sealed Hub activity by exact project and agent, without recent records", async () => {
+    const route = "/api/hub-activity";
+    const filter = "project=alpha-app&provider=codex";
+    const range = await fetchDaemonJson(`${route}?since=${D20}&until=${D20}&${filter}`, {
+      homeDir: home,
+    });
+    expect(range.ok).toBe(true);
+    expect(range.data).toMatchObject({
+      daily: [{ date: D20, totalTokens: 2200, cost: 20 }],
+      unavailableDates: [],
+      projects: ["alpha-app", "beta-svc"],
+      providers: ["claude-code", "codex"],
+      day: null,
+    });
+    const selected = await fetchDaemonJson(`${route}?date=${D20}&${filter}`, { homeDir: home });
+    expect(selected.ok).toBe(true);
+    expect(selected.data).toMatchObject({
+      day: {
+        date: D20,
+        totals: { totalTokens: 2200, inputTokens: 2000, outputTokens: 200, cost: 20 },
+        projects: [{ name: "alpha-app", totalTokens: 2200, cost: 20 }],
+        models: [{ name: "gpt-5", totalTokens: 2200, cost: 20 }],
+        providers: [{ name: "codex", totalTokens: 2200, cost: 20 }],
+      },
+    });
+
+    const invalid = await fetchDaemonJson(`${route}?date=2025-02-30`, { homeDir: home });
+    expect(invalid).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it("reconciles the live day drilldown with the calendar for the same scope", async () => {
+    const path = "/api/hub-activity?date=" + TODAY + "&provider=claude-code";
+    const result = await fetchDaemonJson(path, { homeDir: home });
+    expect(result.ok).toBe(true);
+    expect(result.data).toMatchObject({
+      daily: [{ date: TODAY, totalTokens: 150 }],
+      day: {
+        date: TODAY,
+        totals: { totalTokens: 150, inputTokens: 100, outputTokens: 50 },
+        projects: [{ name: "alpha/app", totalTokens: 150 }],
+        providers: [{ name: "claude-code", totalTokens: 150 }],
+        models: [{ name: "claude-sonnet-4-5", totalTokens: 150 }],
+      },
+    });
+  });
+
   it("serves scoped /api/stats, /api/daily, /api/models, /api/projects, /api/providers, /api/summary, and /api/scoped-view", async () => {
     const statsRes = await fetchDaemonJson<TokmeterStats>("/api/stats?providers=codex", {
       homeDir: home,

@@ -1,7 +1,7 @@
 // HubYearHeatmap.swift — GitHub-style 365-day activity grid for the Hub.
 //
 // Columns = weeks, rows = days-of-week (Mon..Sun). Color intensity maps to
-// daily cost on a log scale so a single big day doesn't wash the rest of
+// the selected usage measure on a log scale so a single big day doesn't wash the rest of
 // the year into the lowest bucket. Only the hovered cell animates after
 // initial render — 365 cells animating in unison would be GPU-loud.
 
@@ -11,7 +11,7 @@ import SwiftUI
 /// One row of month-letter labels above the grid for orientation. The grid
 /// stops at "today" so future cells aren't drawn empty.
 ///
-/// Color encoding: log10(cost + 1) normalized against the 95th percentile,
+/// Color encoding: log10(amount + 1) normalized against the 95th percentile,
 /// so a single outlier day doesn't crush the rest of the year into the
 /// lowest bucket. Empty days (no records) render as a muted background tint
 /// instead of pure black — keeps the grid visually continuous even on weeks
@@ -19,7 +19,11 @@ import SwiftUI
 struct YearHeatmap: View {
     let daily: [DailyUsage]
     let theme: AppTheme
+    let metric: HubActivityMetric
+    let unavailableDates: Set<String>
+    @Binding var selectedDay: String?
 
+    @FocusState private var gridFocused: Bool
     @State private var hovered: String?
     @State private var showDailyValues = false
     /// Cached grid + month-label keyed by `gridDateKey` (today's start-of-day
@@ -32,45 +36,39 @@ struct YearHeatmap: View {
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
 
-    /// Build a date→cost lookup once per render so cell rendering stays O(1).
-    private var costByDate: [String: Double] {
-        Dictionary(uniqueKeysWithValues: daily.map { ($0.date, $0.cost) })
-    }
-
-    /// Full per-day lookup for the hover tooltip (cost + tokens).
     private var dailyByDate: [String: DailyUsage] {
-        Dictionary(daily.map { ($0.date, $0) }, uniquingKeysWith: { _, b in b })
+        Dictionary(daily.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
     }
 
-    /// 95th-percentile clip on the log scale. Picks the visual ceiling so
-    /// most cells land in the readable middle of the gradient instead of
-    /// the lowest bucket. Falls back to 1.0 when the data is empty.
-    private var logCeiling: Double {
-        let positives = daily.map { log10(max(0, $0.cost) + 1) }.filter { $0 > 0 }
-        guard !positives.isEmpty else { return 1.0 }
-        let sorted = positives.sorted()
-        let idx = min(sorted.count - 1, Int(Double(sorted.count) * 0.95))
-        return max(0.01, sorted[idx])
+    /// Clip the scale at the 95th percentile so one spike doesn't flatten the year.
+    private func logCeiling(_ rows: [DailyUsage]) -> Double {
+        let sorted = rows.map { log10(max(0, metric.amount($0)) + 1) }.filter { $0 > 0 }.sorted()
+        guard !sorted.isEmpty else { return 1 }
+        let index = min(sorted.count - 1, Int(Double(sorted.count) * 0.95))
+        return max(0.01, sorted[index])
     }
 
-    /// 365 days back from today, Monday-aligned so column boundaries land on
-    /// week starts. Pure function — derived from `today` only.
+    static func firstDay(today: Date) -> Date {
+        Calendar(identifier: .gregorian).date(byAdding: .day, value: -364, to: today) ?? today
+    }
+
+    /// Monday-aligned grid with exactly 365 days and blank padding cells.
     private static func buildGrid(today: Date) -> [[Date?]] {
         let calendar = Calendar(identifier: .gregorian)
-        let weeksBack = 52
-        let dayBack = calendar.date(byAdding: .day, value: -weeksBack * 7, to: today) ?? today
-        let weekdayBack = calendar.component(.weekday, from: dayBack) // Sun=1..Sat=7
-        let mondayOffset = ((weekdayBack + 5) % 7) // Mon=0
-        let start = calendar.date(byAdding: .day, value: -mondayOffset, to: dayBack) ?? dayBack
+        let first = firstDay(today: today)
+        let mondayOffset = (calendar.component(.weekday, from: first) + 5) % 7
+        var cursor = calendar.date(byAdding: .day, value: -mondayOffset, to: first) ?? first
         var columns: [[Date?]] = []
-        var cursor = start
         while cursor <= today {
-            var col: [Date?] = []
+            var column: [Date?] = []
             for _ in 0..<7 {
-                col.append(cursor > today ? nil : cursor)
-                cursor = calendar.date(byAdding: .day, value: 1, to: cursor) ?? cursor
+                column.append(cursor < first || cursor > today ? nil : cursor)
+                guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else {
+                    return columns
+                }
+                cursor = next
             }
-            columns.append(col)
+            columns.append(column)
         }
         return columns
     }
@@ -88,7 +86,14 @@ struct YearHeatmap: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             heatmap
-            HeatmapDailyValues(daily: recordedDays, theme: theme, isExpanded: $showDailyValues)
+            if !unavailableDates.isEmpty {
+                Text("Outlined days lack a saved breakdown for these filters.")
+                    .font(.system(size: 10, design: theme.fonts.bodyDesign))
+                    .foregroundStyle(bg.secondaryTextColor)
+            }
+            HeatmapDailyValues(daily: recordedDays, theme: theme, isExpanded: $showDailyValues) { day in
+                selectedDay = day
+            }
         }
     }
 
@@ -98,19 +103,21 @@ struct YearHeatmap: View {
     }
 
     private var heatmap: some View {
+        let rows = dailyByDate
+        let ceiling = logCeiling(recordedDays)
         // SELF-SIZING grid: each of the 7-tall columns is an equal-width slot
         // (maxWidth: .infinity) and each cell is square via aspectRatio, so the
         // grid reports its true height to the parent with NO GeometryReader and
         // NO height feedback loop — it can never overflow into the card below
         // (the bug the fixed-height and preference approaches both hit). The
         // grid fills the width up to maxCell, then centers.
-        VStack(alignment: .center, spacing: Self.vspacing) {
+        return VStack(alignment: .center, spacing: Self.vspacing) {
             monthLabels(gap: Self.cellGap)
             HStack(spacing: Self.cellGap) {
                 ForEach(Array(grid.enumerated()), id: \.offset) { _, column in
                     VStack(spacing: Self.cellGap) {
                         ForEach(Array(column.enumerated()), id: \.offset) { _, date in
-                            cell(for: date)
+                            cell(for: date, rows: rows, ceiling: ceiling)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -122,7 +129,7 @@ struct YearHeatmap: View {
         // Instant floating tooltip for the hovered day — snappier than the
         // native .help() (kept for accessibility). Anchored top-right.
         .overlay(alignment: .topTrailing) {
-            if let key = hovered, let d = dailyByDate[key] {
+            if let key = hovered, let d = rows[key] {
                 HeatmapCellTooltip(day: d, theme: theme)
                     .padding(.top, 2)
                     .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .topTrailing)))
@@ -130,10 +137,15 @@ struct YearHeatmap: View {
             }
         }
         .animation(.spring(response: 0.25, dampingFraction: 0.75), value: hovered)
+        .focusable()
+        .focused($gridFocused)
+        .accessibilityLabel("Activity heatmap")
+        .accessibilityHint("Use the arrow keys to select a day.")
+        .onMoveCommand(perform: moveSelection)
         .onAppear(perform: rebuildGridIfStale)
         // Cheap guard against day rollover while popover is open: check on
         // every redraw whether today changed, only rebuild if so.
-        .onChange(of: daily) { _, _ in rebuildGridIfStale() }
+        .onChange(of: LocalDay.todayKey()) { _, _ in rebuildGridIfStale() }
     }
 
     private func rebuildGridIfStale() {
@@ -145,28 +157,61 @@ struct YearHeatmap: View {
         }
     }
 
+    private func moveSelection(_ direction: MoveCommandDirection) {
+        let dates = grid.flatMap { $0 }.compactMap { $0 }.map(dateKey)
+        guard let last = dates.last else { return }
+        guard let selectedDay, let index = dates.firstIndex(of: selectedDay) else {
+            selectedDay = last
+            return
+        }
+        let offset: Int
+        switch direction {
+        case .up: offset = -1
+        case .down: offset = 1
+        case .left: offset = -7
+        case .right: offset = 7
+        @unknown default: return
+        }
+        let next = index + offset
+        if dates.indices.contains(next) { self.selectedDay = dates[next] }
+    }
+
     @ViewBuilder
-    private func cell(for date: Date?) -> some View {
-        if let date = date {
+    private func cell(for date: Date?, rows: [String: DailyUsage], ceiling: Double) -> some View {
+        if let date {
             let key = dateKey(date)
-            let cost = costByDate[key] ?? 0
-            let intensity = colorIntensity(cost)
+            let day = rows[key]
+            let unavailable = unavailableDates.contains(key)
+            let intensity = colorIntensity(day.map(metric.amount) ?? 0, ceiling: ceiling)
+            let isSelected = selectedDay == key
             let isHovered = hovered == key
-            // aspectRatio(1) makes the cell square at whatever width the equal
-            // column slot gives it — so the grid self-sizes its height. A fixed
-            // corner radius reads fine across the cell-size range.
-            // Paper prints the year in ink: square cells, density by tint.
-            RoundedRectangle(cornerRadius: theme == .paper ? 0 : 3)
-                .fill(intensity > 0
-                    ? (theme == .paper ? Broadsheet.ink : c.accent).opacity(intensity)
-                    : (theme == .paper ? Broadsheet.ink.opacity(0.06) : bg.secondaryTextColor.opacity(0.08)))
+            let fill = theme == .paper ? Broadsheet.ink : c.accent
+            let shape = RoundedRectangle(cornerRadius: theme == .paper ? 0 : 3)
+            let label = tooltipText(key: key, day: day, unavailable: unavailable)
+            shape
+                .fill(intensity > 0 ? fill.opacity(intensity) : bg.secondaryTextColor.opacity(0.08))
+                .overlay {
+                    if isSelected || unavailable {
+                        shape.strokeBorder(
+                            isSelected ? bg.primaryTextColor : bg.secondaryTextColor.opacity(0.65),
+                            lineWidth: isSelected ? 2 : 1
+                        )
+                    }
+                }
                 .aspectRatio(1, contentMode: .fit)
                 .scaleEffect(isHovered ? 1.15 : 1.0)
                 .animation(.spring(response: 0.28, dampingFraction: 0.65), value: isHovered)
                 .onHover { entered in
                     hovered = entered ? key : (hovered == key ? nil : hovered)
                 }
-                .help(tooltipText(date: date, cost: cost))
+                .onTapGesture {
+                    selectedDay = key
+                    gridFocused = true
+                }
+                .help(label)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { selectedDay = key }
         } else {
             Color.clear.aspectRatio(1, contentMode: .fit)
         }
@@ -210,18 +255,16 @@ struct YearHeatmap: View {
         return String(format: "%04d-%02d-%02d", y, m, day)
     }
 
-    private func colorIntensity(_ cost: Double) -> Double {
-        guard cost > 0 else { return 0 }
-        let logCost = log10(cost + 1)
-        let normalized = min(1.0, logCost / logCeiling)
-        return 0.15 + normalized * 0.85
+    private func colorIntensity(_ amount: Double, ceiling: Double) -> Double {
+        guard amount > 0 else { return 0 }
+        return 0.15 + min(1, log10(amount + 1) / ceiling) * 0.85
     }
 
-    private func tooltipText(date: Date, cost: Double) -> String {
-        let dateStr = LocalDay.pretty(dateKey(date))
-        let tokens = daily.first { $0.date == dateKey(date) }?.tokens ?? 0
-        if cost <= 0 && tokens <= 0 { return "\(dateStr) — no activity" }
-        return "\(dateStr) — \(tokens.formatted()) tokens · \(Fmt.money(cost)) cost"
+    private func tooltipText(key: String, day: DailyUsage?, unavailable: Bool) -> String {
+        let date = LocalDay.pretty(key)
+        if unavailable { return "\(date) — filtered usage unavailable" }
+        guard let day else { return "\(date) — no recorded usage" }
+        return "\(date) — \(day.tokens.formatted()) tokens · \(Fmt.money(day.cost)) estimated API cost"
     }
 }
 
@@ -231,6 +274,7 @@ struct HeatmapDailyValues: View {
     let daily: [DailyUsage]
     let theme: AppTheme
     @Binding var isExpanded: Bool
+    var onSelect: ((String) -> Void)? = nil
     @State private var selection: DailyUsage.ID?
 
     var body: some View {
@@ -261,6 +305,9 @@ struct HeatmapDailyValues: View {
                     .tableStyle(.inset)
                     .frame(height: min(220, CGFloat(daily.count) * 28 + 34))
                     .accessibilityLabel("Recorded daily usage")
+                    .onChange(of: selection) { _, day in
+                        if let day { onSelect?(day) }
+                    }
                 }
             }
             .font(.system(size: 11, design: theme.fonts.bodyDesign))

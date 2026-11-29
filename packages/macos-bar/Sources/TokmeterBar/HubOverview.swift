@@ -54,7 +54,7 @@ struct HubOverviewPanel: View {
                 }
                 activityCard
                     .cascadeIn(delay: 0.26)
-                heatmapCard
+                HubActivityCard(daily: loader.allDaily, theme: theme)
                     .cascadeIn(delay: 0.30)
                 if let comp = loader.crossToolComparison,
                    !comp.projections.isEmpty {
@@ -173,32 +173,6 @@ struct HubOverviewPanel: View {
                 }
                 HubActivityChart(daily: last30, theme: theme)
                     .frame(height: 180)
-            }
-        }
-    }
-
-    // MARK: - 365-day heatmap
-
-    private var heatmapCard: some View {
-        HubCard(theme: theme) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    if theme.skin != nil {
-                        HubSkinTitle(text: "365-day activity", theme: theme)
-                    } else if theme == .paper {
-                        HubPaperTitle(text: "365-day activity")
-                    } else {
-                        Text("365-day activity")
-                            .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
-                            .foregroundColor(bg.primaryTextColor)
-                    }
-                    Spacer()
-                    HeatmapLegend(theme: theme)
-                }
-                // Heatmap sizes its own height to whatever 7 rows need at the
-                // width-derived cell size (it reports that up via a preference),
-                // so it fills the width AND never overflows into the card below.
-                YearHeatmap(daily: loader.allDaily, theme: theme)
             }
         }
     }

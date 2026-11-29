@@ -227,6 +227,30 @@ final class DaemonClient {
         try await get("/api/statbar-signals", as: StatbarSignals.self, timeout: Self.fastGetTimeout)
     }
 
+    func fetchHubActivity(
+        date: String? = nil,
+        range: ClosedRange<String>? = nil,
+        project: String,
+        provider: String
+    ) async throws -> HubActivityResponse {
+        var route = URLComponents()
+        route.path = "/api/hub-activity"
+        var items: [URLQueryItem] = []
+        if let date { items.append(URLQueryItem(name: "date", value: date)) }
+        if let range {
+            items.append(URLQueryItem(name: "since", value: range.lowerBound))
+            items.append(URLQueryItem(name: "until", value: range.upperBound))
+        }
+        if !project.isEmpty { items.append(URLQueryItem(name: "project", value: project)) }
+        if !provider.isEmpty { items.append(URLQueryItem(name: "provider", value: provider)) }
+        route.queryItems = items
+        route.percentEncodedQuery = route.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return try await get(
+            route.string ?? route.path,
+            as: HubActivityResponse.self
+        )
+    }
+
     func fetchDaily() async throws -> [DailyData] {
         try await get("/api/daily", as: [DailyData].self)
     }
