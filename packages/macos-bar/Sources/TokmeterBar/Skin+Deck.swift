@@ -586,6 +586,7 @@ enum DeckSkin: SkinSpec {
     struct ProjectRow: View {
         let project: ProjectData
         let theme: AppTheme
+        var showDivider: Bool = true
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -593,12 +594,14 @@ enum DeckSkin: SkinSpec {
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(face)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .help(project.project)
                     Spacer(minLength: 6)
                     Text(Fmt.number(project.totalTokens))
                         .font(vfdFont(11))
                         .foregroundColor(cyan)
                         .shadow(color: cyan.opacity(0.4), radius: 2)
+                        .lineLimit(1)
                     Text(Fmt.money(project.totalCost))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -608,10 +611,14 @@ enum DeckSkin: SkinSpec {
             }
             // The chrome line sits on the row's lower edge (the shared row
             // pads 6pt below), not as its own stacked line.
-            .overlay(alignment: .bottom) { Pinstripe().offset(y: 6) }
+            .overlay(alignment: .bottom) { if showDivider { Pinstripe().offset(y: 6) } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(Fmt.projectBasename(project.project)): \(Fmt.number(project.totalTokens)) tokens today, \(Fmt.money(project.totalCost))")
         }
+    }
+
+    struct ProjectDivider: View {
+        var body: some View { Pinstripe().padding(.top, 2) }
     }
 
     // MARK: - Card

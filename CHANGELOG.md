@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **macOS Menubar popover horizontal overflow**: replaced the non-wrapping `.fixedSize()` `HStack` in `SessionRow`'s multi-model/agent legends with a wrapping `InlineFlowLayout` and pinned the `ScrollView` content width via `.containerRelativeFrame(.horizontal)` so long model names never push right-aligned costs or quota percentages off-screen.
+- **macOS Menubar dark-theme contrast & row layout**: switched Gemini model split segments/dots off dark hero background `c.primary` onto visible `c.accent` (and `c.tertiary` for DeepSeek/Qwen/Kimi), widened the model-row name column (`110pt` -> `136pt`) with middle truncation so sibling models stay distinguishable, normalized split-bar segment widths via `SplitBarLayout` so zero-cost/tiny segments never clip past the card edge, prevented trailing project costs from wrapping on long basenames, and moved skinned project row dividers below multi-model/expanded subrows across Meter, Pump, Rams, Deck, and Passbook.
+
 ## [1.28.0] - 2026-11-29
 
 ### Added

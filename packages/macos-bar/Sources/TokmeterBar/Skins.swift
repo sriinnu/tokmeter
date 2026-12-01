@@ -193,14 +193,29 @@ struct SkinProjectRow: View {
     let skin: Skin
     let project: ProjectData
     let theme: AppTheme
+    var showDivider: Bool = true
 
     var body: some View {
         switch skin {
-        case .meter: MeterSkin.ProjectRow(project: project, theme: theme)
-        case .pump: PumpSkin.ProjectRow(project: project, theme: theme)
-        case .rams: RamsSkin.ProjectRow(project: project, theme: theme)
-        case .deck: DeckSkin.ProjectRow(project: project, theme: theme)
-        case .passbook: PassbookSkin.ProjectRow(project: project, theme: theme)
+        case .meter: MeterSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        case .pump: PumpSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        case .rams: RamsSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        case .deck: DeckSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        case .passbook: PassbookSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        }
+    }
+}
+
+struct SkinProjectDivider: View {
+    let skin: Skin
+
+    var body: some View {
+        switch skin {
+        case .meter: MeterSkin.ProjectDivider()
+        case .pump: PumpSkin.ProjectDivider()
+        case .rams: RamsSkin.ProjectDivider()
+        case .deck: DeckSkin.ProjectDivider()
+        case .passbook: PassbookSkin.ProjectDivider()
         }
     }
 }
