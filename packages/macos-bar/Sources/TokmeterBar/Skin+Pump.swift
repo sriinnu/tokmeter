@@ -579,6 +579,7 @@ enum PumpSkin: SkinSpec {
                     .font(monoFont(11, weight: .regular))
                     .foregroundColor(creamDim)
                     .lineLimit(1)
+                    .fixedSize()
                 Text(Fmt.money(project.totalCost))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

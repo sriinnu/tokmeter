@@ -602,6 +602,7 @@ enum DeckSkin: SkinSpec {
                         .foregroundColor(cyan)
                         .shadow(color: cyan.opacity(0.4), radius: 2)
                         .lineLimit(1)
+                        .fixedSize()
                     Text(Fmt.money(project.totalCost))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)

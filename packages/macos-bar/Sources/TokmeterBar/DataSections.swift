@@ -216,7 +216,7 @@ struct ModelsSection: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 118, alignment: .leading)
+            .frame(width: 132, alignment: .leading)
             GeometryReader { geo in
                 let pct = CGFloat(min(model.cost / max(maxCost, 0.01), 1.0))
                 ZStack(alignment: .leading) {
@@ -893,8 +893,8 @@ struct InlineFlowLayout: Layout {
         let totalHeight = computed.enumerated().reduce(CGFloat(0)) { acc, pair in
             acc + pair.element.height + (pair.offset > 0 ? verticalSpacing : 0)
         }
-        let width = limit.isFinite ? min(limit, max(maxRowWidth, limit)) : maxRowWidth
-        return CGSize(width: limit.isFinite ? limit : width, height: totalHeight)
+        let width = (limit.isFinite && limit > 0) ? limit : maxRowWidth
+        return CGSize(width: width, height: totalHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

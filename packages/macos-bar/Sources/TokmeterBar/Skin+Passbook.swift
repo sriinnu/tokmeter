@@ -529,6 +529,7 @@ enum PassbookSkin: SkinSpec {
                     .font(PassbookSkin.print(9.5))
                     .foregroundColor(muted)
                     .lineLimit(1)
+                    .fixedSize()
                 Text(Fmt.money(project.totalCost))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

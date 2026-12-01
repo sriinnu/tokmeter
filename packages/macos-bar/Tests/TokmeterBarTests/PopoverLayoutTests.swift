@@ -136,6 +136,26 @@ final class PopoverLayoutTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(host.fittingSize.width, 200.5)
         XCTAssertGreaterThan(host.fittingSize.height, 20, "Wrapped flow layout should expand onto multiple rows")
+
+        let clampedSingleItem = InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 3) {
+            Text("super-long-single-model-identifier-without-spaces $12.34")
+                .font(.system(size: 9, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .frame(width: 120, alignment: .leading)
+        let singleHost = NSHostingView(rootView: clampedSingleItem)
+        singleHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(singleHost.fittingSize.width, 120.5)
+
+        let unconstrained = InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 3) {
+            Text("short-a $1.00").font(.system(size: 9, design: .monospaced))
+            Text("short-b $2.00").font(.system(size: 9, design: .monospaced))
+        }
+        let unconstrainedHost = NSHostingView(rootView: unconstrained)
+        unconstrainedHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(unconstrainedHost.fittingSize.width, 80)
+        XCTAssertLessThanOrEqual(unconstrainedHost.fittingSize.height, 20)
     }
 
     @MainActor
