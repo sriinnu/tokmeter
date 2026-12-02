@@ -419,6 +419,7 @@ enum MeterSkin: SkinSpec {
     struct ProjectRow: View {
         let project: ProjectData
         let theme: AppTheme
+        var showDivider: Bool = true
 
         var body: some View {
             HStack(alignment: .center, spacing: 10) {
@@ -427,19 +428,25 @@ enum MeterSkin: SkinSpec {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(Plate.ink)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .help(project.project)
                     Text("\(Fmt.number(project.totalTokens)) tok today")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(Plate.muted)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 DrumWindow(reading: Reading.money(project.totalCost), size: .small, minCells: 3, currency: true)
             }
-            .padding(.bottom, 4)
-            .overlay(alignment: .bottom) { Hairline() }
+            .padding(.bottom, showDivider ? 4 : 0)
+            .overlay(alignment: .bottom) { if showDivider { Hairline() } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(Fmt.projectBasename(project.project)), \(Fmt.number(project.totalTokens)) tokens, \(Fmt.money(project.totalCost)) today")
         }
+    }
+
+    struct ProjectDivider: View {
+        var body: some View { Hairline().padding(.top, 2) }
     }
 
     // MARK: - Card: a recessed sub-plate

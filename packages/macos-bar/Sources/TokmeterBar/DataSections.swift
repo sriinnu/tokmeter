@@ -216,7 +216,7 @@ struct ModelsSection: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 118, alignment: .leading)
+            .frame(width: 132, alignment: .leading)
             GeometryReader { geo in
                 let pct = CGFloat(min(model.cost / max(maxCost, 0.01), 1.0))
                 ZStack(alignment: .leading) {
@@ -278,6 +278,7 @@ struct ModelsSection: View {
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundColor(theme.backgroundMode.primaryTextColor)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     if let subtitle = rowSubtitle(model, showProvider: showProvider) {
                         Text(subtitle)
                             .font(.system(size: 8, design: theme.fonts.bodyDesign))
@@ -286,7 +287,7 @@ struct ModelsSection: View {
                     }
                 }
             }
-            .frame(width: 110, alignment: .leading)
+            .frame(width: 136, alignment: .leading)
             GeometryReader { geo in
                 let pct = CGFloat(min(model.cost / max(maxCost, 0.01), 1.0))
                 Capsule()
@@ -570,7 +571,11 @@ struct SessionsSection: View {
             return base.opacity(max(0.45, 1 - Double(index / 2) * 0.3))
         }
 
+        private var hasSubrows: Bool { showModelSplit || showAgentSplit || expanded }
+
         /// Assign a theme-harmonized family color to each model in the codebase split bar.
+        /// Never pick `c.primary` here — in dark themes and dark skins it holds the dark hero
+        /// background color, making bar segments and legend dots invisible against black cards.
         private func modelColor(_ model: String, rank: Int) -> Color {
             let lower = model.lowercased()
             let base: Color
@@ -579,29 +584,35 @@ struct SessionsSection: View {
             } else if lower.contains("gpt") || lower.contains("codex") || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.hasPrefix("o4") {
                 base = c.secondary
             } else if lower.contains("gemini") {
-                base = c.primary
-            } else if lower.contains("deepseek") || lower.contains("qwen") || lower.contains("kimi") {
                 base = c.accent
+            } else if lower.contains("deepseek") || lower.contains("qwen") || lower.contains("kimi") {
+                base = c.tertiary
             } else {
                 base = rank % 2 == 0 ? c.secondary : c.warm
             }
-            return base.opacity(max(0.55, 1 - Double(rank / 2) * 0.18))
+            return base.opacity(max(0.45, 1 - Double(rank) * 0.22))
         }
 
         /// Multi-model split for the codebase, even when a single multi-model harness ran all of them.
         private var modelSplit: some View {
             VStack(alignment: .leading, spacing: 4) {
                 GeometryReader { geo in
-                    let gaps = CGFloat(uniqueModels.count - 1) * 2
+                    let widths = SplitBarLayout.segmentWidths(
+                        shares: uniqueModels.shares,
+                        totalWidth: geo.size.width,
+                        spacing: 2,
+                        minWidth: 2
+                    )
                     HStack(spacing: 2) {
-                        ForEach(Array(zip(uniqueModels, uniqueModels.shares).enumerated()), id: \.element.0.id) { index, pair in
-                            Capsule().fill(modelColor(pair.0.model, rank: index))
-                                .frame(width: safeDim((geo.size.width - gaps) * CGFloat(pair.1), floor: 2))
+                        ForEach(Array(uniqueModels.enumerated()), id: \.element.id) { index, item in
+                            Capsule().fill(modelColor(item.model, rank: index))
+                                .frame(width: index < widths.count ? widths[index] : 0)
                         }
                     }
                 }
                 .frame(height: 4)
-                HStack(spacing: 8) {
+                .clipped()
+                InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 3) {
                     ForEach(Array(uniqueModels.prefix(3).enumerated()), id: \.element.id) { index, item in
                         HStack(spacing: 3) {
                             Circle()
@@ -609,13 +620,14 @@ struct SessionsSection: View {
                                 .frame(width: 5.5, height: 5.5)
                             Text("\(item.model) \(item.legendAmount)")
                                 .lineLimit(1)
-                                .fixedSize()
+                                .truncationMode(.middle)
                         }
                     }
-                    if uniqueModels.count > 3 { Text("+\(uniqueModels.count - 3)").fixedSize() }
+                    if uniqueModels.count > 3 {
+                        Text("+\(uniqueModels.count - 3)")
+                            .lineLimit(1)
+                    }
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundColor(theme.backgroundMode.secondaryTextColor)
             }
@@ -627,28 +639,35 @@ struct SessionsSection: View {
         private var agentSplit: some View {
             VStack(alignment: .leading, spacing: 4) {
                 GeometryReader { geo in
-                    let gaps = CGFloat(agents.count - 1) * 2
+                    let widths = SplitBarLayout.segmentWidths(
+                        shares: agents.shares,
+                        totalWidth: geo.size.width,
+                        spacing: 2,
+                        minWidth: 2
+                    )
                     HStack(spacing: 2) {
-                        ForEach(Array(zip(agents, agents.shares).enumerated()), id: \.element.0.id) { index, pair in
+                        ForEach(Array(agents.enumerated()), id: \.element.id) { index, _ in
                             Capsule().fill(agentColor(index))
-                                .frame(width: safeDim((geo.size.width - gaps) * CGFloat(pair.1), floor: 2))
+                                .frame(width: index < widths.count ? widths[index] : 0)
                         }
                     }
                 }
                 .frame(height: 4)
-                HStack(spacing: 10) {
+                .clipped()
+                InlineFlowLayout(horizontalSpacing: 10, verticalSpacing: 3) {
                     ForEach(Array(agents.prefix(3).enumerated()), id: \.element.id) { index, agent in
                         HStack(spacing: 3) {
                             ProviderMark(provider: agent.provider, size: 10, color: agentColor(index))
                             Text("\(ProviderLogos.displayName(agent.provider)) \(agent.legendAmount)")
                                 .lineLimit(1)
-                                .fixedSize()
+                                .truncationMode(.middle)
                         }
                     }
-                    if agents.count > 3 { Text("+\(agents.count - 3)").fixedSize() }
+                    if agents.count > 3 {
+                        Text("+\(agents.count - 3)")
+                            .lineLimit(1)
+                    }
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundColor(theme.backgroundMode.secondaryTextColor)
             }
@@ -691,23 +710,27 @@ struct SessionsSection: View {
                         .font(.system(size: 12, weight: .medium, design: theme.fonts.bodyDesign))
                         .foregroundColor(theme.backgroundMode.primaryTextColor)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .help(session.project)
                     Text(singleModelSubtitle)
                         .font(.system(size: 10, design: theme.fonts.bodyDesign))
                         .foregroundColor(theme.backgroundMode.secondaryTextColor)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 HStack(spacing: 4) {
                     Text(Fmt.money(session.totalCost))
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundColor(theme.costInk)
+                        .lineLimit(1)
                     if !session.agentModels.isEmpty {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundColor(theme.backgroundMode.secondaryTextColor.opacity(0.75))
                     }
                 }
+                .fixedSize()
             }
         }
 
@@ -719,23 +742,28 @@ struct SessionsSection: View {
                         .font(.system(size: 13, weight: .bold, design: .serif))
                         .foregroundColor(Broadsheet.ink)
                         .lineLimit(1)
-                        .layoutPriority(1)
+                        .truncationMode(.middle)
                         .help(session.project)
                     LeaderDots()
-                    Text(Fmt.money(session.totalCost))
-                        .font(.system(size: 13, weight: .heavy, design: .serif))
-                        .monospacedDigit()
-                        .foregroundColor(Broadsheet.ink)
-                    if !session.agentModels.isEmpty {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundColor(Broadsheet.muted)
+                    HStack(spacing: 4) {
+                        Text(Fmt.money(session.totalCost))
+                            .font(.system(size: 13, weight: .heavy, design: .serif))
+                            .monospacedDigit()
+                            .foregroundColor(Broadsheet.ink)
+                            .lineLimit(1)
+                        if !session.agentModels.isEmpty {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundColor(Broadsheet.muted)
+                        }
                     }
+                    .fixedSize()
                 }
                 Text(singleModelSubtitle)
                     .font(.system(size: 10.5))
                     .foregroundColor(Broadsheet.muted)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .accessibilityElement(children: .combine)
         }
@@ -744,11 +772,14 @@ struct SessionsSection: View {
             VStack(alignment: .leading, spacing: 5) {
                 Group {
                     if let skin = theme.skin {
-                        SkinProjectRow(skin: skin, project: session, theme: theme)
+                        SkinProjectRow(skin: skin, project: session, theme: theme, showDivider: !hasSubrows)
                     } else if theme == .paper { broadsheetRow } else { standardRow }
                 }
                 if showModelSplit { modelSplit } else if showAgentSplit { agentSplit }
                 if expanded { expandedModels }
+                if let skin = theme.skin, hasSubrows {
+                    SkinProjectDivider(skin: skin)
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture {
@@ -816,5 +847,100 @@ struct SessionsSection: View {
         default:
             RoundedRectangle(cornerRadius: radius).fill(Color.gray.opacity(0.10))
         }
+    }
+}
+
+/// Compact left-to-right wrapping layout for multi-model and multi-agent legends.
+/// Never requests a width wider than the proposed container width; any single item
+/// wider than the container is constrained to `maxWidth` so it truncates cleanly.
+struct InlineFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 3
+
+    private struct Row {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func rows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        let limit = maxWidth.isFinite && maxWidth > 0 ? maxWidth : .infinity
+        let itemProposal = ProposedViewSize(width: limit.isFinite ? limit : nil, height: nil)
+        var result: [Row] = []
+        var current = Row()
+
+        for (idx, subview) in subviews.enumerated() {
+            var size = subview.sizeThatFits(itemProposal)
+            if limit.isFinite { size.width = min(size.width, limit) }
+            let needed = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
+            if !current.items.isEmpty && needed > limit {
+                result.append(current)
+                current = Row(items: [(idx, size)], width: size.width, height: size.height)
+            } else {
+                current.items.append((idx, size))
+                current.width = needed
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.items.isEmpty { result.append(current) }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let limit = proposal.width ?? .infinity
+        let computed = rows(maxWidth: limit, subviews: subviews)
+        let maxRowWidth = computed.map(\.width).max() ?? 0
+        let totalHeight = computed.enumerated().reduce(CGFloat(0)) { acc, pair in
+            acc + pair.element.height + (pair.offset > 0 ? verticalSpacing : 0)
+        }
+        let width = (limit.isFinite && limit > 0) ? limit : maxRowWidth
+        return CGSize(width: width, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let computed = rows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in computed {
+            var x = bounds.minX
+            for item in row.items {
+                let yOffset = (row.height - item.size.height) / 2
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: y + yOffset),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: item.size.width, height: item.size.height)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+}
+
+enum SplitBarLayout {
+    /// Computes capsule segment widths that each get at least `minWidth` (when space allows)
+    /// and whose sum plus inter-segment `spacing` never exceeds `totalWidth`.
+    static func segmentWidths(
+        shares: [Double],
+        totalWidth: CGFloat,
+        spacing: CGFloat = 2,
+        minWidth: CGFloat = 2
+    ) -> [CGFloat] {
+        guard !shares.isEmpty else { return [] }
+        guard totalWidth > 0 else { return Array(repeating: 0, count: shares.count) }
+        let gaps = CGFloat(max(0, shares.count - 1)) * spacing
+        let available = max(0, totalWidth - gaps)
+        guard available > 0 else { return Array(repeating: 0, count: shares.count) }
+
+        let count = CGFloat(shares.count)
+        let floorWidth = min(max(0, minWidth), available / count)
+        let budget = max(0, available - floorWidth * count)
+        let sanitized = shares.map { $0.isFinite && $0 > 0 ? $0 : 0 }
+        let shareSum = sanitized.reduce(0, +)
+
+        if shareSum <= 0 {
+            let equal = available / count
+            return Array(repeating: equal, count: shares.count)
+        }
+        return sanitized.map { floorWidth + budget * CGFloat($0 / shareSum) }
     }
 }

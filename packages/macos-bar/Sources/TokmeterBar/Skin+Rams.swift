@@ -618,6 +618,7 @@ enum RamsSkin: SkinSpec {
     struct ProjectRow: View {
         let project: ProjectData
         let theme: AppTheme
+        var showDivider: Bool = true
 
         var body: some View {
             VStack(spacing: 0) {
@@ -630,13 +631,12 @@ enum RamsSkin: SkinSpec {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(project.project)
-                        .layoutPriority(1)
+                    Spacer(minLength: 6)
                     Text("\(Fmt.number(project.totalTokens)) tok")
                         .font(mono(10))
                         .foregroundColor(muted)
                         .lineLimit(1)
                         .fixedSize()
-                    Spacer(minLength: 6)
                     Text(Fmt.money(project.totalCost))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
@@ -644,10 +644,16 @@ enum RamsSkin: SkinSpec {
                         .foregroundColor(ink)
                         .fixedSize()
                 }
-                hairline.padding(.top, 6)
+                if showDivider {
+                    hairline.padding(.top, 6)
+                }
             }
             .accessibilityElement(children: .combine)
         }
+    }
+
+    struct ProjectDivider: View {
+        var body: some View { RamsSkin.hairline.padding(.top, 2) }
     }
 
     struct Card: View {

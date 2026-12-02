@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **macOS Menubar popover horizontal overflow**: replaced the non-wrapping `.fixedSize()` `HStack` in `SessionRow`'s multi-model/agent legends with a wrapping `InlineFlowLayout` so long model names never push right-aligned costs or quota percentages off-screen without collapsing `ScrollView` width in `MenuBarExtra`.
+- **macOS Menubar dark-theme contrast, Sparkle dev guard & row layout**: switched Gemini model split segments/dots off dark hero background `c.primary` onto visible `c.accent` (and `c.tertiary` for DeepSeek/Qwen/Kimi), widened `standardModelRow` (`110pt` -> `136pt`) and `paperModelRow` (`118pt` -> `132pt`) with middle truncation so sibling models stay distinguishable, normalized split-bar segment widths via `SplitBarLayout` so zero-cost/tiny segments never clip past the card edge, protected trailing project costs and skin token badges from compressing on long basenames, moved skinned project row dividers below multi-model/expanded subrows across Meter, Pump, Rams, Deck, and Passbook, and skipped Sparkle updater startup when `SUFeedURL` is absent in local dev builds.
+
 ## [1.28.0] - 2026-11-29
 
 ### Added

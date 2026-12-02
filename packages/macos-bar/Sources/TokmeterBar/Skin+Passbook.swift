@@ -510,6 +510,7 @@ enum PassbookSkin: SkinSpec {
     struct ProjectRow: View {
         let project: ProjectData
         let theme: AppTheme
+        var showDivider: Bool = true
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -521,12 +522,14 @@ enum PassbookSkin: SkinSpec {
                     .font(PassbookSkin.print(11.5, weight: .medium))
                     .foregroundColor(ink)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .help(project.project)
                 Spacer(minLength: 4)
                 Text("\(Fmt.number(project.totalTokens)) TOK")
                     .font(PassbookSkin.print(9.5))
                     .foregroundColor(muted)
                     .lineLimit(1)
+                    .fixedSize()
                 Text(Fmt.money(project.totalCost))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -538,13 +541,18 @@ enum PassbookSkin: SkinSpec {
             // sits at the bottom of that padded line, like a printed form.
             // The section pads each row 6pt top and bottom; give 3pt of each
             // back so projects print at the models' line pitch (~28pt).
-            .padding(.vertical, -3)
+            .padding(.top, -3)
+            .padding(.bottom, showDivider ? -3 : 0)
             .overlay(alignment: .bottom) {
-                Rectangle().fill(ruling).frame(height: 1).offset(y: 6)
+                if showDivider { Rectangle().fill(ruling).frame(height: 1).offset(y: 6) }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(Fmt.projectBasename(project.project)): \(Fmt.number(project.totalTokens)) tokens, \(Fmt.money(project.totalCost)) today")
         }
+    }
+
+    struct ProjectDivider: View {
+        var body: some View { Rectangle().fill(PassbookSkin.ruling).frame(height: 1).padding(.top, 2) }
     }
 
     // MARK: - Card: a ruled form panel

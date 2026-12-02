@@ -564,6 +564,7 @@ enum PumpSkin: SkinSpec {
     struct ProjectRow: View {
         let project: ProjectData
         let theme: AppTheme
+        var showDivider: Bool = true
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -571,11 +572,14 @@ enum PumpSkin: SkinSpec {
                     .font(.system(size: 16, weight: .bold).width(.condensed))
                     .foregroundColor(cream)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .help(project.project)
                 Spacer(minLength: 6)
                 Text("\(Fmt.number(project.totalTokens)) tok")
                     .font(monoFont(11, weight: .regular))
                     .foregroundColor(creamDim)
+                    .lineLimit(1)
+                    .fixedSize()
                 Text(Fmt.money(project.totalCost))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -583,26 +587,38 @@ enum PumpSkin: SkinSpec {
                     .foregroundColor(amber)
                     .frame(minWidth: 52, alignment: .trailing)
             }
-            .padding(.bottom, 3)
+            .padding(.bottom, showDivider ? 3 : 0)
             .overlay(alignment: .bottom) {
-                Line()
-                    .stroke(cream.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .frame(height: 1)
+                if showDivider {
+                    Line()
+                        .stroke(cream.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        .frame(height: 1)
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(Fmt.projectBasename(project.project)): \(Fmt.number(project.totalTokens)) tokens, \(Fmt.money(project.totalCost)) today")
             // The shared row adds 6pt above and below for card-style themes;
-            // a fill-up line is ruled, so take most of that back.
-            .padding(.vertical, -4)
+            // a fill-up line is ruled, so take most of that back (top only when subrows sit below).
+            .padding(.top, -4)
+            .padding(.bottom, showDivider ? -4 : 0)
         }
 
-        private struct Line: Shape {
+        fileprivate struct Line: Shape {
             func path(in rect: CGRect) -> Path {
                 Path { p in
                     p.move(to: CGPoint(x: rect.minX, y: rect.midY))
                     p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
                 }
             }
+        }
+    }
+
+    struct ProjectDivider: View {
+        var body: some View {
+            ProjectRow.Line()
+                .stroke(cream.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                .frame(height: 1)
+                .padding(.top, 2)
         }
     }
 
