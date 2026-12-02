@@ -263,6 +263,11 @@ final class PopoverLayoutTests: XCTestCase {
             let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover")
             let docWidth = scrollView.documentView?.frame.width ?? 0
             let clipWidth = scrollView.contentView.bounds.width
+            XCTAssertGreaterThanOrEqual(
+                docWidth,
+                350,
+                "ScrollView document (\(docWidth)pt) collapsed inside viewport (\(clipWidth)pt) on theme \(theme.rawValue)"
+            )
             XCTAssertLessThanOrEqual(
                 docWidth,
                 clipWidth + 1,
@@ -278,6 +283,55 @@ final class PopoverLayoutTests: XCTestCase {
             }
             window.contentView = nil
         }
+    }
+
+    @MainActor
+    func testColdStartZeroFramePopoverExpandsScrollDocumentToViewport() throws {
+        let loader = TokmeterLoader(startPolling: false)
+        loader.isWarming = false
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: "TokmeterPopoverLayoutTests"))
+
+        let host = NSHostingView(rootView:
+            TokmeterBarView(loader: loader, updater: UpdaterController(startingUpdater: false),
+                            theme: .terminal, usageDetailsExpanded: false)
+                .defaultAppStorage(preferences)
+                .environment(\.colorScheme, .dark))
+        let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        loader.todayModels = [
+            ModelUsage(model: "gemini-4-hydrogen", provider: "antigravity", cost: 2.94,
+                       tokens: 210_000_000, inputTokens: 200_000_000, outputTokens: 10_000_000,
+                       cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0),
+        ]
+        loader.topModels = loader.todayModels
+        loader.todayProjects = [
+            ProjectData(project: "inkling", totalCost: 2.94, totalTokens: 746_400_000, activeDays: 1, lastUsed: nil),
+        ]
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.setContentSize(host.fittingSize)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+
+        let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover")
+        let docWidth = scrollView.documentView?.frame.width ?? 0
+        let clipWidth = scrollView.contentView.bounds.width
+        XCTAssertGreaterThanOrEqual(docWidth, 350, "ScrollView document collapsed on zero-frame cold start")
+        XCTAssertLessThanOrEqual(docWidth, clipWidth + 1)
+        window.contentView = nil
+    }
+
+    @MainActor
+    func testUpdaterDisablesChecksWhenFeedUrlIsMissing() {
+        let controller = UpdaterController(startingUpdater: true, bundle: Bundle(for: Self.self))
+        XCTAssertFalse(UpdaterController.hasConfiguredFeed(in: Bundle(for: Self.self)))
+        XCTAssertFalse(controller.canCheckForUpdates)
     }
 
     private func findFirstScrollView(in view: NSView) -> NSScrollView? {

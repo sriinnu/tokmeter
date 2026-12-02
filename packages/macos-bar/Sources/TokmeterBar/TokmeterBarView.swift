@@ -86,9 +86,6 @@ struct TokmeterBarView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
-                // Pin content width to the scroll viewport so no child can push
-                // right-aligned costs or quota percentages off-screen.
-                .containerRelativeFrame(.horizontal)
             }
             .panelScrollArea()
 

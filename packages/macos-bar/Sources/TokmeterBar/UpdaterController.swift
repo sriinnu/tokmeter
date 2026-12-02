@@ -26,26 +26,42 @@ final class UpdaterController: ObservableObject {
     /// publisher — without a true initial value the button flickers disabled
     /// for a frame when the popover first opens.
     @Published var canCheckForUpdates: Bool = true
+    private let feedConfigured: Bool
 
-    init(startingUpdater: Bool = true) {
-        // startingUpdater: true means Sparkle starts polling immediately.
+    static func hasConfiguredFeed(in bundle: Bundle = .main) -> Bool {
+        guard let raw = bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String else {
+            return false
+        }
+        return !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    init(startingUpdater: Bool = true, bundle: Bundle = .main) {
+        let hasFeed = Self.hasConfiguredFeed(in: bundle)
+        self.feedConfigured = hasFeed
+        // Only start Sparkle when SUFeedURL is present in Info.plist; local dev
+        // builds omit it so Sparkle doesn't surface a missing-SUFeedURL alert.
         // updaterDelegate: nil — we accept all of Sparkle's defaults.
         // userDriverDelegate: nil — we use the default UI for prompts.
         self.updater = SPUStandardUpdaterController(
-            startingUpdater: startingUpdater,
+            startingUpdater: startingUpdater && hasFeed,
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
-        // Seed the published property from Sparkle's actual current state,
-        // then keep it in sync via the KVO publisher.
-        self.canCheckForUpdates = self.updater.updater.canCheckForUpdates
-        self.updater.updater.publisher(for: \.canCheckForUpdates)
-            .receive(on: DispatchQueue.main)
-            .assign(to: &$canCheckForUpdates)
+        if hasFeed {
+            // Seed the published property from Sparkle's actual current state,
+            // then keep it in sync via the KVO publisher.
+            self.canCheckForUpdates = self.updater.updater.canCheckForUpdates
+            self.updater.updater.publisher(for: \.canCheckForUpdates)
+                .receive(on: DispatchQueue.main)
+                .assign(to: &$canCheckForUpdates)
+        } else {
+            self.canCheckForUpdates = false
+        }
     }
 
     /// Trigger a manual update check from a SwiftUI button.
     func checkForUpdates() {
+        guard feedConfigured else { return }
         updater.checkForUpdates(nil)
     }
 }
