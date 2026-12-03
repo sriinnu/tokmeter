@@ -398,18 +398,33 @@ describe("TokmeterApp Ink TUI", () => {
       expect(previewSpy).toHaveBeenCalledTimes(1);
       expect(streams.output()).not.toContain("b:backup");
 
-      // Pressing Esc in preview goes back to browse WITHOUT calling onExit
+      // Pressing q/r/1 or Esc in preview stays in modal / goes back WITHOUT calling onExit or refreshing
+      streams.stdin.write("q");
+      streams.stdin.write("r");
+      streams.stdin.write("1");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onExit).not.toHaveBeenCalled();
+      expect(loadSnapshot).not.toHaveBeenCalled();
+      expect(streams.output()).toContain("━━ Cleanup Preview ━━");
+
       streams.clear();
       streams.stdin.write("\x1b");
       await waitForOutput(streams.output, "━━ Cleanup ━━");
       expect(onExit).not.toHaveBeenCalled();
 
-      // Re-enter preview -> confirm -> Esc goes back to preview without calling onExit
+      // Re-enter preview -> confirm -> q/r/1 ignored for nav/exit -> Esc goes back to preview without calling onExit
       streams.stdin.write("\r");
       await waitForOutput(streams.output, "━━ Cleanup Preview ━━");
       streams.clear();
       streams.stdin.write("\r");
       await waitForOutput(streams.output, "Type DELETE to confirm:");
+      streams.stdin.write("q");
+      streams.stdin.write("r");
+      streams.stdin.write("1");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(onExit).not.toHaveBeenCalled();
+      expect(loadSnapshot).not.toHaveBeenCalled();
+
       streams.clear();
       streams.stdin.write("\x1b");
       await waitForOutput(streams.output, "━━ Cleanup Preview ━━");
@@ -430,6 +445,14 @@ describe("TokmeterApp Ink TUI", () => {
         { backup: true, expectedPreviewDigest: cleanupPreviewDigest(fakePreview) }
       );
       expect(onExit).not.toHaveBeenCalled();
+
+      // Return to browse phase, where Esc still triggers onExit
+      streams.clear();
+      streams.stdin.write("\r");
+      await waitForOutput(streams.output, "━━ Cleanup ━━");
+      streams.stdin.write("\x1b");
+      await waitForCall(onExit, 1);
+      expect(onExit).toHaveBeenCalledTimes(1);
     } finally {
       previewSpy.mockRestore();
       executeSpy.mockRestore();

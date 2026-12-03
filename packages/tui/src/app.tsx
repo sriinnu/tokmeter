@@ -1,6 +1,6 @@
 import type { ProviderSummary, StatbarSignals, TokmeterSummary } from "@sriinnu/tokmeter";
 import { fetchDaemonJson, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter";
-import { Box, render, Text, useApp, useInput, useStdout } from "ink";
+import { Box, type Key, render, Text, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { T } from "./theme.js";
 import { CleanupView } from "./views/CleanupView.js";
@@ -100,7 +100,8 @@ export function TokmeterApp({
   const { exit } = useApp();
   const { stdout } = useStdout();
   const [activeTab, setActiveTab] = useState<TabId>("overview");
-  const [cleanupModalActive, setCleanupModalActive] = useState(false);
+  const activeTabRef = useRef<TabId>("overview");
+  const cleanupInputRef = useRef<((input: string, key: Key) => boolean) | null>(null);
   const coreRef = useRef<TokmeterCore | null>(null);
   const [snapshot, setSnapshot] = useState<TuiSnapshot | null>(initialSnapshot ?? null);
   const [loading, setLoading] = useState(!initialSnapshot);
@@ -181,37 +182,57 @@ export function TokmeterApp({
     return () => clearInterval(timer);
   }, [activeTab, autoRefreshMs, loading, refreshSummary, snapshot]);
 
-  useInput(
-    (input, key) => {
-      if (input === "q" || key.escape) {
-        if (onExit) onExit();
-        else exit();
+  const setActiveTabSync = useCallback((next: TabId) => {
+    activeTabRef.current = next;
+    setActiveTab(next);
+  }, []);
+
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+  const exitRef = useRef(exit);
+  exitRef.current = exit;
+  const refreshSummaryRef = useRef(refreshSummary);
+  refreshSummaryRef.current = refreshSummary;
+
+  const handleAppInput = useCallback(
+    (input: string, key: Key) => {
+      if (activeTabRef.current === "cleanup" && cleanupInputRef.current?.(input, key)) {
         return;
       }
 
-      if (input === "r" && !loading) {
-        void refreshSummary("manual");
+      if (input === "q" || key.escape) {
+        if (onExitRef.current) onExitRef.current();
+        else exitRef.current();
+        return;
+      }
+
+      if (input === "r" && !loadingRef.current) {
+        void refreshSummaryRef.current("manual");
         return;
       }
 
       const tab = TABS.find((t) => t.key === input);
-      if (tab) setActiveTab(tab.id);
+      if (tab) setActiveTabSync(tab.id);
 
       if (key.leftArrow) {
-        const idx = TABS.findIndex((t) => t.id === activeTab);
-        if (idx > 0) setActiveTab(TABS[idx - 1].id);
+        const idx = TABS.findIndex((t) => t.id === activeTabRef.current);
+        if (idx > 0) setActiveTabSync(TABS[idx - 1].id);
       }
       if (key.rightArrow) {
-        const idx = TABS.findIndex((t) => t.id === activeTab);
-        if (idx < TABS.length - 1) setActiveTab(TABS[idx + 1].id);
+        const idx = TABS.findIndex((t) => t.id === activeTabRef.current);
+        if (idx < TABS.length - 1) setActiveTabSync(TABS[idx + 1].id);
       }
       if (key.tab) {
-        const idx = TABS.findIndex((t) => t.id === activeTab);
-        setActiveTab(TABS[(idx + 1) % TABS.length].id);
+        const idx = TABS.findIndex((t) => t.id === activeTabRef.current);
+        setActiveTabSync(TABS[(idx + 1) % TABS.length].id);
       }
     },
-    { isActive: !(activeTab === "cleanup" && cleanupModalActive) }
+    [setActiveTabSync]
   );
+
+  useInput(handleAppInput);
 
   if (loading) {
     return (
@@ -295,7 +316,7 @@ export function TokmeterApp({
             core={ensureLocalCore()}
             projects={projects}
             onRefresh={() => refreshSummary("manual")}
-            onModalChange={setCleanupModalActive}
+            inputHandlerRef={cleanupInputRef}
           />
         )}
       </Box>
