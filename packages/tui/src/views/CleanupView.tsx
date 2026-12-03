@@ -14,8 +14,8 @@ import {
   type ProjectSummary,
   type TokmeterCore,
 } from "@sriinnu/tokmeter";
-import { Box, Text, useInput } from "ink";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Box, type Key, Text, useInput } from "ink";
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
@@ -53,7 +53,7 @@ interface CleanupViewProps {
   core: TokmeterCore;
   projects: ProjectSummary[];
   onRefresh: () => Promise<void>;
-  onModalChange?: (active: boolean) => void;
+  inputHandlerRef?: MutableRefObject<((input: string, key: Key) => boolean) | null>;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────
@@ -62,29 +62,56 @@ export function CleanupView({
   core,
   projects: incomingProjects,
   onRefresh,
-  onModalChange,
+  inputHandlerRef,
 }: CleanupViewProps) {
   const [phase, setPhase] = useState<Phase>("browse");
+  const phaseRef = useRef<Phase>("browse");
   const [projects, setProjects] = useState<ProjectSummary[]>(incomingProjects);
+  const projectsRef = useRef<ProjectSummary[]>(incomingProjects);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const selectedRef = useRef<Set<number>>(new Set());
   const [cursor, setCursor] = useState(0);
+  const cursorRef = useRef(0);
   const [scrollOffset, setScrollOffset] = useState(0);
   const [preview, setPreview] = useState<CleanupPreview | null>(null);
+  const previewRef = useRef<CleanupPreview | null>(null);
   const [result, setResult] = useState<CleanupResult | null>(null);
   const [confirmText, setConfirmText] = useState("");
+  const confirmTextRef = useRef("");
   const [errorMsg, setErrorMsg] = useState("");
+  const previewInFlightRef = useRef(false);
+
+  const setPhaseSync = useCallback((next: Phase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const setPreviewSync = useCallback((next: CleanupPreview | null) => {
+    previewRef.current = next;
+    setPreview(next);
+  }, []);
+
+  const setConfirmTextSync = useCallback((next: string) => {
+    confirmTextRef.current = next;
+    setConfirmText(next);
+  }, []);
+
+  const setSelectedSync = useCallback((next: Set<number>) => {
+    selectedRef.current = next;
+    setSelected(next);
+  }, []);
+
+  const setCursorSync = useCallback((next: number) => {
+    cursorRef.current = next;
+    setCursor(next);
+  }, []);
 
   useEffect(() => {
+    projectsRef.current = incomingProjects;
     setProjects(incomingProjects);
   }, [incomingProjects]);
 
-  useEffect(() => {
-    onModalChange?.(phase !== "browse");
-  }, [phase, onModalChange]);
-
-  useEffect(() => () => onModalChange?.(false), [onModalChange]);
-
-  // Stable identity for selectedProjects so useCallback deps don't churn.
+  // Stable identity for selectedProjects so render summary stays consistent.
   const selectedProjects = useMemo(
     () => projects.filter((_, i) => selected.has(i)),
     [projects, selected]
@@ -93,38 +120,46 @@ export function CleanupView({
   const totalTokens = selectedProjects.reduce((s, p) => s + p.totalTokens, 0);
 
   const runPreview = useCallback(async () => {
-    if (selectedProjects.length === 0) return;
+    const currentSelected = selectedRef.current;
+    const targets = projectsRef.current.filter((_, i) => currentSelected.has(i));
+    if (targets.length === 0 || previewInFlightRef.current) return;
+    previewInFlightRef.current = true;
     try {
       const service = new CleanupService(core);
       const nextPreview = await service.preview({
-        projects: selectedProjects.map((project) => project.project),
+        projects: targets.map((project) => project.project),
       });
 
-      setPreview(nextPreview);
-      setPhase("preview");
+      setPreviewSync(nextPreview);
+      setPhaseSync("preview");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
-      setPhase("error");
+      setPhaseSync("error");
+    } finally {
+      previewInFlightRef.current = false;
     }
-  }, [core, selectedProjects]);
+  }, [core, setPhaseSync, setPreviewSync]);
 
   const runCleanup = useCallback(async () => {
-    if (!preview) return;
-    setPhase("executing");
+    const currentPreview = previewRef.current;
+    if (!currentPreview) return;
+    const currentSelected = selectedRef.current;
+    const targets = projectsRef.current.filter((_, i) => currentSelected.has(i));
+    setPhaseSync("executing");
     try {
       const service = new CleanupService(core);
       const nextResult = await service.execute(
-        { projects: selectedProjects.map((project) => project.project) },
-        { backup: true, expectedPreviewDigest: cleanupPreviewDigest(preview) }
+        { projects: targets.map((project) => project.project) },
+        { backup: true, expectedPreviewDigest: cleanupPreviewDigest(currentPreview) }
       );
 
       setResult(nextResult);
-      setPhase("done");
+      setPhaseSync("done");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
-      setPhase("error");
+      setPhaseSync("error");
     }
-  }, [core, preview, selectedProjects]);
+  }, [core, setPhaseSync]);
 
   // Scroll cursor into view
   useEffect(() => {
@@ -132,71 +167,109 @@ export function CleanupView({
     else if (cursor >= scrollOffset + MAX_VISIBLE) setScrollOffset(cursor - MAX_VISIBLE + 1);
   }, [cursor, scrollOffset]);
 
-  useInput((input, key) => {
-    if (phase === "browse") {
-      if (key.upArrow) setCursor((c) => Math.max(0, c - 1));
-      if (key.downArrow) setCursor((c) => Math.min(projects.length - 1, c + 1));
+  const handleInput = (input: string, key: Key): boolean => {
+    const currentPhase = phaseRef.current;
+
+    if (currentPhase === "browse") {
+      let handled = false;
+      if (key.upArrow) {
+        setCursorSync(Math.max(0, cursorRef.current - 1));
+        handled = true;
+      }
+      if (key.downArrow) {
+        setCursorSync(Math.min(Math.max(0, projectsRef.current.length - 1), cursorRef.current + 1));
+        handled = true;
+      }
       if (input === " ") {
-        setSelected((prev) => {
-          const next = new Set(prev);
-          if (next.has(cursor)) next.delete(cursor);
-          else next.add(cursor);
-          return next;
-        });
+        const next = new Set(selectedRef.current);
+        if (next.has(cursorRef.current)) next.delete(cursorRef.current);
+        else next.add(cursorRef.current);
+        setSelectedSync(next);
+        handled = true;
       }
       if (input === "a") {
-        if (selected.size === projects.length) setSelected(new Set());
-        else setSelected(new Set(projects.map((_, i) => i)));
+        if (selectedRef.current.size === projectsRef.current.length) {
+          setSelectedSync(new Set());
+        } else {
+          setSelectedSync(new Set(projectsRef.current.map((_, i) => i)));
+        }
+        handled = true;
       }
-      if (key.return && selected.size > 0) runPreview();
+      if (key.return && selectedRef.current.size > 0) {
+        void runPreview();
+        handled = true;
+      }
+      return handled;
     }
 
-    if (phase === "preview") {
+    if (currentPhase === "preview") {
       if (key.escape) {
-        setPhase("browse");
-        setPreview(null);
+        setPhaseSync("browse");
+        setPreviewSync(null);
+      } else if (key.return) {
+        setConfirmTextSync("");
+        setPhaseSync("confirm");
       }
-      if (key.return) {
-        setConfirmText("");
-        setPhase("confirm");
-      }
+      return true;
     }
 
-    if (phase === "confirm") {
-      if (key.escape) setPhase("preview");
-      if (key.backspace || key.delete) {
-        setConfirmText((t) => t.slice(0, -1));
+    if (currentPhase === "confirm") {
+      if (key.escape) {
+        setPhaseSync("preview");
+      } else if (key.backspace || key.delete) {
+        setConfirmTextSync(confirmTextRef.current.slice(0, -1));
       } else if (input && input.length === 1 && !key.ctrl && !key.meta) {
         // Clamp to DELETE length to prevent overtype
-        if (confirmText.length < DELETE_WORD.length) {
-          const next = confirmText + input;
-          setConfirmText(next);
-          if (next === DELETE_WORD) runCleanup();
+        if (confirmTextRef.current.length < DELETE_WORD.length) {
+          const next = confirmTextRef.current + input;
+          setConfirmTextSync(next);
+          if (next === DELETE_WORD) void runCleanup();
         }
       }
+      return true;
     }
 
-    if (phase === "done" || phase === "error") {
+    if (currentPhase === "executing") {
+      return true;
+    }
+
+    if (currentPhase === "done" || currentPhase === "error") {
       if (key.return || key.escape) {
-        setPhase("browse");
-        setSelected(new Set());
-        setPreview(null);
+        setPhaseSync("browse");
+        setSelectedSync(new Set());
+        setPreviewSync(null);
         setResult(null);
-        setConfirmText("");
+        setConfirmTextSync("");
         setErrorMsg("");
         // Reset cursor + scroll so we never point past the (likely smaller) list.
-        setCursor(0);
+        setCursorSync(0);
         setScrollOffset(0);
         // Re-scan; surface failure to the error phase instead of swallowing.
         void onRefresh().catch((refreshError) => {
           setErrorMsg(
             `Re-scan failed: ${refreshError instanceof Error ? refreshError.message : String(refreshError)}`
           );
-          setPhase("error");
+          setPhaseSync("error");
         });
       }
+      return true;
     }
-  });
+
+    return false;
+  };
+
+  if (inputHandlerRef) {
+    inputHandlerRef.current = handleInput;
+  }
+
+  useEffect(
+    () => () => {
+      if (inputHandlerRef) inputHandlerRef.current = null;
+    },
+    [inputHandlerRef]
+  );
+
+  useInput(handleInput, { isActive: !inputHandlerRef });
 
   // ─── Browse Phase ──────────────────────────────────────────
 
