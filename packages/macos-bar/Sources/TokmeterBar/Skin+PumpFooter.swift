@@ -34,9 +34,11 @@ enum PumpFooter: SkinFooterSpec {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 10, weight: .heavy))
                     .rotationEffect(.degrees(angle))
-                Text(label.uppercased())
+                Text((busy ? "SYNC…" : label).uppercased())
                     .font(PumpSkin.plateFont(12))
-                    .tracking(1.4)
+                    .tracking(1.2)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .foregroundColor(.white)
             .padding(.horizontal, 11)
@@ -62,6 +64,8 @@ enum PumpFooter: SkinFooterSpec {
                 Text(isAlive ? "LIVE" : "OFF")
                     .font(PumpSkin.plateFont(12))
                     .tracking(1.4)
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundColor(PumpSkin.cream)
             }
             .accessibilityElement(children: .ignore)

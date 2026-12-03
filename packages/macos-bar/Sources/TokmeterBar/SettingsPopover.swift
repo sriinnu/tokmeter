@@ -41,84 +41,104 @@ struct SettingsPopover: View {
         }
     }
 
+    @State private var contentHeight: CGFloat = 520
+
+    private var maxPopoverHeight: CGFloat {
+        min(560, (NSScreen.main?.visibleFrame.height ?? 720) - 64)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if paper {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Settings")
-                        .font(Broadsheet.display(22))
-                        .foregroundColor(Broadsheet.ink)
-                    DoubleRule()
-                }
-            } else {
-                Text("Settings")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-            }
-
-            themeGrid
-
-            rule
-
-            chartStyleRow
-
-            rule
-
-            HStack {
-                Text("Refresh interval")
-                    .font(f(11))
-                Spacer()
-                Text(Fmt.interval(configStore.config.bar.refreshSeconds))
-                    .font(paper ? Broadsheet.display(12, weight: .bold).monospacedDigit() : f(11))
-                    .foregroundColor(paper ? Broadsheet.ink : .secondary)
-            }
-
-            rule
-
-            pricingRefreshRow
-
-            rule
-
-            restNudgeRow
-
-            rule
-
-            Button { Task { await dashboard.open() } } label: {
-                Label(dashboard.isStarting ? "Starting dashboard…" : "Open web dashboard", systemImage: "safari")
-                    .font(f(11))
-            }
-            .settingsLinkStyle(paper: paper)
-
-            if dashboard.isStarting || dashboard.isRunning {
-                Button(dashboard.isStarting ? "Cancel dashboard startup" : "Stop web dashboard") {
-                    dashboard.stop()
-                }
-                .font(f(11))
-                .settingsLinkStyle(paper: paper)
-            }
-            if let error = dashboard.error {
-                Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            } else if dashboard.isRunning {
-                Text(dashboard.notice ?? "Running at \(dashboard.url.absoluteString)")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Button(action: openConfigFile) {
-                Label("Open Config File", systemImage: "doc.text")
-                    .font(f(11))
-            }
-            .settingsLinkStyle(paper: paper)
+        ScrollView(.vertical, showsIndicators: true) {
+            content
         }
+        .frame(width: 320, height: min(contentHeight, maxPopoverHeight))
         .tint(paper ? Broadsheet.ink : theme.colors.accent)
         .foregroundStyle(mode.primaryTextColor)
-        .padding(14)
-        .frame(width: 320)
         // The sheet is its own window: without these it falls back to the
         // system's material and appearance (a dark grey sheet over Paper).
         .environment(\.colorScheme, mode.isLight ? .light : .dark)
         .presentationBackground { surface }
+    }
+
+    /// Extracted without ScrollView so ImageRenderer QA snapshots render the full panel.
+    var content: some View {
+        VStack(alignment: .leading, spacing: 14) {
+                if paper {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Settings")
+                            .font(Broadsheet.display(22))
+                            .foregroundColor(Broadsheet.ink)
+                        DoubleRule()
+                    }
+                } else {
+                    Text("Settings")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                }
+
+                themeGrid
+
+                rule
+
+                chartStyleRow
+
+                rule
+
+                HStack {
+                    Text("Refresh interval")
+                        .font(f(11))
+                    Spacer()
+                    Text(Fmt.interval(configStore.config.bar.refreshSeconds))
+                        .font(paper ? Broadsheet.display(12, weight: .bold).monospacedDigit() : f(11))
+                        .foregroundColor(paper ? Broadsheet.ink : .secondary)
+                }
+
+                rule
+
+                pricingRefreshRow
+
+                rule
+
+                restNudgeRow
+
+                rule
+
+                Button { Task { await dashboard.open() } } label: {
+                    Label(dashboard.isStarting ? "Starting dashboard…" : "Open web dashboard", systemImage: "safari")
+                        .font(f(11))
+                }
+                .settingsLinkStyle(paper: paper)
+
+                if dashboard.isStarting || dashboard.isRunning {
+                    Button(dashboard.isStarting ? "Cancel dashboard startup" : "Stop web dashboard") {
+                        dashboard.stop()
+                    }
+                    .font(f(11))
+                    .settingsLinkStyle(paper: paper)
+                }
+                if let error = dashboard.error {
+                    Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                } else if dashboard.isRunning {
+                    Text(dashboard.notice ?? "Running at \(dashboard.url.absoluteString)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button(action: openConfigFile) {
+                    Label("Open Config File", systemImage: "doc.text")
+                        .font(f(11))
+                }
+                .settingsLinkStyle(paper: paper)
+            }
+            .padding(14)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if height > 0 { contentHeight = height }
+            }
+            .tint(paper ? Broadsheet.ink : theme.colors.accent)
+            .foregroundStyle(mode.primaryTextColor)
+            .frame(width: 320)
+            .environment(\.colorScheme, mode.isLight ? .light : .dark)
     }
 
     @ViewBuilder
@@ -363,9 +383,10 @@ struct SettingsPopover: View {
         if cron.lastRunMtime <= 0 {
             return "Scheduled — has not run yet. Next run: tomorrow 00:05."
         }
-        let seconds = Date().timeIntervalSince1970 - cron.lastRunMtime / 1000.0
+        let seconds = max(0, Date().timeIntervalSince1970 - cron.lastRunMtime / 1000.0)
         let when: String
-        if seconds < 3600 { when = "\(Int(seconds / 60))m ago" }
+        if seconds < 60 { when = "just now" }
+        else if seconds < 3600 { when = "\(Int(seconds / 60))m ago" }
         else if seconds < 86_400 { when = "\(Int(seconds / 3600))h ago" }
         else { when = "\(Int(seconds / 86_400))d ago" }
 
@@ -406,24 +427,26 @@ struct SettingsPopover: View {
     private func openConfigFile() {
         let tokmeterDir = NSHomeDirectory() + "/.tokmeter"
         let configPath = tokmeterDir + "/config.json"
+        let fm = FileManager.default
 
-        // No file yet — nothing to open, and nothing to spoof.
-        guard FileManager.default.fileExists(atPath: configPath) else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: configPath))
-            return
+        // Only initialize a default file when nothing (not even a dangling
+        // symlink) exists at `configPath`.
+        if (try? fm.attributesOfItem(atPath: configPath)) == nil {
+            configStore.update { _ in }
         }
 
-        // Canonicalize via realpath, which follows all symlinks. If the
-        // target escapes our own directory, bail — an attacker with write
-        // access to ~/.tokmeter/ must not be able to leak anything else.
-        var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard realpath(configPath, &resolved) != nil else {
-            NSWorkspace.shared.open(URL(fileURLWithPath: configPath))
+        // Canonicalize both directory and file via realpath(3). If either fails
+        // or the target escapes ~/.tokmeter/, refuse without falling back to the raw path.
+        var resolvedDirBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        var resolvedFileBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(tokmeterDir, &resolvedDirBuf) != nil,
+              realpath(configPath, &resolvedFileBuf) != nil else {
             return
         }
-        let resolvedStr = String(cString: resolved)
-        guard resolvedStr.hasPrefix(tokmeterDir + "/") else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedStr))
+        let resolvedDir = String(cString: resolvedDirBuf)
+        let resolvedFile = String(cString: resolvedFileBuf)
+        guard resolvedFile.hasPrefix(resolvedDir + "/") else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedFile))
     }
 }
 
@@ -494,16 +517,16 @@ struct ThemeSwatch: View {
         ZStack {
             RoundedRectangle(cornerRadius: 6)
                 .fill(LinearGradient(
-                    colors: [theme.colors.primary, theme.colors.secondary, theme.colors.warm],
+                    colors: theme.selectedFill,
                     startPoint: .topLeading, endPoint: .bottomTrailing))
                 .frame(width: 26, height: 26)
             Image(systemName: theme.icon)
                 .font(.system(size: 11, weight: .bold))
-                .foregroundColor(.white)
+                .foregroundColor(theme.onSelectedInk)
         }
         .overlay(
             RoundedRectangle(cornerRadius: 6)
-                .stroke(isSelected ? theme.colors.accent : Color.white.opacity(0.2), lineWidth: 1.5)
+                .stroke(isSelected ? theme.colors.accent : Color.primary.opacity(0.18), lineWidth: 1.5)
         )
     }
 }

@@ -26,7 +26,3 @@ export const TOKEN_CONFIG: ChartConfig = {
 export const COST_CONFIG: ChartConfig = {
   cost: { label: "Est. cost", color: "var(--series-1)" },
 };
-
-export const TOKENS_TOTAL_CONFIG: ChartConfig = {
-  totalTokens: { label: "Tokens", color: "var(--series-1)" },
-};

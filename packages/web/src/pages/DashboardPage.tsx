@@ -3,9 +3,9 @@ import { AmbientBand } from "../ambient/AmbientBand.js";
 import { DataGate } from "../components/DataGate.js";
 import { EstimateNote } from "../components/EstimateNote.js";
 import { PageHeader } from "../components/PageHeader.js";
+import { useLocalDateKey } from "../hooks/useNow.js";
 import type { TokmeterData } from "../hooks/useTokmeterData.js";
-import { useDashboardData } from "../lib/data-context.js";
-import { localDateKey } from "../lib/dates.js";
+import { parseDateKey } from "../lib/dates.js";
 import { formatTimestamp } from "../lib/format.js";
 import { buildPeriodTotals } from "../lib/periods.js";
 import { computeSpendTempo } from "../lib/tempo.js";
@@ -23,15 +23,25 @@ export function DashboardPage() {
 }
 
 function Overview({ data }: { data: TokmeterData }) {
-  const { live } = useDashboardData();
-  const todayKey = localDateKey(Date.now());
-  const sessions = live.aggregated?.sessions ?? 0;
-  // The live stream ticks every 2s; only its status and session count feed
-  // the insights, so the ledger charts don't re-render on every tick.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: deliberately keyed on status/sessions
-  const insights = useMemo(() => buildDashboardInsights(data, live), [data, live.status, sessions]);
-  const periods = useMemo(() => buildPeriodTotals(data.daily, data.stats), [data]);
-  const tempo = useMemo(() => computeSpendTempo(data.daily, data.meta), [data]);
+  const todayKey = useLocalDateKey();
+  const insights = useMemo(() => buildDashboardInsights(data, todayKey), [data, todayKey]);
+  const unpricedModels = useMemo(
+    () => (data.meta.unpricedModels ? new Set(data.meta.unpricedModels) : undefined),
+    [data.meta.unpricedModels]
+  );
+  const periods = useMemo(
+    () => buildPeriodTotals(data.daily, data.stats, parseDateKey(todayKey).getTime()),
+    [data.daily, data.stats, todayKey]
+  );
+  const tempo = useMemo(
+    () =>
+      computeSpendTempo(
+        data.daily,
+        data.meta,
+        Math.max(Date.now(), parseDateKey(todayKey).getTime())
+      ),
+    [data.daily, data.meta, todayKey]
+  );
 
   const ledger = useMemo(
     () => (
@@ -45,14 +55,19 @@ function Overview({ data }: { data: TokmeterData }) {
           storageKey="tokmeter.range.overview"
         />
         <div className="grid gap-5 lg:grid-cols-2">
-          <TodayCard insights={insights} records={data.records} timeOfDay={data.timeOfDay} />
+          <TodayCard
+            insights={insights}
+            records={data.records}
+            timeOfDay={data.timeOfDay}
+            unpricedModels={unpricedModels}
+          />
           <ProvidersCard insights={insights} />
-          <ModelsCard insights={insights} />
+          <ModelsCard insights={insights} unpricedModels={unpricedModels} />
           <TopProjectsCard insights={insights} />
         </div>
       </>
     ),
-    [data, insights, periods, todayKey]
+    [data, insights, periods, todayKey, unpricedModels]
   );
 
   return (
@@ -68,7 +83,7 @@ function Overview({ data }: { data: TokmeterData }) {
         />
       </AmbientBand>
       {ledger}
-      <LiveSessionsCard live={live} />
+      <LiveSessionsCard />
       <EstimateNote />
     </>
   );

@@ -1,5 +1,6 @@
 import { Bar, BarChart, CartesianGrid, Cell, XAxis, YAxis } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "../components/ui/chart.js";
+import { useNow } from "../hooks/useNow.js";
 import {
   formatAxisCurrency,
   formatCompact,
@@ -27,7 +28,7 @@ export function TodayHourlyChart({
   const { enabled: animate } = useMotion();
   const usesTokens = hours.every((h) => h.cost === 0) && hours.some((h) => h.totalTokens > 0);
   const key = usesTokens ? "totalTokens" : "cost";
-  const nowHour = new Date().getHours();
+  const nowHour = new Date(useNow(30_000)).getHours();
   const config = {
     [key]: { label: usesTokens ? "Tokens" : "Est. cost", color: "var(--series-1)" },
   };

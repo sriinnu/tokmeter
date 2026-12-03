@@ -224,14 +224,16 @@ describe("daemon scoped HTTP API & MCP delegation", () => {
           (res) => {
             const chunks: Buffer[] = [];
             res.on("data", (c: Buffer) => chunks.push(c));
-            res.on("end", () =>
+            res.on("end", () => {
+              const status = res.statusCode ?? 200;
+              const body = status === 204 || status === 304 ? null : Buffer.concat(chunks);
               resolve(
-                new Response(Buffer.concat(chunks), {
-                  status: res.statusCode ?? 200,
+                new Response(body, {
+                  status,
                   headers: res.headers as Record<string, string>,
                 })
-              )
-            );
+              );
+            });
           }
         );
         req.on("error", reject);
@@ -302,7 +304,7 @@ describe("daemon scoped HTTP API & MCP delegation", () => {
   });
 
   it("reconciles the live day drilldown with the calendar for the same scope", async () => {
-    const path = "/api/hub-activity?date=" + TODAY + "&provider=claude-code";
+    const path = `/api/hub-activity?date=${TODAY}&provider=claude-code`;
     const result = await fetchDaemonJson(path, { homeDir: home });
     expect(result.ok).toBe(true);
     expect(result.data).toMatchObject({
@@ -310,7 +312,7 @@ describe("daemon scoped HTTP API & MCP delegation", () => {
       day: {
         date: TODAY,
         totals: { totalTokens: 150, inputTokens: 100, outputTokens: 50 },
-        projects: [{ name: "alpha/app", totalTokens: 150 }],
+        projects: [{ name: "alpha-app", totalTokens: 150 }],
         providers: [{ name: "claude-code", totalTokens: 150 }],
         models: [{ name: "claude-sonnet-4-5", totalTokens: 150 }],
       },
@@ -380,6 +382,25 @@ describe("daemon scoped HTTP API & MCP delegation", () => {
       headers: { Authorization: `Bearer ${TOKEN}` },
     });
     expect(badRes.status).toBe(400);
+
+    // Unauthenticated CORS preflight on valid localhost origin returns 204
+    const preflightRes = await fetch(`${httpBase}/api/stats`, {
+      method: "OPTIONS",
+      headers: { Origin: "http://localhost:5173" },
+    });
+    expect(preflightRes.status).toBe(204);
+    expect(preflightRes.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
+
+    // Malformed project encoding returns 400; missing project returns 404
+    const badEncodingRes = await fetch(`${httpBase}/api/projects/%E0%A4%A`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(badEncodingRes.status).toBe(400);
+
+    const missingProjectRes = await fetch(`${httpBase}/api/projects/does-not-exist`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+    });
+    expect(missingProjectRes.status).toBe(404);
 
     const snapRes = await fetchDaemonJson<BarSnapshotResponse>("/api/bar-snapshot", {
       homeDir: home,

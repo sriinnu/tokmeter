@@ -10,28 +10,34 @@ import { ThemeToggle } from "./ThemeToggle.js";
  */
 export function DisplaySettings() {
   const ref = useRef<HTMLDetailsElement>(null);
+  const summaryRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    const close = (event: Event) => {
+    const onPointerDown = (event: PointerEvent) => {
       const el = ref.current;
       if (!el?.open) return;
-      if (
-        event instanceof KeyboardEvent ? event.key === "Escape" : !el.contains(event.target as Node)
-      ) {
+      if (!el.contains(event.target as Node)) {
         el.open = false;
       }
     };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", close);
+    const onKeyDown = (event: KeyboardEvent) => {
+      const el = ref.current;
+      if (!el?.open || event.key !== "Escape") return;
+      el.open = false;
+      summaryRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", close);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
   return (
     <details ref={ref} className="relative">
       <summary
+        ref={summaryRef}
         aria-label="Display settings"
         className="flex size-8 cursor-pointer list-none items-center justify-center rounded-md border bg-card text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"
       >

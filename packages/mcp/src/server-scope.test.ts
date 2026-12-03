@@ -417,4 +417,15 @@ describe("dates render local", () => {
     expect(text).not.toContain("Reference Pricing (per million tokens)");
     expect(text).not.toContain("$75.00");
   });
+
+  it("tokmeter_streaks reports Current Streak 0 when neither today nor yesterday has activity", async () => {
+    const text = await call("tokmeter_streaks", { project: "beta" });
+    expect(text).toContain("Current Streak:  0 day(s)");
+  });
+
+  it("tokmeter_projects ranks by matched model cost when model filter is set", async () => {
+    const text = await call("tokmeter_projects", { model: "gpt-5" });
+    expect(text).toContain("Model match (gpt-5):");
+    expect(text.indexOf("alpha-app")).toBeLessThan(text.indexOf("beta-svc"));
+  });
 });

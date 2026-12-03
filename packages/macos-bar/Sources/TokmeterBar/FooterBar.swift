@@ -24,6 +24,7 @@ struct FooterBar: View {
     var isVisible: Bool = true
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Refresh icon rotation — spins while `loader.isLoading` is true.
     @State private var refreshAngle: Double = 0
@@ -81,38 +82,77 @@ struct FooterBar: View {
 
     @ViewBuilder
     private var pricingRow: some View {
+        let hasPartialStale = loader.isDaemonAlive && !loader.partialStaleSections.isEmpty
         if loader.pricingMtime > 0 || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
-            || (loader.pricingAnomalies?.total ?? 0) > 0 {
-            HStack(spacing: 8) {
-                if loader.pricingMtime > 0 {
-                    TimelineView(.periodic(from: .now, by: 60)) { _ in
-                        Text("Pricing \(relativeTime(loader.pricingMtime))")
-                            .help("When model prices were last updated. Rates older than 24 hours may be stale.")
-                    }
-                } else {
-                    Text("Pricing")
+            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    pricingFreshnessBadge
+                    Spacer(minLength: 0)
+                    partialDataBadge
+                    unpricedBadge
+                    anomalyBadge
                 }
-                Spacer(minLength: 0)
-                if let health = loader.healthStatus, !health.unpricedModels.isEmpty {
-                    Label("\(health.unpricedModels.count) unpriced", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(theme.statusWarning)
-                        .help("Models with usage but no price: \(health.unpricedModels.joined(separator: ", "))")
-                }
-                if let anomalies = loader.pricingAnomalies, anomalies.total > 0 {
-                    let collapsed = collapseAnomalies(anomalies.anomalies)
-                    AnomalyPill(
-                        text: "\(collapsed.count) \(collapsed.count == 1 ? "model" : "models") repriced",
-                        detailCount: anomalies.total,
-                        modelCount: collapsed.count,
-                        theme: theme,
-                        onTap: { showAnomalyPanel = true }
-                    )
+                InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
+                    pricingFreshnessBadge
+                    partialDataBadge
+                    unpricedBadge
+                    anomalyBadge
                 }
             }
             .font(printFont)
             .foregroundStyle(printColor)
             .lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var pricingFreshnessBadge: some View {
+        if loader.pricingMtime > 0 {
+            if isVisible && !reduceMotion {
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    Text("Pricing \(relativeTime(loader.pricingMtime))")
+                        .help("When model prices were last updated. Rates older than 24 hours may be stale.")
+                }
+            } else {
+                Text("Pricing \(relativeTime(loader.pricingMtime))")
+                    .help("When model prices were last updated. Rates older than 24 hours may be stale.")
+            }
+        } else {
+            Text("Pricing")
+        }
+    }
+
+    @ViewBuilder
+    private var partialDataBadge: some View {
+        if loader.isDaemonAlive && !loader.partialStaleSections.isEmpty {
+            Label("Partial data", systemImage: "exclamationmark.circle")
+                .foregroundStyle(theme.statusWarning)
+                .help("Some sections couldn't refresh: \(loader.partialStaleSections.joined(separator: ", "))")
+        }
+    }
+
+    @ViewBuilder
+    private var unpricedBadge: some View {
+        if let health = loader.healthStatus, !health.unpricedModels.isEmpty {
+            Label("\(health.unpricedModels.count) unpriced", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(theme.statusWarning)
+                .help("Models with usage but no price: \(health.unpricedModels.joined(separator: ", "))")
+        }
+    }
+
+    @ViewBuilder
+    private var anomalyBadge: some View {
+        if let anomalies = loader.pricingAnomalies, anomalies.total > 0 {
+            let collapsed = collapseAnomalies(anomalies.anomalies)
+            AnomalyPill(
+                text: "\(collapsed.count) \(collapsed.count == 1 ? "model" : "models") repriced",
+                detailCount: anomalies.total,
+                modelCount: collapsed.count,
+                theme: theme,
+                onTap: { showAnomalyPanel = true }
+            )
         }
     }
 
@@ -127,13 +167,16 @@ struct FooterBar: View {
     }
 
     private var controlsRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: theme.skin != nil ? 6 : 10) {
             if let skin = theme.skin {
                 skin.footer.lamp(isAlive: loader.isDaemonAlive, isVisible: isVisible)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(loader.isDaemonAlive ? "Usage service live" : "Usage service offline")
+                    .accessibilityLabel(loader.isDaemonAlive
+                        ? "Usage service live"
+                        : (loader.isStartingDaemon ? "Starting usage service" : "Usage service offline"))
             } else {
-                LiveHeartbeat(isAlive: loader.isDaemonAlive, theme: theme, isVisible: isVisible)
+                LiveHeartbeat(isAlive: loader.isDaemonAlive, isStarting: loader.isStartingDaemon,
+                              theme: theme, isVisible: isVisible)
             }
 
             // Daemon control: Start when it's down, Restart when it's live. The
@@ -146,9 +189,9 @@ struct FooterBar: View {
                     ? "bolt.horizontal.circle"
                     : "play.circle",
                 theme: theme,
-                help: loader.daemonPhase == .live
-                    ? "Restart usage service"
-                    : "Start usage service",
+                help: loader.isStartingDaemon
+                    ? "Starting usage service…"
+                    : (loader.daemonPhase == .live ? "Restart usage service" : "Start usage service"),
                 disabled: loader.isStartingDaemon
             ) {
                 if loader.daemonPhase == .live {
@@ -160,13 +203,15 @@ struct FooterBar: View {
 
             Button(action: { Task { await loader.userRefresh() } }) {
                 if let skin = theme.skin {
-                    skin.footer.refreshKey(label: loader.isLoading ? "Refreshing…" : "Refresh",
+                    skin.footer.refreshKey(label: loader.isLoading ? "Sync…" : "Refresh",
                                            angle: refreshAngle, busy: loader.isLoading)
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.clockwise")
                             .rotationEffect(.degrees(refreshAngle))
                         Text(loader.isLoading ? "Refreshing…" : "Refresh")
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .font(.system(size: 11, design: theme.fonts.bodyDesign))
                 }
@@ -176,22 +221,27 @@ struct FooterBar: View {
             .foregroundColor(theme.backgroundMode.secondaryTextColor)
             .disabled(loader.isLoading)
             .keyboardShortcut("r", modifiers: [.command])
-            .onChange(of: loader.isLoading) { _, isLoading in
-                if isLoading {
+            .onChange(of: loader.isLoading && isVisible && !reduceMotion, initial: true) { _, spinning in
+                if spinning {
                     // Continuous 0.9s/rev linear spin — `repeatForever` on a
                     // rotationEffect angle is the cheapest spinner SwiftUI offers.
                     withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
                         refreshAngle = 360
                     }
                 } else {
-                    // Ease back to 0 so the icon settles rather than snapping.
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        refreshAngle = 0
+                    var t = Transaction()
+                    t.disablesAnimations = !isVisible || reduceMotion
+                    withTransaction(t) {
+                        if isVisible && !reduceMotion {
+                            withAnimation(.easeOut(duration: 0.25)) { refreshAngle = 0 }
+                        } else {
+                            refreshAngle = 0
+                        }
                     }
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
             FooterIconButton(systemImage: "macwindow", theme: theme, help: "Open Hub (⌘H)") {
                 openWindow(id: "tokmeter-hub")
@@ -254,11 +304,14 @@ func collapseAnomalies(_ anomalies: [PricingAnomaly]) -> [AnomalyGroup] {
 /// the TimelineView itself so a closed panel means genuinely zero ticks.
 struct LiveHeartbeat: View {
     let isAlive: Bool
+    var isStarting: Bool = false
     let theme: AppTheme
     var isVisible: Bool = true
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        if isVisible {
+        if isVisible && !reduceMotion && isAlive {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 dot(at: timeline.date)
             }
@@ -272,10 +325,12 @@ struct LiveHeartbeat: View {
         // 2-second-period sine wave normalized to [0, 1]. We sample analytically
         // every frame instead of holding @State that triggers re-renders.
         let t = date.timeIntervalSinceReferenceDate
-        let phase = CGFloat(sin(t * .pi)) * 0.5 + 0.5
+        let phase = (isVisible && !reduceMotion && isAlive) ? (CGFloat(sin(t * .pi)) * 0.5 + 0.5) : 0
+        let dotColor = isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger)
+        let statusText = isAlive ? "Live" : (isStarting ? "Starting…" : "Offline")
         HStack(spacing: 4) {
             ZStack {
-                if isAlive {
+                if isAlive && !reduceMotion {
                     // Expanding ring — fades as it scales outward
                     Circle()
                         .stroke(theme.statusSuccess.opacity(0.8 - 0.8 * Double(phase)), lineWidth: 1)
@@ -283,17 +338,19 @@ struct LiveHeartbeat: View {
                         .scaleEffect(1.0 + phase * 2.4)
                 }
                 Circle()
-                    .fill(isAlive ? theme.statusSuccess : theme.statusDanger)
+                    .fill(dotColor)
                     .frame(width: 7, height: 7)
                     .shadow(color: isAlive ? theme.statusSuccess.opacity(0.6) : .clear, radius: 4)
                     .scaleEffect(isAlive ? (1.0 + phase * 0.3) : 1.0)
             }
             .frame(width: 24, height: 24)
-            Text(isAlive ? "Live" : "Offline")
+            Text(statusText)
                 .font(.system(size: 9, weight: .semibold, design: theme.fonts.bodyDesign))
-                .foregroundColor(theme.backgroundMode.isLight ? theme.backgroundMode.primaryTextColor : (isAlive ? theme.statusSuccess : theme.statusDanger.opacity(0.8)))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundColor(theme.backgroundMode.isLight ? theme.backgroundMode.primaryTextColor : (isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger.opacity(0.8))))
         }
-        .accessibilityLabel(isAlive ? "Daemon running" : "Daemon offline")
+        .accessibilityLabel(isAlive ? "Daemon running" : (isStarting ? "Starting daemon" : "Daemon offline"))
     }
 }
 

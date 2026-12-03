@@ -133,8 +133,10 @@ describe("app-owned dashboard server", () => {
     for (const path of [
       "/",
       "/projects",
+      "/projects/",
       "/projects/quoted%20name",
       "/models",
+      "/models/",
       "/timeline",
       "/3d-view",
     ]) {

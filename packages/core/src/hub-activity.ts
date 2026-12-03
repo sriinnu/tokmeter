@@ -205,6 +205,7 @@ export function computeHubActivity(
   }
 
   result.daily.sort((a, b) => a.date.localeCompare(b.date));
+  result.unavailableDates.sort((a, b) => a.localeCompare(b));
   result.projects = [...projects].sort((a, b) => a.localeCompare(b));
   result.providers = [...providers].sort();
   return result;

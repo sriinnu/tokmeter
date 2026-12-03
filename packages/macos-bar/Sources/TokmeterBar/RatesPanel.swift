@@ -283,6 +283,7 @@ struct RatesCardView: View {
                     .foregroundColor(bg.primaryTextColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(1)
                     .help(card.model)
                 Text(card.provider)
                     .font(.system(size: 9, design: theme.fonts.bodyDesign))
@@ -290,6 +291,7 @@ struct RatesCardView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 sourceTag
+                    .frame(maxWidth: 130, alignment: .trailing)
             }
             if unpriced {
                 Text(unpricedNote)
@@ -312,9 +314,9 @@ struct RatesCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 4) {
-                Text(allTime ? "Est. paid, all time · historical rates" : "Est. paid today")
+                Text(allTime ? "Est. paid · all time" : "Est. paid today")
                     .foregroundColor(bg.secondaryTextColor)
-                Spacer()
+                Spacer(minLength: 4)
                 if let eff = card.effectivePerMillion {
                     Text("\(RateFormat.average(eff)) / M")
                         .foregroundColor(theme.costInk)
@@ -326,6 +328,8 @@ struct RatesCardView: View {
                 }
             }
             .font(.system(size: 10, design: theme.fonts.bodyDesign))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .help(allTime
                   ? "All recorded cost for this model divided by all its tokens, each day at the rates "
                     + "in force then — so it can differ from today's list rates above."

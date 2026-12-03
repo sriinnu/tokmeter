@@ -162,7 +162,8 @@ struct HubSettingsPanel: View {
                         set: { v in store.update { $0.bar.menubarColorSource = v } }
                     ),
                     options: MenubarColorSource.allCases,
-                    theme: theme
+                    theme: theme,
+                    labelProvider: { $0.label }
                 )
             }
         }
@@ -256,14 +257,14 @@ struct HubSettingsPanel: View {
                         "Rescan started — history is rebuilding in the background. Pace history fills in shortly."
                     )
                     .font(.system(size: 11, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
-                    .foregroundColor(.green)
+                    .foregroundColor(theme.statusSuccess)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 }
                 if let err = loader.rescanError {
                     Text(err)
                         .font(.system(size: 11, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
-                        .foregroundColor(.red)
+                        .foregroundColor(theme.statusDanger)
                         .lineLimit(2)
                 }
             }
@@ -285,7 +286,7 @@ struct HubSettingsPanel: View {
                 if let err = loader.pricingRefreshError ?? loader.cronInstallError {
                     Text(err)
                         .font(.system(size: 11, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
-                        .foregroundColor(.red)
+                        .foregroundColor(theme.statusDanger)
                         .lineLimit(3)
                 }
             }
@@ -333,7 +334,7 @@ struct HubSettingsPanel: View {
                             : "clock.badge.exclamationmark"
                     )
                     .font(.system(size: 12))
-                    .foregroundColor(cron.installed ? .green : .orange)
+                    .foregroundColor(cron.installed ? theme.statusSuccess : theme.statusWarning)
                     Text(
                         cron.installed
                             ? "Daily auto-fetch installed"
@@ -396,9 +397,10 @@ struct HubSettingsPanel: View {
         if cron.lastRunMtime <= 0 {
             return "Scheduled — has not run yet. Next run: tomorrow 00:05."
         }
-        let seconds = Date().timeIntervalSince1970 - cron.lastRunMtime / 1000.0
+        let seconds = max(0, Date().timeIntervalSince1970 - cron.lastRunMtime / 1000.0)
         let when: String
-        if seconds < 3600 { when = "\(Int(seconds / 60))m ago" }
+        if seconds < 60 { when = "just now" }
+        else if seconds < 3600 { when = "\(Int(seconds / 60))m ago" }
         else if seconds < 86_400 { when = "\(Int(seconds / 3600))h ago" }
         else { when = "\(Int(seconds / 86_400))d ago" }
 
@@ -478,7 +480,7 @@ struct HubSettingsPanel: View {
                 if let err = loader.antigravityLiveFetchError {
                     Text(err)
                         .font(.system(size: 11, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
-                        .foregroundColor(.red)
+                        .foregroundColor(theme.statusDanger)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

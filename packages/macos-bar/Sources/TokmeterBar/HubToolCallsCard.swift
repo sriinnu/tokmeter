@@ -29,14 +29,14 @@ struct HubToolCallsCard: View {
                             .foregroundColor(bg.primaryTextColor)
                     }
                     Spacer()
-                    Text(String(
-                        format: "$%.2f across %@ in %@",
-                        tools.totalCost,
-                        Fmt.count(tools.callCount, "call"),
-                        Fmt.count(tools.turnsWithTools, "turn")
-                    ))
+                    Text(
+                        "\(Fmt.money(tools.totalCost)) across \(Fmt.count(tools.callCount, "call")) in \(Fmt.count(tools.turnsWithTools, "turn"))"
+                    )
                         .font(.system(size: 10, design: theme.fonts.bodyDesign))
                         .foregroundColor(bg.secondaryTextColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .fixedSize()
                         .contentTransition(.numericText())
                 }
                 VStack(spacing: 6) {
@@ -96,14 +96,18 @@ struct ToolCallRow: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .help(entry.tool)
             HubPaperMeter(fraction: grown ? entry.share : 0)
-            Text(String(format: "$%.2f", entry.cost))
+            Text(Fmt.money(entry.cost))
                 .font(.system(size: 12.5, weight: .bold, design: .serif))
                 .monospacedDigit()
                 .foregroundColor(Broadsheet.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 64, alignment: .trailing)
                 .contentTransition(.numericText(value: entry.cost))
             Kicker(text: "\(entry.calls)×", color: Broadsheet.muted)
-                .frame(width: 36, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 36, alignment: .trailing)
         }
         .padding(.vertical, 3)
         .onAppear {
@@ -146,15 +150,19 @@ struct ToolCallRow: View {
                 }
             }
             .frame(height: 6)
-            Text(String(format: "$%.2f", entry.cost))
+            Text(Fmt.money(entry.cost))
                 .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(bg.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 64, alignment: .trailing)
                 .contentTransition(.numericText(value: entry.cost))
             Text("\(entry.calls)×")
                 .font(.system(size: 10, design: theme.fonts.bodyDesign))
                 .foregroundColor(bg.secondaryTextColor)
-                .frame(width: 36, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(minWidth: 36, alignment: .trailing)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)

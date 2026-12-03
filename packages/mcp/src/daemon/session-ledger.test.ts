@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { belongsToTranscript, computeSessionLedger } from "./session-ledger.js";
+import { sessionLedgerForTranscript } from "./snapshots.js";
 
 const T = "/home/u/.claude/projects/-repo/abc-123.jsonl";
 
@@ -64,5 +65,15 @@ describe("computeSessionLedger", () => {
     const r = { ...rec(T) } as Record<string, unknown>;
     r.reasoningTokens = undefined;
     expect(computeSessionLedger([r as never], T)?.reasoningTokens).toBe(0);
+  });
+
+  test("sessionLedgerForTranscript rejects traversal paths even with a custom homeDir", () => {
+    expect(
+      sessionLedgerForTranscript(
+        "/tmp/fake-home/.claude/projects/-repo/../../etc/passwd.jsonl",
+        "/tmp/fake-home"
+      )
+    ).toBeNull();
+    expect(sessionLedgerForTranscript("/tmp/other-dir/sess.jsonl", "/tmp/fake-home")).toBeNull();
   });
 });

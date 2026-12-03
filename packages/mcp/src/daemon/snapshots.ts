@@ -13,7 +13,7 @@ import {
   readSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   localDateKey,
   peekCachedRecords,
@@ -240,7 +240,7 @@ export function readDailyFloored(core: TokmeterCore, applyFloor: boolean) {
   if (daily.length > 0 && daily[daily.length - 1]?.date === todayKey) {
     const last = daily[daily.length - 1];
     if (floored.cost > last.cost) last.cost = floored.cost;
-    const flooredTokens = floored.in + floored.out;
+    const flooredTokens = floored.totalTokens ?? floored.in + floored.out;
     if (flooredTokens > last.totalTokens) last.totalTokens = flooredTokens;
   }
   return daily;
@@ -349,13 +349,16 @@ export async function readAntigravityLivePayload() {
  * Only ever touch the filesystem for a `.jsonl` under a Claude Code projects
  * dir (default or `CLAUDE_CONFIG_DIR`).
  */
-function isTranscriptPath(p: string): boolean {
-  if (typeof p !== "string" || !p.endsWith(".jsonl") || p.includes("/../") || p.includes("\0")) {
+function isTranscriptPath(p: string, homeDir = homedir()): boolean {
+  if (typeof p !== "string" || !p.endsWith(".jsonl") || p.includes("\0")) {
     return false;
   }
-  const roots = [join(homedir(), ".claude", "projects")];
-  if (process.env.CLAUDE_CONFIG_DIR) roots.push(join(process.env.CLAUDE_CONFIG_DIR, "projects"));
-  return roots.some((root) => p.startsWith(`${root}/`));
+  const resolved = resolve(p);
+  const roots = [resolve(homeDir, ".claude", "projects")];
+  if (process.env.CLAUDE_CONFIG_DIR) {
+    roots.push(resolve(process.env.CLAUDE_CONFIG_DIR, "projects"));
+  }
+  return roots.some((root) => resolved.startsWith(`${root}${sep}`));
 }
 
 /**
@@ -363,9 +366,10 @@ function isTranscriptPath(p: string): boolean {
  * read strictly from the cached record entries.
  */
 export function sessionLedgerForTranscript(transcriptPath: string, homeDir?: string) {
-  if (!isTranscriptPath(transcriptPath)) return null;
-  const files = [transcriptPath];
-  const subagentDir = `${transcriptPath.slice(0, -".jsonl".length)}/subagents`;
+  if (!isTranscriptPath(transcriptPath, homeDir)) return null;
+  const resolvedTranscript = resolve(transcriptPath);
+  const files = [resolvedTranscript];
+  const subagentDir = `${resolvedTranscript.slice(0, -".jsonl".length)}/subagents`;
   try {
     for (const f of readdirSync(subagentDir).slice(0, 256)) {
       if (f.endsWith(".jsonl")) files.push(`${subagentDir}/${f}`);

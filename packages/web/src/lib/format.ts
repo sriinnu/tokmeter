@@ -1,6 +1,5 @@
 export {
   formatDashboardCostPerMillion as formatCostPerMillion,
-  formatDashboardCurrency as formatCurrencyCompact,
   formatDashboardDate as formatShortDate,
   formatDashboardNumber as formatCompact,
   formatDashboardPercent as formatPercent,

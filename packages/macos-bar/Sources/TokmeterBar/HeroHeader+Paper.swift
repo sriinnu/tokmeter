@@ -95,16 +95,23 @@ extension HeroHeader {
     /// The cost-basis footnotes, set as leader rows.
     @ViewBuilder
     private var paperBreakdown: some View {
-        if loader.daemonPhase == .live, let basis = loader.statbarSignals?.costBasisToday {
+        if loader.daemonPhase == .live {
             VStack(alignment: .leading, spacing: 3) {
-                if basis.reportedRecords > 0 {
-                    leaderRow("Tool-reported cost", Fmt.cost(basis.reportedCost))
-                }
-                if basis.unavailableRecords > 0 {
-                    Text("Cost unavailable for some usage")
-                        .foregroundColor(theme.statusWarning)
-                } else if basis.estimatedRecords + basis.reportedRecords == 0 {
-                    Text("No usage recorded today").foregroundColor(Broadsheet.muted)
+                if let basis = loader.statbarSignals?.costBasisToday {
+                    if basis.reportedRecords > 0 {
+                        leaderRow("Tool-reported cost", Fmt.money(basis.reportedCost))
+                    }
+                    if basis.unavailableRecords > 0 {
+                        Text("Cost unavailable for some usage")
+                            .foregroundColor(theme.statusWarning)
+                    } else if basis.estimatedRecords + basis.reportedRecords == 0 {
+                        Text("No usage recorded today").foregroundColor(Broadsheet.muted)
+                    }
+                } else {
+                    Text(loader.todayCost > 0
+                         ? "Estimate pending · \(Fmt.money(loader.todayCost)) recorded today"
+                         : "Estimate pending")
+                        .foregroundColor(Broadsheet.muted)
                 }
             }
             .font(.system(size: 11, design: .serif))

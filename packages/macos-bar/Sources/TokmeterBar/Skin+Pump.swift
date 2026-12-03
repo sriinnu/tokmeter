@@ -29,9 +29,9 @@ enum PumpSkin: SkinSpec {
     static let lampGreen = Color(red: 0.494, green: 0.878, blue: 0.541)   // #7EE08A
     static let lampRed = Color(red: 0.910, green: 0.322, blue: 0.290)     // #E8524A
     static let alertInk = Color(red: 0.55, green: 0.10, blue: 0.06)       // on cream / amber
-    /// Pale amber for the grade plates' cost-share fill; full amber stays
-    /// reserved for money and flagged readings.
-    static let gradeFill = Color(red: 0.976, green: 0.890, blue: 0.651)   // #F9E3A6
+    /// Warm ochre for the grade plates' cost-share fill so it reads clearly
+    /// on cream; bright amber stays reserved for money and flagged readings.
+    static let gradeFill = Color(red: 0.800, green: 0.576, blue: 0.137)   // #CC9323
 
     static let surface = housing
     static let isLight = false
@@ -193,7 +193,7 @@ enum PumpSkin: SkinSpec {
                               a11y: "Tokens today: \(Fmt.number(loader.todayTokens))")
                     plateRule
                     windowRow(label: "Est. paid $ per M", size: 13, wheels: rateText, wheelSize: .small,
-                              note: "today's cost ÷ today's tokens · not a list price",
+                              note: "cost ÷ tokens · not list price",
                               help: rateHelp,
                               a11y: "Estimated paid per million tokens today: \(rateText)")
                 case .warming:
@@ -295,17 +295,25 @@ enum PumpSkin: SkinSpec {
 
         @ViewBuilder
         private var reportedLine: some View {
-            if loader.daemonPhase == .live, let basis = loader.statbarSignals?.costBasisToday {
+            if loader.daemonPhase == .live {
                 HStack(spacing: 8) {
-                    if basis.reportedRecords > 0 {
-                        Text("TOOL-REPORTED").font(plateFont(11)).tracking(1.2).foregroundColor(creamDim)
-                        Text(Fmt.cost(basis.reportedCost)).font(monoFont(11)).foregroundColor(cream)
-                    }
-                    if basis.unavailableRecords > 0 {
-                        Text("Cost unavailable for some usage")
-                            .font(monoFont(10)).foregroundColor(amber)
-                    } else if basis.estimatedRecords + basis.reportedRecords == 0 {
-                        Text("No usage recorded today").font(monoFont(10)).foregroundColor(creamDim)
+                    if let basis = loader.statbarSignals?.costBasisToday {
+                        if basis.reportedRecords > 0 {
+                            Text("TOOL-REPORTED").font(plateFont(11)).tracking(1.2).foregroundColor(creamDim)
+                            Text(Fmt.money(basis.reportedCost)).font(monoFont(11)).foregroundColor(cream)
+                        }
+                        if basis.unavailableRecords > 0 {
+                            Text("Cost unavailable for some usage")
+                                .font(monoFont(10)).foregroundColor(amber)
+                        } else if basis.estimatedRecords + basis.reportedRecords == 0 {
+                            Text("No usage recorded today").font(monoFont(10)).foregroundColor(creamDim)
+                        }
+                    } else {
+                        Text(loader.todayCost > 0
+                             ? "Estimate pending · \(Fmt.money(loader.todayCost)) recorded today"
+                             : "Estimate pending")
+                            .font(monoFont(10))
+                            .foregroundColor(creamDim)
                     }
                     Spacer(minLength: 0)
                 }
@@ -393,6 +401,7 @@ enum PumpSkin: SkinSpec {
     struct Ledger: View {
         let rows: [LedgerRowData]
         let theme: AppTheme
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
             VStack(alignment: .leading, spacing: 6) {
@@ -414,7 +423,7 @@ enum PumpSkin: SkinSpec {
                         if row.isWarming {
                             ShimmerBar(width: 70, height: 18, breathToggle: true)
                         } else {
-                            PumpWheels(text: row.value, size: .small, animate: true,
+                            PumpWheels(text: row.value, size: .small, animate: !reduceMotion,
                                        alertInk: row.alert == nil ? nil : alertInk,
                                        glyphInk: row.alert == nil ? cream : amber)
                         }
@@ -565,6 +574,8 @@ enum PumpSkin: SkinSpec {
         let project: ProjectData
         let theme: AppTheme
         var showDivider: Bool = true
+        var canExpand: Bool = false
+        var expanded: Bool = false
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -586,6 +597,11 @@ enum PumpSkin: SkinSpec {
                     .font(monoFont(12, weight: .semibold))
                     .foregroundColor(amber)
                     .frame(minWidth: 52, alignment: .trailing)
+                if canExpand {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(creamDim)
+                }
             }
             .padding(.bottom, showDivider ? 3 : 0)
             .overlay(alignment: .bottom) {
@@ -791,6 +807,8 @@ private struct HoseMeter: View {
                     Text(Fmt.cost(day.cost) + (isToday ? "*" : ""))
                         .font(PumpSkin.monoFont(10))
                         .foregroundColor(isToday ? PumpSkin.amber : PumpSkin.cream)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .frame(width: 58, alignment: .trailing)
                 }
                 .contentShape(Rectangle())

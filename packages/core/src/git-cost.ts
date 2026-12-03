@@ -12,6 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { type AliasMap, resolveProjectName } from "./alias-service.js";
 import { startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
+import { isUnpricedRecordCandidate } from "./pricing-enrichment.js";
 import { canonicalizeProjectName, projectMatchKey } from "./project-name.js";
 import type { TokenRecord } from "./types.js";
 
@@ -83,13 +84,18 @@ function validateGitRef(ref: string, label: string): string {
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    timeout: 5_000,
-    maxBuffer: 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+  return execFileSync(
+    "git",
+    ["-c", "core.fsmonitor=false", "-c", "core.sshCommand=false", ...args],
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    }
+  ).trim();
 }
 
 function gitRefExists(cwd: string, ref: string): boolean {
@@ -328,7 +334,8 @@ export function attributeGitBranchCost(
     let matchedByProject = false;
     if (r.cwd) {
       matchedByCwd = isPathInsideRoot(r.cwd, roots);
-    } else {
+    }
+    if (!matchedByCwd && (!r.cwd || !existsSync(r.cwd))) {
       const resolved = resolveProjectName(r.project, aliases);
       const recordKey = projectMatchKey(canonicalizeProjectName(resolved, r.provider));
       matchedByProject = targetKey.length > 0 && recordKey === targetKey;
@@ -351,7 +358,7 @@ export function attributeGitBranchCost(
       compactionCost += r.cost;
       compactionEvents++;
     }
-    if (r.cost === 0 && r.inputTokens + r.outputTokens > 0 && r.usage?.cost !== "calculated") {
+    if (isUnpricedRecordCandidate(r) && r.usage?.cost !== "calculated") {
       unpricedRecords++;
     }
 

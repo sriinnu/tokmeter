@@ -111,7 +111,7 @@ extension AppTheme {
                 secondary: Color(red: 0.300, green: 0.430, blue: 0.570),
                 accent:    Color(red: 0.140, green: 0.420, blue: 0.570),
                 highlight: Color(red: 0.150, green: 0.290, blue: 0.400),
-                warm:      Color(red: 0.480, green: 0.530, blue: 0.670),
+                warm:      Color(red: 0.240, green: 0.290, blue: 0.460),
                 tertiary:  Color(red: 0.200, green: 0.450, blue: 0.400)
             )
 

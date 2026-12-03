@@ -26,6 +26,10 @@ struct TokmeterBarView: View {
     @ObservedObject var loader: TokmeterLoader
     @ObservedObject var updater: UpdaterController
 
+    private enum PopoverOverlay: Equatable {
+        case cache, rates, anomaly
+    }
+
     /// Persisted theme. `@AppStorage` means picker changes survive app restarts.
     @AppStorage("appTheme") var theme: AppTheme = .nebula
 
@@ -37,17 +41,12 @@ struct TokmeterBarView: View {
     /// gated on this so they stop burning CPU while the panel is closed.
     @StateObject private var panelVisibility = PanelVisibility()
     @State private var showSettings = false
-    /// Drives the cache "wallet" slide-out drawer. Toggled by the wallet icon
-    /// in the hero header; the drawer renders as a trailing-edge overlay.
-    @State private var showCachePanel = false
-    /// Drives the pricing-anomaly drill-in as a popover-wide overlay (not a
-    /// .sheet — sheets from a MenuBarExtra popover have flaky event handling).
-    @State private var showAnomalyPanel = false
-    /// Drives the Rates panel: list prices per model from kosha, with source.
-    @State private var showRates = false
+    /// Single active overlay for the popover (cache wallet, rates, or pricing anomalies).
+    @State private var activeOverlay: PopoverOverlay?
     /// Top-anchored gradient ripple flashed briefly on theme change so the
     /// transition reads as deliberate, not a glitch.
     @State private var themeRipple: Bool = false
+    @State private var themeRippleTask: Task<Void, Never>?
     @ObservedObject private var restNudge = RestNudgeMonitor.shared
 
     private var maximumPanelHeight: CGFloat {
@@ -57,6 +56,19 @@ struct TokmeterBarView: View {
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
 
+    private func overlayBinding(_ overlay: PopoverOverlay) -> Binding<Bool> {
+        Binding(
+            get: { activeOverlay == overlay },
+            set: { isPresented in
+                if isPresented {
+                    activeOverlay = overlay
+                } else if activeOverlay == overlay {
+                    activeOverlay = nil
+                }
+            }
+        )
+    }
+
     var body: some View {
         PanelStack(maxHeight: maximumPanelHeight) {
             HeroHeader(
@@ -64,13 +76,11 @@ struct TokmeterBarView: View {
                 theme: theme,
                 breathToggle: breathToggle,
                 isVisible: panelVisibility.isVisible,
-                showCachePanel: $showCachePanel
+                showCachePanel: overlayBinding(.cache)
             )
             .cascadeIn(delay: 0.02)
 
             errorBanner
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
                 .cascadeIn(delay: 0.08)
 
             // Late-night rest nudge: renders nothing unless a person has been
@@ -81,8 +91,13 @@ struct TokmeterBarView: View {
 
             // Natural height when it fits; PanelStack caps it and it scrolls.
             ScrollView(.vertical, showsIndicators: true) {
-                UsageOverview(loader: loader, theme: theme, showUsageDetails: $usageDetailsExpanded,
-                              showRates: $showRates)
+                UsageOverview(
+                    loader: loader,
+                    theme: theme,
+                    showUsageDetails: $usageDetailsExpanded,
+                    showRates: overlayBinding(.rates),
+                    isVisible: panelVisibility.isVisible
+                )
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
@@ -100,7 +115,7 @@ struct TokmeterBarView: View {
                 updater: updater,
                 theme: $theme,
                 showSettings: $showSettings,
-                showAnomalyPanel: $showAnomalyPanel,
+                showAnomalyPanel: overlayBinding(.anomaly),
                 isVisible: panelVisibility.isVisible
             )
             .padding(.horizontal, 16)
@@ -108,6 +123,7 @@ struct TokmeterBarView: View {
             .cascadeIn(delay: 0.46)
         }
         .frame(width: 400)
+        .frame(minHeight: activeOverlay != nil ? min(maximumPanelHeight, 480) : nil, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         // The window follows the panel's height both ways; see fitWindow.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -115,32 +131,21 @@ struct TokmeterBarView: View {
         }
         .background(popoverBackground)
         .trackPanelVisibility(panelVisibility)
-        // Cache "wallet" drawer — slides in from the trailing edge over the
-        // whole popover when the hero header's wallet icon is tapped.
+        // Single active overlay — cache wallet, rates, or pricing anomalies.
         .overlay {
-            if showCachePanel, let signals = loader.statbarSignals {
-                CacheWalletDrawer(signals: signals, theme: theme, isPresented: $showCachePanel)
+            if activeOverlay == .cache, let signals = loader.statbarSignals {
+                CacheWalletDrawer(signals: signals, theme: theme, isPresented: overlayBinding(.cache))
                     .zIndex(10)
-            }
-        }
-        .overlay {
-            if showRates {
-                RatesPanel(theme: theme, isPresented: $showRates,
+            } else if activeOverlay == .rates {
+                RatesPanel(theme: theme, isPresented: overlayBinding(.rates),
                            refreshKey: "\(loader.todayTokens)|\(loader.todayCost)|\(loader.totalCost)|\(loader.pricingMtime)")
                     .zIndex(11)
-            }
-        }
-        // Pricing-anomaly drill-in — an in-popover overlay (NOT a .sheet, whose
-        // Close needed repeated clicks from a MenuBarExtra popover). Tap the
-        // dimmed backdrop anywhere to dismiss; the card's own ✕/Esc also work
-        // because it's in the popover's own view hierarchy now.
-        .overlay {
-            if showAnomalyPanel, let anomalies = loader.pricingAnomalies {
+            } else if activeOverlay == .anomaly, let anomalies = loader.pricingAnomalies {
                 ZStack {
                     Color.black.opacity(0.38)
                         .contentShape(Rectangle())
-                        .onTapGesture { showAnomalyPanel = false }
-                    AnomalyDetailSheet(response: anomalies, theme: theme, isPresented: $showAnomalyPanel)
+                        .onTapGesture { activeOverlay = nil }
+                    AnomalyDetailSheet(response: anomalies, theme: theme, isPresented: overlayBinding(.anomaly))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .shadow(color: .black.opacity(0.35), radius: 24, y: 8)
                         .padding(12)
@@ -149,23 +154,20 @@ struct TokmeterBarView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: showCachePanel)
-        .animation(.easeInOut(duration: 0.2), value: showAnomalyPanel)
+        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: activeOverlay)
         // Close the anomaly overlay if its data disappears OR ages to zero
         // (daemon restart, transient fetch failure, or all anomalies falling out
         // of the 24h window) so it never lingers showing "0 movements".
         .onChange(of: (loader.pricingAnomalies?.total ?? 0) == 0) { _, isEmpty in
-            if isEmpty && showAnomalyPanel { showAnomalyPanel = false }
+            if isEmpty && activeOverlay == .anomaly { activeOverlay = nil }
         }
         // If signals disappear while the drawer is open (daemon restart, brief
         // /api/statbar-signals failure), the overlay's `if let` clause silently
-        // unmounts the drawer but `showCachePanel` stays true. When signals
-        // return on the next poll, the drawer would pop back unexpectedly —
-        // the user already moved on. Close the drawer when signals go nil so
+        // unmounts the drawer but `activeOverlay` stays `.cache`. Clear it so
         // intent matches state.
         .onChange(of: loader.statbarSignals == nil) { _, signalsAreNil in
-            if signalsAreNil && showCachePanel {
-                showCachePanel = false
+            if signalsAreNil && activeOverlay == .cache {
+                activeOverlay = nil
             }
         }
         // Theme-switch ripple — a top-anchored gradient that flashes the new
@@ -215,8 +217,11 @@ struct TokmeterBarView: View {
         }
         .onChange(of: theme) { _, _ in
             // Briefly flash the ripple, then fade it out smoothly.
+            themeRippleTask?.cancel()
             themeRipple = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+            themeRippleTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.55)) { themeRipple = false }
             }
         }
@@ -251,6 +256,8 @@ struct TokmeterBarView: View {
                                 isRetrying: loader.isLoading || loader.isStartingDaemon) {
                 Task { await loader.userRefresh() }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             .padding(.bottom, 4)
             .transition(
                 .asymmetric(

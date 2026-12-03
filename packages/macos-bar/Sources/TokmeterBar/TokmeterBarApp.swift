@@ -42,7 +42,7 @@ struct TokmeterBarApp: App {
     }
 
     /// Text shown next to the SF Symbol. For live context/block sources it
-    /// shows the % (the "how close to the cliff" signal); otherwise the cost.
+    /// shows the % (the "how close to the cliff" signal); otherwise today's token count.
     /// "?" when the daemon is unreachable and "…" while it starts or runs its
     /// first scan. Only a live daemon gets a number: the loader keeps the last
     /// fetched todayTokens through an outage, and before this the label kept
@@ -111,11 +111,21 @@ struct TokmeterBarApp: App {
         case .live: break
         }
         let base = "Tokmeter: \(Fmt.number(loader.todayTokens)) tokens today"
-        guard let band = menubarBand, let pct = activePct else { return base }
+        guard let band = menubarBand else { return base }
+        let pct: Double? = {
+            if let activePct { return activePct }
+            if config.config.colorSource == .budget,
+               let budget = config.config.alerts.dailyCostThreshold, budget > 0 {
+                return loader.todayCost / budget * 100
+            }
+            return nil
+        }()
+        guard let pct else { return base }
         let sourceName: String
         switch config.config.colorSource {
         case .context: sourceName = "context fill"
         case .block: sourceName = "billing block"
+        case .budget: sourceName = "daily budget"
         default: sourceName = "usage"
         }
         return "\(base). \(sourceName) \(Int(pct.rounded())) percent, \(band.accessibilityName)."

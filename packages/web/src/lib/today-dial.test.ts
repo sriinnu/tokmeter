@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { LiveData } from "../hooks/useLiveData.js";
 import type { TokmeterData, TokmeterRecord } from "../hooks/useTokmeterData.js";
 import { buildDashboardInsights } from "../pages/dashboard/buildDashboardInsights.js";
 import { localDateKey } from "./dates.js";
@@ -64,8 +63,7 @@ function insightsFor(records: TokmeterRecord[]) {
       warnings: [],
     },
   };
-  const live: LiveData = { status: "disconnected", aggregated: null, lastUpdate: null };
-  return buildDashboardInsights(data, live);
+  return buildDashboardInsights(data);
 }
 
 describe("buildTodayDial", () => {

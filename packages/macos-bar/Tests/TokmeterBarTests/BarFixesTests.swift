@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import XCTest
 
@@ -262,5 +263,177 @@ final class BarFixesTests: XCTestCase {
                        ["--yes", "@sriinnu/tokmeter-mcp@1.14.1", "daemon", "start"])
         XCTAssertEqual(NodeToolchain.daemonArguments(version: "1.14.1"),
                        ["--yes", "@sriinnu/tokmeter-mcp@1.14.1", "daemon", "start"])
+    }
+
+    @MainActor
+    func testPanelVisibilityDeallocatesAfterAttachAndDetach() async {
+        weak var weakVisibility: PanelVisibility?
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 320),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        do {
+            let visibility = PanelVisibility()
+            weakVisibility = visibility
+            visibility.attach(to: window)
+            NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            await Task.yield()
+            visibility.detach()
+            window.contentView = nil
+        }
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+            await Task.yield()
+        }
+        XCTAssertNil(weakVisibility, "PanelVisibility must release all observer captures after detach")
+        window.close()
+    }
+
+    @MainActor
+    func testSkinFootersFitWithin400PtAndTerminalOfflineHeroOmitsReady() {
+        let loader = TokmeterLoader(startPolling: false)
+        loader.isLoading = true
+        loader.isWarming = false
+        loader.isDaemonAlive = false
+        loader.lastError = nil
+        XCTAssertEqual(loader.daemonPhase, .offline)
+
+        let updater = UpdaterController(startingUpdater: false)
+        for theme in [AppTheme.deck, .meter, .rams, .pump, .passbook] {
+            let host = NSHostingView(
+                rootView: FooterBar(
+                    loader: loader,
+                    updater: updater,
+                    theme: .constant(theme),
+                    showSettings: .constant(false),
+                    showAnomalyPanel: .constant(false),
+                    isVisible: true
+                )
+                .frame(width: 400)
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 400, height: 120)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.fittingSize.width, 401, "\(theme.rawValue) footer overflowed 400pt")
+            XCTAssertGreaterThan(host.fittingSize.height, 0, "\(theme.rawValue) footer had zero height")
+        }
+
+        let terminalHero = HeroHeader(
+            loader: loader,
+            theme: .terminal,
+            breathToggle: false,
+            isVisible: true,
+            showCachePanel: .constant(false)
+        )
+        XCTAssertEqual(terminalHero.resolvedStatusKind, .offline, "Offline terminal hero must not render live/READY_ state")
+
+        let heroHost = NSHostingView(
+            rootView: terminalHero
+                .frame(width: 400)
+                .environment(\.colorScheme, .dark)
+        )
+        let heroWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 220),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        heroWindow.isReleasedWhenClosed = false
+        heroWindow.contentView = heroHost
+        for _ in 0..<5 {
+            heroHost.layoutSubtreeIfNeeded()
+            heroWindow.setContentSize(heroHost.fittingSize)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        XCTAssertLessThanOrEqual(heroHost.fittingSize.width, 401)
+        XCTAssertGreaterThan(heroHost.fittingSize.height, 0)
+        heroWindow.contentView = nil
+        heroWindow.close()
+
+        loader.isDaemonAlive = true
+        XCTAssertEqual(terminalHero.resolvedStatusKind, .liveTerminal)
+        loader.hasFreshData = true
+        loader.lastError = "daemon timeout"
+        XCTAssertEqual(terminalHero.resolvedStatusKind, .stale)
+    }
+
+    @MainActor
+    func testOverlayViewsFitCompactPopoverDimensions() throws {
+        let anomalyRow = AnomalyFieldRow(
+            row: AnomalyFieldRowData(
+                id: "row-1",
+                field: "cacheRead",
+                side: "increase",
+                previous: 0.000125,
+                current: 0.000250,
+                deltaPct: 100
+            ),
+            theme: .nebula
+        )
+        let rowHost = NSHostingView(rootView: anomalyRow.frame(width: 312).environment(\.colorScheme, .dark))
+        rowHost.frame = NSRect(x: 0, y: 0, width: 312, height: 120)
+        rowHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(rowHost.fittingSize.width, 313)
+
+        let anomalies = AnomaliesResponse(
+            anomalies: [
+                PricingAnomaly(
+                    ts: 0,
+                    key: "anthropic/claude-sonnet-4",
+                    field: "cacheRead",
+                    side: "increase",
+                    previous: 0.000125,
+                    current: 0.000250,
+                    deltaPct: 100
+                )
+            ],
+            total: 1,
+            cappedAt: 10
+        )
+        let sheetHost = NSHostingView(
+            rootView: AnomalyDetailSheet(
+                response: anomalies,
+                theme: .nebula,
+                isPresented: .constant(true)
+            )
+            .frame(width: 400)
+            .environment(\.colorScheme, .dark)
+        )
+        sheetHost.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+        sheetHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(sheetHost.fittingSize.width, 401)
+        XCTAssertLessThan(sheetHost.fittingSize.height, 300, "Single-anomaly sheet should not force >= 300pt minHeight")
+
+        let rate = #"{"perMillion":3.25,"derived":false}"#
+        let cardJSON = """
+        {"model":"anthropic.claude-3-7-sonnet-20250219-v1:0","provider":"openrouter","source":{"tier":"kosha-fuzzy","matchedId":"anthropic/claude-3-7-sonnet-20250219-v1:0-very-long-catalog-match-identifier"},"effectivePerMillion":3.18,
+         "rates":{"input":\(rate),"output":\(rate),"cacheRead":\(rate),"cacheWrite":\(rate),"cacheWrite1h":\(rate),"reasoning":\(rate)},
+         "usage":{"inputTokens":120000,"outputTokens":40000,"cacheReadTokens":300000,"cacheWriteTokens":20000,"reasoningTokens":0,"totalTokens":480000,"cost":1.52}}
+        """
+        let card = try JSONDecoder().decode(ModelRateCard.self, from: Data(cardJSON.utf8))
+        let ratesHost = NSHostingView(
+            rootView: RatesCardView(card: card, theme: .nebula, allTime: true)
+                .frame(width: 360)
+                .environment(\.colorScheme, .dark)
+        )
+        ratesHost.frame = NSRect(x: 0, y: 0, width: 360, height: 260)
+        ratesHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(ratesHost.fittingSize.width, 361)
+
+        let signals = try JSONDecoder().decode(StatbarSignals.self, from: Data(TimeOfDayTests.fixture.utf8))
+        let cacheHost = NSHostingView(
+            rootView: CacheWalletDrawer(signals: signals, theme: .nebula, isPresented: .constant(true))
+                .frame(width: 400)
+                .environment(\.colorScheme, .dark)
+        )
+        cacheHost.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
+        cacheHost.layoutSubtreeIfNeeded()
+        XCTAssertLessThanOrEqual(cacheHost.fittingSize.width, 401)
+        XCTAssertGreaterThan(cacheHost.fittingSize.height, 0)
     }
 }

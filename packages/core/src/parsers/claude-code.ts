@@ -1,3 +1,4 @@
+import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
 import {
   createRecord,
@@ -9,7 +10,6 @@ import {
   type JsonlVisitResult,
   MAX_JSONL_RECORDS,
   type OversizedLine,
-  peekCachedRecords,
   setCachedRecords,
   visitJsonlLines,
 } from "./utils.js";
@@ -23,6 +23,8 @@ interface ClaudeContentBlock {
 interface ClaudeMessage {
   type: string;
   subtype?: string;
+  /** Actual working directory reported verbatim by Claude Code on the event. */
+  cwd?: string;
   /** API request id — shared by every line written for one response. */
   requestId?: string;
   message?: {
@@ -80,21 +82,6 @@ function compactionTelemetry(metadata: ClaudeMessage["compactMetadata"] = {}) {
     compressionRatio,
     error: metadata.error,
   };
-}
-
-/**
- * Claude Code slugs a cwd into its projects dir by replacing `/` with `-`.
- * `/Users/me/src/app` → `~/.claude/projects/-Users-me-src-app/`. We best-effort
- * reverse it for display hints. Literal dashes in original dir names get
- * folded into slashes — acceptable since this is purely an identification hint.
- */
-function decodeClaudeSlugDir(filePath: string): string | undefined {
-  const parts = filePath.split(/[\\/]+/).filter(Boolean);
-  const projectsIdx = parts.indexOf("projects");
-  const slug = projectsIdx >= 0 ? parts[projectsIdx + 1] : undefined;
-  if (!slug) return undefined;
-  // Slug always starts with a leading dash representing the root `/`.
-  return slug.startsWith("-") ? `/${slug.slice(1).replace(/-/g, "/")}` : undefined;
 }
 
 /** Newest record timestamp in a file's cached records (append-only ⇒ the last). */
@@ -176,6 +163,33 @@ function recoverOversizedAssistant(line: OversizedLine): ClaudeMessage | null {
  * original response, in the day it happened); the max per bucket is taken in
  * case a copy was written from a later line of the same response.
  */
+function mergeToolCalls(
+  firstTools: string[] | undefined,
+  otherTools: string[] | undefined
+): { merged: string[] | undefined; changed: boolean } {
+  if (!otherTools || otherTools.length === 0) return { merged: firstTools, changed: false };
+  if (!firstTools || firstTools.length === 0) return { merged: [...otherTools], changed: true };
+  if (
+    firstTools.length === otherTools.length &&
+    firstTools.every((tool, idx) => tool === otherTools[idx])
+  ) {
+    return { merged: firstTools, changed: false };
+  }
+  const otherExtendsFirst =
+    otherTools.length > firstTools.length &&
+    firstTools.every((tool, idx) => otherTools[idx] === tool);
+  if (otherExtendsFirst) {
+    return { merged: [...otherTools], changed: true };
+  }
+  const firstExtendsOther =
+    firstTools.length > otherTools.length &&
+    otherTools.every((tool, idx) => firstTools[idx] === tool);
+  if (firstExtendsOther) {
+    return { merged: firstTools, changed: false };
+  }
+  return { merged: [...firstTools, ...otherTools], changed: true };
+}
+
 export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
   const byId = new Map<string, number>();
   const out: TokenRecord[] = [];
@@ -199,21 +213,38 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
       other.cacheReadTokens > first.cacheReadTokens ||
       other.cacheWriteTokens > first.cacheWriteTokens ||
       (other.cacheWrite1hTokens ?? 0) > (first.cacheWrite1hTokens ?? 0);
-    if (!grown) {
+    const firstDirect = first.usage?.cost === "direct";
+    const otherDirect = other.usage?.cost === "direct";
+    const directCostChanged = otherDirect && (!firstDirect || other.cost > first.cost);
+    const { merged: mergedTools, changed: toolsChanged } = mergeToolCalls(
+      first.toolCalls,
+      other.toolCalls
+    );
+    const cwdChanged = !first.cwd && Boolean(other.cwd);
+
+    if (!grown && !directCostChanged && !toolsChanged && !cwdChanged) {
       out[at] = first;
       continue;
     }
     // Never mutate a cached record: copy, take the max, re-price.
     const merged: TokenRecord = {
       ...first,
+      ...(first.usage ? { usage: { ...first.usage } } : {}),
       inputTokens: Math.max(first.inputTokens, other.inputTokens),
       outputTokens: Math.max(first.outputTokens, other.outputTokens),
       cacheReadTokens: Math.max(first.cacheReadTokens, other.cacheReadTokens),
       cacheWriteTokens: Math.max(first.cacheWriteTokens, other.cacheWriteTokens),
+      ...(mergedTools ? { toolCalls: mergedTools } : {}),
+      ...(cwdChanged ? { cwd: other.cwd, project: other.project } : {}),
     };
     const write1h = Math.max(first.cacheWrite1hTokens ?? 0, other.cacheWrite1hTokens ?? 0);
     if (write1h > 0) merged.cacheWrite1hTokens = Math.min(write1h, merged.cacheWriteTokens);
-    if (merged.usage?.cost !== "direct") merged.cost = 0;
+    if (firstDirect || otherDirect) {
+      merged.cost = Math.max(firstDirect ? first.cost : 0, otherDirect ? other.cost : 0);
+      if (merged.usage) merged.usage.cost = "direct";
+    } else if (grown) {
+      merged.cost = 0;
+    }
     out[at] = merged;
   }
   return out;
@@ -276,9 +307,7 @@ export class ClaudeCodeParser implements SessionParser {
     for (const [familyParent, familyFiles] of families) {
       let parentIds: Set<string> | null = null;
       if (!includedSet.has(familyParent) && allFilesSet.has(familyParent)) {
-        const parentRecords =
-          peekCachedRecords(familyParent, homeDir) ??
-          (await this.parseFile(familyParent, homeDir, opts));
+        const parentRecords = await this.parseFile(familyParent, homeDir, opts);
         parentIds = new Set(
           parentRecords.map((r) => r.apiCallId).filter((id): id is string => Boolean(id))
         );
@@ -313,8 +342,7 @@ export class ClaudeCodeParser implements SessionParser {
       return cacheResult.records;
     }
 
-    const project = extractProjectFromPath(file);
-    const cwd = decodeClaudeSlugDir(file);
+    const fallbackProject = extractProjectFromPath(file);
     const isSubagent = isSubagentTranscriptPath(file);
 
     const newRecords: TokenRecord[] = [];
@@ -325,17 +353,38 @@ export class ClaudeCodeParser implements SessionParser {
     // timestamp (each line has its own) counted such a turn 8×. Seed from
     // the cached tail so a turn whose lines straddle two append scans is
     // still folded into one record.
-    let lastUsageKey = cacheResult.cachedRecords.at(-1)?.apiCallId ?? "";
     const cachedTail = cacheResult.cachedRecords[cacheResult.cachedRecords.length - 1] ?? null;
+    let lastUsageKey = cachedTail?.kind === "compaction" ? "" : (cachedTail?.apiCallId ?? "");
     let lastAssistantRecord: TokenRecord | null =
       cachedTail && cachedTail.kind === "compaction" ? null : cachedTail;
+    let clonedTail: TokenRecord | null = null;
+    let lastSeenCwd: string | undefined = cachedTail?.cwd;
+
+    const ensureMutableTail = (): TokenRecord | null => {
+      if (!lastAssistantRecord) return null;
+      if (lastAssistantRecord === cachedTail) {
+        clonedTail = {
+          ...cachedTail,
+          ...(cachedTail.usage ? { usage: { ...cachedTail.usage } } : {}),
+          ...(cachedTail.toolCalls ? { toolCalls: [...cachedTail.toolCalls] } : {}),
+        };
+        lastAssistantRecord = clonedTail;
+      }
+      return lastAssistantRecord;
+    };
+
     const handle = (msg: ClaudeMessage): void => {
+      const msgCwd = typeof msg.cwd === "string" && msg.cwd.trim() ? msg.cwd.trim() : undefined;
+      if (msgCwd) lastSeenCwd = msgCwd;
+
       if (msg.type === "system" && msg.subtype === "compact_boundary") {
-        if (lastAssistantRecord) {
-          lastAssistantRecord.kind = "compaction";
-          lastAssistantRecord.compaction = compactionTelemetry(msg.compactMetadata);
+        const rec = ensureMutableTail();
+        if (rec) {
+          rec.kind = "compaction";
+          rec.compaction = compactionTelemetry(msg.compactMetadata);
           lastAssistantRecord = null;
         }
+        lastUsageKey = "";
         return;
       }
       if (msg.type !== "assistant" || !msg.message?.usage) return;
@@ -359,9 +408,9 @@ export class ClaudeCodeParser implements SessionParser {
         usage.cache_creation_input_tokens ?? 0
       );
       if (usageKey && usageKey === lastUsageKey) {
-        if (lastAssistantRecord) {
-          const rec = lastAssistantRecord;
-          const grow = (cur: number, next: number) => (next > cur ? next : cur);
+        const rec = ensureMutableTail();
+        if (rec) {
+          const grow = (cur: number, next: number) => Math.max(cur, next);
           const before = `${rec.inputTokens}|${rec.outputTokens}|${rec.cacheReadTokens}|${rec.cacheWriteTokens}|${rec.cacheWrite1hTokens ?? 0}`;
           rec.inputTokens = grow(rec.inputTokens, usage.input_tokens ?? 0);
           rec.outputTokens = grow(rec.outputTokens, usage.output_tokens ?? 0);
@@ -369,21 +418,39 @@ export class ClaudeCodeParser implements SessionParser {
           rec.cacheWriteTokens = grow(rec.cacheWriteTokens, usage.cache_creation_input_tokens ?? 0);
           if (write1h > (rec.cacheWrite1hTokens ?? 0)) rec.cacheWrite1hTokens = write1h;
           const after = `${rec.inputTokens}|${rec.outputTokens}|${rec.cacheReadTokens}|${rec.cacheWriteTokens}|${rec.cacheWrite1hTokens ?? 0}`;
-          if (after !== before && rec.usage?.cost !== "direct") rec.cost = 0;
+          if (typeof msg.costUSD === "number") {
+            if (rec.usage?.cost === "direct") {
+              rec.cost = Math.max(rec.cost, msg.costUSD);
+            } else {
+              rec.cost = msg.costUSD;
+              if (rec.usage) rec.usage.cost = "direct";
+            }
+          } else if (after !== before && rec.usage?.cost !== "direct") {
+            rec.cost = 0;
+          }
           if (toolCalls.length > 0) {
             rec.toolCalls = [...(rec.toolCalls ?? []), ...toolCalls];
+          }
+          if (msgCwd && !rec.cwd) {
+            rec.cwd = msgCwd;
+            rec.project = canonicalizeProjectName(msgCwd, fallbackProject);
           }
         }
         return;
       }
       if (usageKey) lastUsageKey = usageKey;
 
+      const resolvedCwd = msgCwd ?? lastSeenCwd;
+      const project = resolvedCwd
+        ? canonicalizeProjectName(resolvedCwd, fallbackProject)
+        : fallbackProject;
+
       const record = createRecord({
         timestamp: msg.timestamp ? new Date(msg.timestamp).getTime() : undefined,
         provider: "claude-code",
         model: msg.message.model || "unknown",
         project,
-        cwd,
+        ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
         sourceFile: file,
         inputTokens: usage.input_tokens ?? 0,
         outputTokens: usage.output_tokens ?? 0,
@@ -405,7 +472,13 @@ export class ClaudeCodeParser implements SessionParser {
     let malformedUsageLines = 0;
     let unrecoveredOversized = 0;
     const onLine = (line: string) => {
-      if (!line.includes('"assistant"') && !line.includes("compact_boundary")) return;
+      if (
+        !line.includes('"assistant"') &&
+        !line.includes("compact_boundary") &&
+        !line.includes('"cwd"')
+      ) {
+        return;
+      }
       let msg: ClaudeMessage;
       try {
         msg = JSON.parse(line) as ClaudeMessage;
@@ -452,7 +525,10 @@ export class ClaudeCodeParser implements SessionParser {
       opts?.onNotice?.(`skipped ${malformedLines} malformed line(s) in ${file}`);
     }
 
-    const allFileRecords = [...cacheResult.cachedRecords, ...newRecords];
+    const baseCachedRecords = clonedTail
+      ? [...cacheResult.cachedRecords.slice(0, -1), clonedTail]
+      : cacheResult.cachedRecords;
+    const allFileRecords = [...baseCachedRecords, ...newRecords];
     const cacheWouldExceedLimit = allFileRecords.length > MAX_JSONL_RECORDS;
     if (cacheWouldExceedLimit) {
       readFailed = true;

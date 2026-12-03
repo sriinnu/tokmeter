@@ -14,18 +14,31 @@ import SwiftUI
 struct QuotaSection: View {
     let windows: [QuotaWindow]
     let theme: AppTheme
-    var now: Date = Date()
+    var isVisible: Bool = true
+    var now: Date? = nil
 
     /// An expired window says nothing until the agent reports the new one.
     private var shown: [QuotaWindow] { windows.filter { $0.verdict != "expired" } }
 
     var body: some View {
         if !shown.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(label: "PLAN QUOTA", count: 0, theme: theme)
-                ForEach(shown) { w in
-                    QuotaRow(window: w, theme: theme, now: now)
+            if let now {
+                rows(at: now)
+            } else if isVisible {
+                TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                    rows(at: timeline.date)
                 }
+            } else {
+                rows(at: Date())
+            }
+        }
+    }
+
+    private func rows(at date: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(label: "PLAN QUOTA", count: 0, theme: theme)
+            ForEach(shown) { w in
+                QuotaRow(window: w, theme: theme, now: date)
             }
         }
     }
@@ -74,11 +87,13 @@ struct QuotaRow: View {
             let elapsed = span > 0 ? min(max((now.timeIntervalSince1970 - window.windowStart) / span, 0), 1) : 0
             ZStack(alignment: .leading) {
                 Capsule().fill(muted.opacity(0.18))
-                Capsule().fill(fill).frame(width: geo.size.width * used)
-                Rectangle()
-                    .fill(ink.opacity(0.55))
-                    .frame(width: 1.5, height: 8)
-                    .offset(x: geo.size.width * elapsed - 0.75)
+                Capsule().fill(fill).frame(width: safeDim(geo.size.width * used))
+                if geo.size.width > 0 {
+                    Rectangle()
+                        .fill(ink.opacity(0.55))
+                        .frame(width: 1.5, height: 8)
+                        .offset(x: max(0, min(geo.size.width - 1.5, geo.size.width * elapsed - 0.75)))
+                }
             }
         }
         .frame(height: 4)

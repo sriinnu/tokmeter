@@ -9,7 +9,6 @@ import { localDateKey } from "../../lib/dates.js";
 import { sumTokenBuckets } from "../../lib/format.js";
 import {
   formatDashboardCostPerMillion,
-  formatDashboardCurrency,
   formatDashboardNumber,
   formatDashboardPercent,
 } from "./dashboardFormatters.js";
@@ -91,9 +90,12 @@ export interface DashboardInsights {
 }
 
 /**
- * Build the derived dashboard view-model from Tokmeter summary data and live daemon state.
+ * Build the derived dashboard view-model from Tokmeter summary data.
  */
-export function buildDashboardInsights(data: TokmeterData, _liveData?: unknown): DashboardInsights {
+export function buildDashboardInsights(
+  data: TokmeterData,
+  todayKeyArg?: string
+): DashboardInsights {
   const { stats, daily, projects, models, records } = data;
   const cacheTokens = stats.cacheReadTokens + stats.cacheWriteTokens;
   const cacheShare = stats.totalTokens > 0 ? cacheTokens / stats.totalTokens : 0;
@@ -101,13 +103,11 @@ export function buildDashboardInsights(data: TokmeterData, _liveData?: unknown):
   const costPerMillion =
     stats.totalTokens > 0 ? (stats.totalCost / stats.totalTokens) * 1_000_000 : null;
 
-  // "Today" must actually BE today. The last daily entry is just the most
-  // recent active day — on a fresh morning or against a stale summary it's a
-  // previous day, and presenting it as today misreports spend (the
-  // display-vs-ledger scare class). No entry for the local date → no today.
-  const todayKey = localDateKey(Date.now());
-  const latestDay = daily[daily.length - 1] ?? null;
-  const today = latestDay && latestDay.date === todayKey ? latestDay : null;
+  // "Today" must actually BE today. A daily entry dated earlier is historical,
+  // and presenting it as today misreports spend. Look up todayKey across daily
+  // rather than assuming the last entry is always today.
+  const todayKey = todayKeyArg ?? localDateKey(Date.now());
+  const today = daily.find((d) => d.date === todayKey) ?? null;
 
   const providerInsights = aggregateProviderInsights(projects);
   const topProjects = [...projects]
@@ -116,7 +116,7 @@ export function buildDashboardInsights(data: TokmeterData, _liveData?: unknown):
     .map((project) => buildProjectInsight(project));
 
   const topModels = [...models]
-    .sort((left, right) => right.cost - left.cost)
+    .sort((left, right) => right.cost - left.cost || right.totalTokens - left.totalTokens)
     .slice(0, MAX_TOP_MODELS)
     .map((model) => ({
       model: model.model,
@@ -136,20 +136,6 @@ export function buildDashboardInsights(data: TokmeterData, _liveData?: unknown):
   const topProject = topProjects[0] ?? null;
 
   const kpis: DashboardKpi[] = [
-    {
-      label: "Total cost",
-      value: formatDashboardCurrency(stats.totalCost),
-      helper: `${formatDashboardCurrency(getAverageDailyCost(daily))} / active day`,
-      accent: "var(--series-1)",
-    },
-    {
-      label: "Total tokens",
-      value: formatDashboardNumber(stats.totalTokens),
-      helper: `${formatDashboardNumber(stats.inputTokens)} in · ${formatDashboardNumber(
-        stats.outputTokens
-      )} out`,
-      accent: "var(--series-2)",
-    },
     {
       label: "Longest streak",
       value: `${stats.longestStreak}d`,
@@ -181,18 +167,6 @@ export function buildDashboardInsights(data: TokmeterData, _liveData?: unknown):
         ? `${topProject.project} is currently leading`
         : "Waiting for project breakdown",
       accent: "var(--series-3)",
-    },
-    {
-      label: "Today",
-      value: today ? formatDashboardCurrency(today.cost) : "$0.00",
-      helper: today
-        ? `${formatDashboardNumber(today.totalTokens)} tokens · ${formatDashboardNumber(
-            today.inputTokens
-          )} in · ${formatDashboardNumber(today.outputTokens)} out · ${formatDashboardNumber(
-            today.cacheReadTokens + today.cacheWriteTokens
-          )} cached`
-        : "No activity today yet",
-      accent: "var(--series-1)",
     },
   ];
 
@@ -233,19 +207,21 @@ function buildTodayInsight(
   let totalTokens = 0;
   let records = 0;
   for (const r of rawRecords) {
+    if (typeof r.timestamp !== "number" || !Number.isFinite(r.timestamp)) continue;
     if (localDateKey(r.timestamp) !== todayKey) continue;
     const hour = new Date(r.timestamp).getHours();
     const tokens = sumTokenBuckets(r);
+    const recordCost = Number.isFinite(r.cost) ? r.cost : 0;
     const bucket = hourly[hour];
-    bucket.cost += r.cost ?? 0;
+    bucket.cost += recordCost;
     bucket.totalTokens += tokens;
     bucket.records += 1;
-    cost += r.cost ?? 0;
+    cost += recordCost;
     totalTokens += tokens;
     records += 1;
     const models = modelsByHour[hour];
     const entry = models.get(r.model) ?? { cost: 0, tokens: 0 };
-    entry.cost += r.cost ?? 0;
+    entry.cost += recordCost;
     entry.tokens += tokens;
     models.set(r.model, entry);
   }
@@ -330,6 +306,7 @@ function aggregateProviderInsights(projects: TokmeterProjectSummary[]): Dashboar
 function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectInsight {
   const recentBreakdown = project.dailyBreakdown.slice(-SPARKLINE_WINDOW_DAYS);
   const topModels = summarizeProjectModels(project).items.map((item) => item.model);
+  const hasCost = recentBreakdown.some((entry) => entry.cost > 0);
 
   return {
     project: project.project,
@@ -341,16 +318,8 @@ function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectI
     topModels,
     providerCount: project.providers.length,
     recentCost: recentBreakdown.reduce((sum, entry) => sum + entry.cost, 0),
-    sparkline: recentBreakdown.map((entry) => entry.cost || entry.totalTokens),
+    sparkline: recentBreakdown.map((entry) => (hasCost ? entry.cost : entry.totalTokens)),
   };
-}
-
-function getAverageDailyCost(daily: TokmeterDailyEntry[]): number {
-  if (daily.length === 0) {
-    return 0;
-  }
-
-  return daily.reduce((sum, entry) => sum + entry.cost, 0) / daily.length;
 }
 
 function buildTodayModels(
@@ -372,6 +341,7 @@ function buildTodayModels(
   const byKey = new Map<string, Acc>();
 
   for (const r of rawRecords) {
+    if (typeof r.timestamp !== "number" || !Number.isFinite(r.timestamp)) continue;
     if (localDateKey(r.timestamp) !== todayDate) continue;
 
     const key = `${r.provider}::${r.model}`;
@@ -399,7 +369,6 @@ function buildTodayModels(
   const todayTotal = [...byKey.values()].reduce((s, m) => s + m.cost, 0);
 
   return [...byKey.values()]
-    .sort((a, b) => b.cost - a.cost)
     .map((m) => ({
       model: m.model,
       provider: m.provider,
@@ -410,5 +379,6 @@ function buildTodayModels(
       cacheTokens: m.cacheTokens,
       reasoningTokens: m.reasoningTokens,
       percentageOfTotal: todayTotal > 0 ? (m.cost / todayTotal) * 100 : 0,
-    }));
+    }))
+    .sort((a, b) => b.cost - a.cost || b.totalTokens - a.totalTokens);
 }

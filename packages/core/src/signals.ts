@@ -8,6 +8,7 @@
  */
 
 import type { DailyAggregate } from "./aggregates.js";
+import { type AliasMap, isProjectHidden, resolveProjectName } from "./alias-service.js";
 import { modelCostBasis, summarizeCostBasis } from "./cost-basis.js";
 import { localDateKey } from "./date-utils.js";
 import { computeTimeOfDayProfile } from "./time-of-day.js";
@@ -79,7 +80,8 @@ function contextPressureStatus(
 
 function estimateContextPressure(
   records: TokenRecord[],
-  now: number
+  now: number,
+  aliases: AliasMap = {}
 ): StatbarSignals["contextPressure"] {
   const candidates = records
     .filter((r) => r.timestamp <= now && totalInputForRecord(r) > 0)
@@ -137,7 +139,7 @@ function estimateContextPressure(
     source,
     provider: latest.provider,
     model: latest.model,
-    project: latest.project,
+    project: resolveProjectName(latest.project, aliases),
     provenance: "estimated",
     reason,
   };
@@ -145,19 +147,22 @@ function estimateContextPressure(
 
 function summarizeProjectContextToday(
   todayRecords: TokenRecord[],
-  now: number
+  now: number,
+  aliases: AliasMap = {}
 ): StatbarSignals["projectContextToday"] {
   const byProject = new Map<string, TokenRecord[]>();
   for (const record of todayRecords) {
-    const cur = byProject.get(record.project);
+    if (isProjectHidden(record.project, aliases)) continue;
+    const display = resolveProjectName(record.project, aliases);
+    const cur = byProject.get(display);
     if (cur) cur.push(record);
-    else byProject.set(record.project, [record]);
+    else byProject.set(display, [record]);
   }
 
   return [...byProject.entries()]
     .map(([project, projectRecords]) => {
       const usage = sumUsage(projectRecords);
-      const pressure = estimateContextPressure(projectRecords, now);
+      const pressure = estimateContextPressure(projectRecords, now, aliases);
       let lastUsed = 0;
       for (const record of projectRecords) {
         if (record.timestamp > lastUsed) lastUsed = record.timestamp;
@@ -204,7 +209,8 @@ function median(values: number[]): number {
 export function computeStatbarSignals(
   records: TokenRecord[],
   now: number,
-  recentAggregates: DailyAggregate[] = []
+  recentAggregates: DailyAggregate[] = [],
+  aliases: AliasMap = {}
 ): StatbarSignals {
   // ── Burn rate ──────────────────────────────────────────────────────────
   const burnWindowMs = BURN_WINDOW_MINUTES * 60_000;
@@ -496,7 +502,7 @@ export function computeStatbarSignals(
       liveSession = {
         provider: mostRecent.provider,
         model: mostRecent.model,
-        project: mostRecent.project,
+        project: resolveProjectName(mostRecent.project, aliases),
         ageSeconds,
         lastRecordCost: mostRecent.cost,
       };
@@ -508,8 +514,8 @@ export function computeStatbarSignals(
     modelCostBasisToday: modelCostBasis(todayRecords),
     burnRate,
     cacheHitToday,
-    contextPressure: estimateContextPressure(records, now),
-    projectContextToday: summarizeProjectContextToday(todayRecords, now),
+    contextPressure: estimateContextPressure(records, now, aliases),
+    projectContextToday: summarizeProjectContextToday(todayRecords, now, aliases),
     pace,
     compactionToday,
     subagentToday,

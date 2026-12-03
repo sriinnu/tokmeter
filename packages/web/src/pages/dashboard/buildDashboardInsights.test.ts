@@ -1,17 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { LiveData } from "../../hooks/useLiveData.js";
 import type { TokmeterData } from "../../hooks/useTokmeterData.js";
 import { sumTokenBuckets } from "../../lib/format.js";
 import { buildDashboardInsights } from "./buildDashboardInsights.js";
-
-function createLiveData(overrides?: Partial<LiveData>): LiveData {
-  return {
-    status: "disconnected",
-    aggregated: null,
-    lastUpdate: null,
-    ...overrides,
-  };
-}
 
 function createTokmeterData(): TokmeterData {
   return {
@@ -261,7 +251,7 @@ function createTokmeterData(): TokmeterData {
 
 describe("buildDashboardInsights", () => {
   it("aggregates provider totals across projects using real cost share", () => {
-    const insights = buildDashboardInsights(createTokmeterData(), createLiveData());
+    const insights = buildDashboardInsights(createTokmeterData());
     const anthropic = insights.providerInsights.find(
       (provider) => provider.provider === "anthropic"
     );
@@ -286,7 +276,7 @@ describe("buildDashboardInsights", () => {
   });
 
   it("builds project sparklines and cache-focused KPI copy", () => {
-    const insights = buildDashboardInsights(createTokmeterData(), createLiveData());
+    const insights = buildDashboardInsights(createTokmeterData());
 
     expect(insights.topProjects[0]?.project).toBe("tokmeter");
     expect(insights.topProjects[0]?.sparkline).toEqual([10, 20, 30]);
@@ -326,7 +316,7 @@ describe("buildDashboardInsights", () => {
       ],
     };
 
-    const insights = buildDashboardInsights(data, createLiveData());
+    const insights = buildDashboardInsights(data);
     expect(insights.topProjects[0]?.topModels).toEqual(["gpt-astra", "gemini-carbon"]);
     expect(insights.topProjects[0]?.modelCount).toBe(2);
   });
@@ -339,10 +329,10 @@ describe("buildDashboardInsights", () => {
     const data = createTokmeterData();
 
     // The last entry is an older day: there is no "today" yet.
-    const stale = buildDashboardInsights(data, createLiveData());
+    const stale = buildDashboardInsights(data);
     expect(stale.today.date).toBe(key);
     expect(stale.today.hasActivity).toBe(false);
-    expect(stale.kpis.find((kpi) => kpi.label === "Today")?.value).toBe("$0.00");
+    expect(stale.today.cost).toBe(0);
 
     const at = (hour: number) =>
       new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 15).getTime();
@@ -383,7 +373,7 @@ describe("buildDashboardInsights", () => {
         cost: 1,
       },
     ];
-    const live = buildDashboardInsights(data, createLiveData());
+    const live = buildDashboardInsights(data);
     // Headline prefers the ledger entry; the hourly curve comes from records.
     expect(live.today.cost).toBe(7);
     expect(live.today.totalTokens).toBe(999);
@@ -427,7 +417,7 @@ describe("buildDashboardInsights", () => {
       },
     ];
 
-    const insights = buildDashboardInsights(data, createLiveData());
+    const insights = buildDashboardInsights(data);
     expect(insights.todayModels).toHaveLength(1);
     expect(insights.todayModels[0].cost).toBe(2.5);
     expect(Number.isNaN(insights.todayModels[0].cost)).toBe(false);
@@ -441,5 +431,75 @@ describe("buildDashboardInsights", () => {
         reasoningTokens: 15,
       })
     ).toBe(200);
+  });
+
+  it("does not mix tokens and dollars in project sparkline when some days have $0 cost", () => {
+    const data = createTokmeterData();
+    data.projects[0] = {
+      ...data.projects[0]!,
+      dailyBreakdown: [
+        {
+          date: "2026-04-07",
+          totalTokens: 50_000,
+          inputTokens: 50_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          cost: 0,
+          records: 1,
+        },
+        {
+          date: "2026-04-08",
+          totalTokens: 1_000,
+          inputTokens: 1_000,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          cost: 12.5,
+          records: 1,
+        },
+      ],
+    };
+
+    const insights = buildDashboardInsights(data);
+    expect(insights.topProjects[0]?.sparkline).toEqual([0, 12.5]);
+
+    // When all days are $0, sparkline falls back consistently to totalTokens.
+    data.projects[0]!.dailyBreakdown[1]!.cost = 0;
+    const unpricedInsights = buildDashboardInsights(data);
+    expect(unpricedInsights.topProjects[0]?.sparkline).toEqual([50_000, 1_000]);
+  });
+
+  it("finds todayKey anywhere in daily rather than checking only the last element", () => {
+    const data = createTokmeterData();
+    data.daily.push({
+      date: "2026-12-01",
+      totalTokens: 777,
+      inputTokens: 777,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 9.5,
+      records: 3,
+    });
+    data.daily.push({
+      date: "2026-12-02",
+      totalTokens: 100,
+      inputTokens: 100,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 1.0,
+      records: 1,
+    });
+
+    const insights = buildDashboardInsights(data, "2026-12-01");
+    expect(insights.today.date).toBe("2026-12-01");
+    expect(insights.today.cost).toBe(9.5);
+    expect(insights.today.totalTokens).toBe(777);
   });
 });

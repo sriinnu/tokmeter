@@ -53,6 +53,7 @@ final class DemoRenderTests: XCTestCase {
             // The settings sheet: presentationBackground doesn't reach an
             // ImageRenderer, so paint the same surface behind it here.
             let settings = SettingsPopover(theme: .constant(theme), loader: loader)
+                .content
                 .background(theme.backgroundMode.surfaceColor)
             let settingsRenderer = ImageRenderer(content: settings)
             settingsRenderer.scale = 2

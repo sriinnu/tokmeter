@@ -84,10 +84,12 @@ export function registerQueryTools(server: McpServer): void {
 
       // Sort
       const sortBy = params.sort_by ?? "time";
+      const totalRecordTokens = (r: (typeof records)[number]) =>
+        r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.reasoningTokens;
       if (sortBy === "cost") {
         records.sort((a, b) => b.cost - a.cost);
       } else if (sortBy === "tokens") {
-        records.sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens));
+        records.sort((a, b) => totalRecordTokens(b) - totalRecordTokens(a));
       } else {
         records.sort((a, b) => b.timestamp - a.timestamp);
       }

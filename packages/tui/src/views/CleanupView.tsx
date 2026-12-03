@@ -9,20 +9,17 @@ import {
   type CleanupPreview,
   type CleanupResult,
   CleanupService,
+  cleanupPreviewDigest,
+  localDateKey,
   type ProjectSummary,
   type TokmeterCore,
 } from "@sriinnu/tokmeter";
 import { Box, Text, useInput } from "ink";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
 // ─── Formatters ──────────────────────────────────────────────────────────
-
-function fmtNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toFixed(0);
-}
 
 function fmtCost(n: number): string {
   return `$${n.toFixed(2)}`;
@@ -56,11 +53,17 @@ interface CleanupViewProps {
   core: TokmeterCore;
   projects: ProjectSummary[];
   onRefresh: () => Promise<void>;
+  onModalChange?: (active: boolean) => void;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────
 
-export function CleanupView({ core, projects: incomingProjects, onRefresh }: CleanupViewProps) {
+export function CleanupView({
+  core,
+  projects: incomingProjects,
+  onRefresh,
+  onModalChange,
+}: CleanupViewProps) {
   const [phase, setPhase] = useState<Phase>("browse");
   const [projects, setProjects] = useState<ProjectSummary[]>(incomingProjects);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -69,12 +72,17 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
   const [preview, setPreview] = useState<CleanupPreview | null>(null);
   const [result, setResult] = useState<CleanupResult | null>(null);
   const [confirmText, setConfirmText] = useState("");
-  const [doBackup, setDoBackup] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
     setProjects(incomingProjects);
   }, [incomingProjects]);
+
+  useEffect(() => {
+    onModalChange?.(phase !== "browse");
+  }, [phase, onModalChange]);
+
+  useEffect(() => () => onModalChange?.(false), [onModalChange]);
 
   // Stable identity for selectedProjects so useCallback deps don't churn.
   const selectedProjects = useMemo(
@@ -101,12 +109,13 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
   }, [core, selectedProjects]);
 
   const runCleanup = useCallback(async () => {
+    if (!preview) return;
     setPhase("executing");
     try {
       const service = new CleanupService(core);
       const nextResult = await service.execute(
         { projects: selectedProjects.map((project) => project.project) },
-        { backup: doBackup }
+        { backup: true, expectedPreviewDigest: cleanupPreviewDigest(preview) }
       );
 
       setResult(nextResult);
@@ -115,7 +124,7 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
       setErrorMsg(err instanceof Error ? err.message : String(err));
       setPhase("error");
     }
-  }, [core, selectedProjects, doBackup]);
+  }, [core, preview, selectedProjects]);
 
   // Scroll cursor into view
   useEffect(() => {
@@ -147,7 +156,6 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
         setPhase("browse");
         setPreview(null);
       }
-      if (input === "b") setDoBackup((v) => !v);
       if (key.return) {
         setConfirmText("");
         setPhase("confirm");
@@ -235,7 +243,7 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
           const isSelected = selected.has(i);
           const isCursor = i === cursor;
           const providers = p.providers.map((pr) => pr.provider).join(",");
-          const lastUsed = p.lastUsed ? new Date(p.lastUsed).toISOString().slice(0, 10) : "—";
+          const lastUsed = p.lastUsed ? localDateKey(p.lastUsed) : "—";
 
           return (
             <Box key={p.project} flexDirection="row">
@@ -243,7 +251,7 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
                 {isSelected ? " [✓] " : " [ ] "}
                 {p.project.slice(0, 22).padEnd(22)}
                 {providers.slice(0, 12).padEnd(14)}
-                {fmtNum(p.totalTokens).padEnd(10)}
+                {formatNum(p.totalTokens).padEnd(10)}
                 {fmtCost(p.totalCost).padEnd(10)}
                 {String(p.activeDays).padEnd(6)}
                 {lastUsed}
@@ -259,7 +267,7 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
         {selected.size > 0 && (
           <Box marginTop={1}>
             <Text color={T.warn}>
-              {selected.size} selected — {fmtCost(totalCost)} — {fmtNum(totalTokens)} tokens
+              {selected.size} selected — {fmtCost(totalCost)} — {formatNum(totalTokens)} tokens
             </Text>
           </Box>
         )}
@@ -276,12 +284,12 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
           <Text bold color={T.accent}>
             ━━ Cleanup Preview ━━
           </Text>
-          <Text color={T.muted}> Enter:confirm b:backup({doBackup ? "on" : "off"}) Esc:back</Text>
+          <Text color={T.muted}> Enter:confirm Esc:back</Text>
         </Box>
 
         <Text>
           {" "}
-          Records: {fmtNum(preview.recordCount)} | Files: {preview.sourceFileCount} | Size:{" "}
+          Records: {formatNum(preview.recordCount)} | Files: {preview.sourceFileCount} | Size:{" "}
           {fmtBytes(preview.totalBytes)}
         </Text>
         <Text> </Text>
@@ -339,7 +347,7 @@ export function CleanupView({ core, projects: incomingProjects, onRefresh }: Cle
           ⚠ This will permanently delete {preview?.targets.length ?? 0} files (
           {fmtBytes(preview?.totalBytes ?? 0)}).
         </Text>
-        {doBackup && <Text color={T.success}> 📦 Backup will be created first.</Text>}
+        <Text color={T.success}> 📦 Backup will be created first.</Text>
         <Text> </Text>
         <Text>
           {" "}

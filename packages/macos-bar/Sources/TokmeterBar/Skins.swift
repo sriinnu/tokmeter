@@ -194,14 +194,16 @@ struct SkinProjectRow: View {
     let project: ProjectData
     let theme: AppTheme
     var showDivider: Bool = true
+    var canExpand: Bool = false
+    var expanded: Bool = false
 
     var body: some View {
         switch skin {
-        case .meter: MeterSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
-        case .pump: PumpSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
-        case .rams: RamsSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
-        case .deck: DeckSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
-        case .passbook: PassbookSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider)
+        case .meter: MeterSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider, canExpand: canExpand, expanded: expanded)
+        case .pump: PumpSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider, canExpand: canExpand, expanded: expanded)
+        case .rams: RamsSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider, canExpand: canExpand, expanded: expanded)
+        case .deck: DeckSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider, canExpand: canExpand, expanded: expanded)
+        case .passbook: PassbookSkin.ProjectRow(project: project, theme: theme, showDivider: showDivider, canExpand: canExpand, expanded: expanded)
         }
     }
 }

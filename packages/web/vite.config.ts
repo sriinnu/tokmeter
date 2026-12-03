@@ -22,6 +22,7 @@ const packageVersion: string = JSON.parse(
 ).version;
 
 const DEV_SUMMARY_TTL_MS = 15_000;
+const DEV_SCAN_TIMEOUT_MS = 30_000;
 const SUMMARY_SOURCE_HEADER = "X-Tokmeter-Summary-Source";
 const devCapability = randomBytes(32).toString("hex");
 const devCookieName = `tokmeter_web_dev_${randomBytes(4).toString("hex")}`;
@@ -52,9 +53,18 @@ function tokmeterSummaryDevPlugin(): Plugin {
     inflight = (async () => {
       const cached = loadSummaryCache(homedir());
 
+      let scanTimer: ReturnType<typeof setTimeout> | undefined;
       try {
         const core = new TokmeterCore();
-        await core.scan();
+        await Promise.race([
+          core.scan(),
+          new Promise<never>((_, reject) => {
+            scanTimer = setTimeout(
+              () => reject(new Error(`Scan timed out after ${DEV_SCAN_TIMEOUT_MS / 1000}s`)),
+              DEV_SCAN_TIMEOUT_MS
+            );
+          }),
+        ]);
         let summary = core.getSummary();
         const cacheWarnings = saveSummaryCache(homedir(), summary);
         if (cacheWarnings.length > 0) {
@@ -85,6 +95,7 @@ function tokmeterSummaryDevPlugin(): Plugin {
 
         throw error;
       } finally {
+        clearTimeout(scanTimer);
         inflight = null;
       }
     })();
@@ -204,9 +215,27 @@ export default defineConfig(({ command }) => ({
   publicDir: command === "build" && process.env.TOKMETER_DEMO_BUILD !== "1" ? false : "public",
   plugins: [react(), tailwindcss(), tokmeterSummaryDevPlugin(), appNoticesPlugin()],
   build: {
-    // The overview chunk (React + Recharts) is ~750 kB and three.js is a
-    // separate ~560 kB lazy chunk; warn only if either grows past that.
     chunkSizeWarningLimit: 800,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (
+            id.includes("/react-dom/") ||
+            id.includes("/react/") ||
+            id.includes("/react-router")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("/recharts/") || id.includes("/d3-") || id.includes("/victory-vendor/")) {
+            return "vendor-recharts";
+          }
+          if (id.includes("/radix-ui/") || id.includes("/@radix-ui/")) {
+            return "vendor-radix";
+          }
+        },
+      },
+    },
   },
   resolve: {
     alias: [

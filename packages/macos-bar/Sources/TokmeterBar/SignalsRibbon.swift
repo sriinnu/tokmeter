@@ -37,7 +37,7 @@ struct SignalsRibbon: View {
                 } else if theme == .paper {
                     PaperIndicators(items: items(signals))
                 } else {
-                    SignalFlowLayout() {
+                    InlineFlowLayout(horizontalSpacing: 12, verticalSpacing: 8) {
                         ForEach(items(signals)) { item in
                             if item.id == "burn", let rate = item.burnRate {
                                 burnChip(rate)
@@ -288,43 +288,6 @@ struct SignalsRibbon: View {
         if h > 0 && m > 0 { return "\(h)h \(m)m" }
         if h > 0 { return "\(h)h" }
         return "\(m)m"
-    }
-}
-
-/// Each reading keeps its intrinsic width; additional signals start a new row.
-private struct SignalFlowLayout: Layout {
-    private func arrangement(width: CGFloat, subviews: Subviews) -> (CGSize, [CGPoint]) {
-        var points: [CGPoint] = []
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > width {
-                x = 0
-                y += rowHeight + 8
-                rowHeight = 0
-            }
-            points.append(CGPoint(x: x, y: y))
-            usedWidth = max(usedWidth, x + size.width)
-            x += size.width + 12
-            rowHeight = max(rowHeight, size.height)
-        }
-        return (CGSize(width: usedWidth, height: y + rowHeight), points)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let (size, _) = arrangement(width: proposal.width ?? .infinity, subviews: subviews)
-        return CGSize(width: proposal.width ?? size.width, height: size.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let (_, points) = arrangement(width: bounds.width, subviews: subviews)
-        for (subview, point) in zip(subviews, points) {
-            subview.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
-                          anchor: .topLeading, proposal: .unspecified)
-        }
     }
 }
 

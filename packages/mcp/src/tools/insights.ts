@@ -200,22 +200,25 @@ export function registerInsightTools(server: McpServer): void {
       // them as local days too — UTC math put "today" a day off in the evening.
       let currentStreak = 0;
       const today = localDateKey();
-      let checkDate = today;
-      // Check if today or yesterday is the starting point
-      if (!daySet.has(today)) {
-        const yesterday = shiftDayKey(today, -1);
-        if (daySet.has(yesterday)) {
-          checkDate = yesterday;
-        } else {
-          checkDate = allDates[0] || today; // last active day
+      const yesterday = shiftDayKey(today, -1);
+      const activeHead = daySet.has(today) ? today : daySet.has(yesterday) ? yesterday : null;
+
+      // Only an active run extending through today or yesterday counts as current.
+      if (activeHead) {
+        let cursor = activeHead;
+        while (daySet.has(cursor)) {
+          currentStreak++;
+          cursor = shiftDayKey(cursor, -1);
         }
       }
 
-      // Count consecutive days back from checkDate
-      let cursor = checkDate;
-      while (daySet.has(cursor)) {
-        currentStreak++;
-        cursor = shiftDayKey(cursor, -1);
+      let lastStreak = 0;
+      if (currentStreak === 0 && allDates[0]) {
+        let cursor = allDates[0];
+        while (daySet.has(cursor)) {
+          lastStreak++;
+          cursor = shiftDayKey(cursor, -1);
+        }
       }
 
       // ── Longest streak ──
@@ -247,7 +250,7 @@ export function registerInsightTools(server: McpServer): void {
       }
 
       lines.push(
-        `  🔥 Current Streak:  ${currentStreak} day(s)`,
+        `  🔥 Current Streak:  ${currentStreak} day(s)${currentStreak === 0 && allDates[0] ? ` (last streak: ${lastStreak} day(s), ended ${allDates[0]})` : ""}`,
         `  🏆 Longest Streak:  ${longestStreak} day(s) (${longestStreakStart} → ${longestStreakEnd})`,
         `  📅 Active Days:     ${stats.activeDays}`,
         `  📦 Requests/Day:    ${(stats.activeDays > 0 ? stats.totalRecords / stats.activeDays : 0).toFixed(1)} avg`,

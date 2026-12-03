@@ -110,4 +110,16 @@ describe("Hub activity", () => {
     });
     expect(result.day?.totals?.totalTokens).toBe(130);
   });
+
+  it("sorts unavailableDates chronologically", () => {
+    const d1 = new Date(2025, 2, 11, 12).getTime();
+    const d2 = new Date(2025, 2, 9, 12).getTime();
+    const days = aggregateRecordsByDay([
+      { ...run("repo", "codex", "gpt", 10, 1), timestamp: d1 },
+      { ...run("repo", "codex", "gpt", 10, 1), timestamp: d2 },
+    ]);
+    for (const d of days) d.projects.repo.modelBuckets = {};
+    const result = computeHubActivity(days, {}, { project: "repo", providers: ["codex"] });
+    expect(result.unavailableDates).toEqual(["2025-03-09", "2025-03-11"]);
+  });
 });

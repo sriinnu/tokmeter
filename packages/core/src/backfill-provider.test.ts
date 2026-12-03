@@ -154,4 +154,19 @@ describe("backfillProviderIntoRelay — surgical custom-source fold", () => {
     expect(warnings.some((warning) => warning.scope === "provider")).toBe(true);
     expect(warnings.some((warning) => /not persisted/i.test(warning.message))).toBe(true);
   });
+
+  test("preserves undefined costByHour when backfilling a legacy sealed day without an hourly curve", async () => {
+    const date = seedCodexDay();
+    const existing = loadAggregates(home).get(date)!;
+    delete existing.costByHour;
+    writeDayFile(home, existing);
+
+    registerRibhuSource([
+      { ts: SEALED_TS, id: "r-curve", model: "ribhu-x", input_tokens: 1000, output_tokens: 100 },
+    ]);
+
+    const relay = await backfillProviderIntoRelay(ctxFor(home), "ribhu", REF, [], 30);
+    expect(relay.aggregates.get(date)?.costByHour).toBeUndefined();
+    expect(loadAggregates(home).get(date)?.costByHour).toBeUndefined();
+  });
 });

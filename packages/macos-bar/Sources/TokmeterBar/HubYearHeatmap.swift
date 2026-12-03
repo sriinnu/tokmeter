@@ -91,9 +91,7 @@ struct YearHeatmap: View {
                     .font(.system(size: 10, design: theme.fonts.bodyDesign))
                     .foregroundStyle(bg.secondaryTextColor)
             }
-            HeatmapDailyValues(daily: recordedDays, theme: theme, isExpanded: $showDailyValues) { day in
-                selectedDay = day
-            }
+            HeatmapDailyValues(daily: recordedDays, theme: theme, isExpanded: $showDailyValues, selectedDay: $selectedDay)
         }
     }
 
@@ -191,11 +189,11 @@ struct YearHeatmap: View {
             shape
                 .fill(intensity > 0 ? fill.opacity(intensity) : bg.secondaryTextColor.opacity(0.08))
                 .overlay {
-                    if isSelected || unavailable {
-                        shape.strokeBorder(
-                            isSelected ? bg.primaryTextColor : bg.secondaryTextColor.opacity(0.65),
-                            lineWidth: isSelected ? 2 : 1
-                        )
+                    if isSelected {
+                        shape.strokeBorder(bg.primaryTextColor, lineWidth: 1.75)
+                        shape.inset(by: 1.5).strokeBorder(bg.surfaceColor, lineWidth: 1.2)
+                    } else if unavailable {
+                        shape.strokeBorder(bg.secondaryTextColor.opacity(0.65), lineWidth: 1)
                     }
                 }
                 .aspectRatio(1, contentMode: .fit)
@@ -205,13 +203,13 @@ struct YearHeatmap: View {
                     hovered = entered ? key : (hovered == key ? nil : hovered)
                 }
                 .onTapGesture {
-                    selectedDay = key
+                    selectedDay = (selectedDay == key ? nil : key)
                     gridFocused = true
                 }
                 .help(label)
                 .accessibilityLabel(label)
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                .accessibilityAction { selectedDay = key }
+                .accessibilityAction { selectedDay = (selectedDay == key ? nil : key) }
         } else {
             Color.clear.aspectRatio(1, contentMode: .fit)
         }
@@ -274,8 +272,7 @@ struct HeatmapDailyValues: View {
     let daily: [DailyUsage]
     let theme: AppTheme
     @Binding var isExpanded: Bool
-    var onSelect: ((String) -> Void)? = nil
-    @State private var selection: DailyUsage.ID?
+    @Binding var selectedDay: String?
 
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
@@ -288,13 +285,13 @@ struct HeatmapDailyValues: View {
                     Text("No recorded days in this period.")
                         .foregroundStyle(theme.backgroundMode.secondaryTextColor)
                 } else {
-                    Table(daily, selection: $selection) {
+                    Table(daily, selection: $selectedDay) {
                         TableColumn("Date") { day in
                             Text(day.date)
                         }
                         .width(min: 94, ideal: 110)
                         TableColumn("Cost") { day in
-                            Text(String(format: "$%.2f", day.cost))
+                            Text(Fmt.money(day.cost))
                         }
                         .width(min: 80, ideal: 100)
                         TableColumn("Tokens") { day in
@@ -305,9 +302,6 @@ struct HeatmapDailyValues: View {
                     .tableStyle(.inset)
                     .frame(height: min(220, CGFloat(daily.count) * 28 + 34))
                     .accessibilityLabel("Recorded daily usage")
-                    .onChange(of: selection) { _, day in
-                        if let day { onSelect?(day) }
-                    }
                 }
             }
             .font(.system(size: 11, design: theme.fonts.bodyDesign))
@@ -354,7 +348,7 @@ private struct HeatmapCellTooltip: View {
                     .overlay(Rectangle().strokeBorder(Broadsheet.ink, lineWidth: 1))
             } else {
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(bg.surfaceColor)
+                    .fill(bg.tooltipSurfaceColor)
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
                             .stroke(c.accent.opacity(0.35), lineWidth: 1)

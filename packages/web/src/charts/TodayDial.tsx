@@ -85,7 +85,9 @@ export function TodayDial({
   return (
     <div className="grid items-start gap-5 sm:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
       <div className="relative mx-auto aspect-square w-full max-w-[320px]">
+        {/* biome-ignore lint/a11y/useSemanticElements: an <svg> cannot be a <fieldset> */}
         <svg
+          role="group"
           viewBox="-12 -12 344 344"
           className="size-full overflow-visible"
           aria-label="Today by hour: each hour is a button with its exact figures"
@@ -199,9 +201,17 @@ export function TodayDial({
                   strokeOpacity={0.6}
                   strokeWidth={1}
                   className="cursor-pointer outline-none focus-visible:[stroke:var(--ring)] focus-visible:[stroke-opacity:1] focus-visible:[stroke-width:2.5]"
+                  onClick={() => setSelected(h.hour)}
                   onPointerEnter={() => setSelected(h.hour)}
                   onFocus={() => setSelected(h.hour)}
-                  onKeyDown={(event) => move(event, h.hour)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setSelected(h.hour);
+                      return;
+                    }
+                    move(event, h.hour);
+                  }}
                 />
               );
             })}
@@ -209,12 +219,12 @@ export function TodayDial({
         </svg>
 
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
-          <div className="grid max-w-[34%] justify-items-center text-center">
+          <div className="grid max-w-[34%] min-w-0 justify-items-center overflow-hidden px-1 text-center">
             <span className="text-[11px] text-muted-foreground">today</span>
-            <span className="text-lg leading-tight font-semibold sm:text-xl">
+            <span className="max-w-full truncate text-base leading-tight font-semibold sm:text-lg">
               <AnimatedNumber value={dial.total} format={fmt} />
             </span>
-            <span className="num text-[11px] text-muted-foreground">
+            <span className="num max-w-full truncate text-[11px] text-muted-foreground">
               {fmt(dial.hours[nowHour].value)} this hour
             </span>
           </div>

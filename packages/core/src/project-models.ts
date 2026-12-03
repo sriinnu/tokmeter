@@ -37,9 +37,10 @@ const ROUTE_SUFFIX_RE = /@[a-z][a-z0-9-]*$/i;
 const FREE_MODEL_RE = /[-:]free(?:@[a-z][a-z0-9-]*)?$/i;
 
 function isEmptySynthetic(
-  entry: Pick<ProjectModelEntryLike, "model" | "cost" | "totalTokens">
+  entry: Pick<ProjectModelEntryLike, "model"> &
+    Partial<Pick<ProjectModelEntryLike, "cost" | "totalTokens">>
 ): boolean {
-  return entry.model === "<synthetic>" && entry.cost === 0 && entry.totalTokens === 0;
+  return entry.model === "<synthetic>" && (entry.cost ?? 0) === 0 && (entry.totalTokens ?? 0) === 0;
 }
 
 /**
@@ -169,47 +170,85 @@ export function summarizeProjectModels(project: {
  * Case-insensitive substring check testing whether any model in a project matches `modelQuery`.
  */
 export function projectMatchesModelFilter(
-  project: { models: ReadonlyArray<Pick<ProjectModelEntryLike, "model">> },
+  project: {
+    models: ReadonlyArray<
+      Pick<ProjectModelEntryLike, "model"> &
+        Partial<Pick<ProjectModelEntryLike, "cost" | "totalTokens">>
+    >;
+  },
   modelQuery?: string
 ): boolean {
   const needle = modelQuery?.trim().toLowerCase() ?? "";
   if (!needle) return true;
-  return project.models.some((m) => m.model.toLowerCase().includes(needle));
+  return project.models.some((m) => !isEmptySynthetic(m) && m.model.toLowerCase().includes(needle));
 }
 
 /**
- * Sum the cost and tokens inside `project.models` belonging to entries matching `modelQuery`.
+ * Sum the cost and tokens inside `project.models` belonging to entries matching `modelQuery`,
+ * skipping empty `<synthetic>` rows and deduplicating cross-provider entries by model id.
  */
 export function computeMatchedModelTotals(
-  project: { models: ReadonlyArray<{ model: string; cost: number; totalTokens: number }> },
+  project: {
+    models: ReadonlyArray<{
+      model: string;
+      cost: number;
+      totalTokens: number;
+      provider?: string;
+    }>;
+  },
   modelQuery: string
 ): {
   cost: number;
   totalTokens: number;
-  models: Array<{ model: string; cost: number; totalTokens: number }>;
+  models: Array<{ model: string; cost: number; totalTokens: number; providers?: string[] }>;
 } {
   const needle = modelQuery.trim().toLowerCase();
-  if (!needle) {
-    let cost = 0;
-    let totalTokens = 0;
-    const models: Array<{ model: string; cost: number; totalTokens: number }> = [];
-    for (const m of project.models) {
-      cost += m.cost;
-      totalTokens += m.totalTokens;
-      models.push({ model: m.model, cost: m.cost, totalTokens: m.totalTokens });
-    }
-    return { cost, totalTokens, models };
-  }
-
+  const byModel = new Map<
+    string,
+    { model: string; cost: number; totalTokens: number; providerCosts: Map<string, number> }
+  >();
   let cost = 0;
   let totalTokens = 0;
-  const models: Array<{ model: string; cost: number; totalTokens: number }> = [];
+
   for (const m of project.models) {
-    if (!m.model.toLowerCase().includes(needle)) continue;
-    cost += m.cost;
-    totalTokens += m.totalTokens;
-    models.push({ model: m.model, cost: m.cost, totalTokens: m.totalTokens });
+    if (isEmptySynthetic(m)) continue;
+    if (needle && !m.model.toLowerCase().includes(needle)) continue;
+    const rowCost = Number.isFinite(m.cost) ? m.cost : 0;
+    const rowTokens = Number.isFinite(m.totalTokens) ? m.totalTokens : 0;
+    cost += rowCost;
+    totalTokens += rowTokens;
+
+    let acc = byModel.get(m.model);
+    if (!acc) {
+      acc = {
+        model: m.model,
+        cost: 0,
+        totalTokens: 0,
+        providerCosts: new Map(),
+      };
+      byModel.set(m.model, acc);
+    }
+    acc.cost += rowCost;
+    acc.totalTokens += rowTokens;
+    if (m.provider) {
+      acc.providerCosts.set(m.provider, (acc.providerCosts.get(m.provider) ?? 0) + rowCost);
+    }
   }
+
+  const models = [...byModel.values()]
+    .map((acc) => {
+      const providers = [...acc.providerCosts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([p]) => p);
+      return {
+        model: acc.model,
+        cost: acc.cost,
+        totalTokens: acc.totalTokens,
+        ...(providers.length > 0 ? { providers } : {}),
+      };
+    })
+    .sort((a, b) => b.cost - a.cost || b.totalTokens - a.totalTokens);
+
   return { cost, totalTokens, models };
 }
 

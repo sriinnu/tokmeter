@@ -11,8 +11,13 @@ import SwiftUI
 struct ShimmerBar: View {
     let width: CGFloat
     let height: CGFloat
-    /// Parent-driven breath toggle so the shimmer syncs with the hero animations.
+    /// Parent-driven gate — breathing runs while true and Reduce Motion is off.
     let breathToggle: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shimmering = false
+
+    private var shouldAnimate: Bool { breathToggle && !reduceMotion }
 
     var body: some View {
         RoundedRectangle(cornerRadius: height / 3)
@@ -28,8 +33,20 @@ struct ShimmerBar: View {
                 )
             )
             .frame(width: width, height: height)
-            .opacity(breathToggle ? 0.7 : 0.3)
-            .animation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true), value: breathToggle)
+            .opacity(shouldAnimate ? (shimmering ? 0.7 : 0.3) : 0.45)
+            .animation(
+                shouldAnimate ? .easeInOut(duration: 1.5).repeatForever(autoreverses: true) : nil,
+                value: shimmering
+            )
+            .onChange(of: shouldAnimate, initial: true) { _, animate in
+                if animate {
+                    shimmering = true
+                } else {
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { shimmering = false }
+                }
+            }
     }
 }
 

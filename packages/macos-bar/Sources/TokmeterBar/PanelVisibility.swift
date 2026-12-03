@@ -40,20 +40,21 @@ final class PanelVisibility: ObservableObject {
         guard self.window !== window else { return }
         detach()
         self.window = window
+        let visible = window.occlusionState.contains(.visible) || Self.treatOffscreenAsVisibleForTests
+        isVisible = visible
         topEdge = window.frame.maxY
-        fitWindow()
-        isVisible = window.occlusionState.contains(.visible)
         screenHeight = window.screen?.visibleFrame.height ?? screenHeight
+        fitWindow()
         observer = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification,
             object: window,
             queue: .main
-        ) { _ in
+        ) { [weak self, weak window] _ in
             // queue: .main above guarantees this runs on the main thread at
             // runtime, but the closure type itself isn't @MainActor —
             // Task { @MainActor in } bridges that for the isolated mutation.
-            Task { @MainActor [weak self, weak window] in
-                guard let self, let window else { return }
+            Task { @MainActor in
+                guard let self, let window, self.window === window else { return }
                 self.isVisible = window.occlusionState.contains(.visible)
                     || Self.treatOffscreenAsVisibleForTests
                 self.screenHeight = window.screen?.visibleFrame.height ?? self.screenHeight
@@ -72,16 +73,28 @@ final class PanelVisibility: ObservableObject {
         // resize lands last, put the top edge and the height back.
         screenObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: window, queue: .main
-        ) { _ in
-            Task { @MainActor [weak self] in self?.fitWindow() }
+        ) { [weak self, weak window] _ in
+            Task { @MainActor in
+                guard let self, let window, self.window === window else { return }
+                self.fitWindow()
+            }
         })
         for name in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
             screenObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: name == NSWindow.didChangeScreenNotification ? window : nil, queue: .main
-            ) { _ in
-                Task { @MainActor [weak self, weak window] in
-                    guard let self, let window else { return }
+            ) { [weak self, weak window] _ in
+                Task { @MainActor in
+                    guard let self, let window, self.window === window else { return }
                     self.screenHeight = window.screen?.visibleFrame.height ?? self.screenHeight
+                    let screenMaxY = window.screen?.visibleFrame.maxY ?? window.frame.maxY
+                    if self.isVisible {
+                        self.topEdge = screenMaxY
+                    } else if let current = self.topEdge {
+                        self.topEdge = min(current, screenMaxY)
+                    } else {
+                        self.topEdge = screenMaxY
+                    }
+                    self.fitWindow()
                 }
             })
         }
@@ -110,7 +123,7 @@ final class PanelVisibility: ObservableObject {
         window.setFrame(frame, display: true, animate: false)
     }
 
-    private func detach() {
+    func detach() {
         if let observer {
             NotificationCenter.default.removeObserver(observer)
         }

@@ -16,11 +16,13 @@ import Foundation
 extension TokmeterLoader {
 
     func recordConnectionFailure(_ error: Error) {
+        isDaemonAlive = false
         needsNodeSetup = false
         isWarming = false
         hasFreshData = false
         liveContextFillPct = nil
         blockPct = nil
+        partialStaleSections = []
         lastError = error.localizedDescription
     }
 
@@ -34,6 +36,7 @@ extension TokmeterLoader {
     func handleDaemonOffline() async {
         self.isDaemonAlive = false
         self.hasFreshData = false
+        self.partialStaleSections = []
         // Keep a failed start's reason on screen. Clearing it every tick made
         // the UI flicker between the error and "warming" while nothing was
         // actually starting; the banner only renders when not warming.

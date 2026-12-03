@@ -61,6 +61,15 @@ enum BackgroundMode {
         }
     }
 
+    /// Opaque surface used by floating tooltips so Glass tooltips remain
+    /// legible over dark or busy chart backgrounds.
+    var tooltipSurfaceColor: Color {
+        if case .glassBlur = self {
+            return Color(red: 0.94, green: 0.96, blue: 0.98).opacity(0.96)
+        }
+        return surfaceColor
+    }
+
     /// Whether this surface is light (drives text color inversion).
     var isLight: Bool {
         switch self {

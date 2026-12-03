@@ -17,6 +17,9 @@ struct HubTopProjectsList: View {
             HStack {
                 if theme.skin != nil {
                     HubSkinTitle(text: "Top projects", theme: theme)
+                    Spacer(minLength: 4)
+                    HubSkinLabel(text: "by cost", theme: theme)
+                        .fixedSize()
                 } else if theme == .paper {
                     HubPaperTitle(text: "Top projects")
                     Spacer()
@@ -132,9 +135,13 @@ struct HubTopProjectRow: View {
             Text("\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")")
                 .font(.system(size: 10, design: theme.fonts.bodyDesign))
                 .foregroundColor(bg.secondaryTextColor)
+                .lineLimit(1)
+                .fixedSize()
             Text(Fmt.money(project.totalCost))
                 .font(.system(size: 12, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(bg.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(minWidth: 60, alignment: .trailing)
         }
         .padding(.horizontal, 10)
@@ -181,6 +188,9 @@ struct HubTopModelsList: View {
             HStack {
                 if theme.skin != nil {
                     HubSkinTitle(text: "Top models", theme: theme)
+                    Spacer(minLength: 4)
+                    HubSkinLabel(text: "by cost share", theme: theme)
+                        .fixedSize()
                 } else if theme == .paper {
                     HubPaperTitle(text: "Top models")
                     Spacer()
@@ -243,10 +253,15 @@ struct HubTopModelRow: View {
                     .font(Broadsheet.kickerFont)
                     .foregroundColor(Broadsheet.muted)
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
                 Text(Fmt.money(model.cost))
                     .font(.system(size: 13, weight: .bold, design: .serif))
                     .monospacedDigit()
                     .foregroundColor(Broadsheet.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize()
             }
             HubPaperMeter(fraction: shareOfTotal)
                 .help(compositionTooltip(
@@ -271,6 +286,9 @@ struct HubTopModelRow: View {
                 Text(Fmt.money(model.cost))
                     .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
                     .foregroundColor(bg.primaryTextColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize()
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -285,7 +303,7 @@ struct HubTopModelRow: View {
                             reasoning: model.reasoningTokens,
                             theme: theme,
                             fallback: LinearGradient(
-                                colors: [c.primary, c.secondary, c.warm],
+                                colors: theme.barGradientColors,
                                 startPoint: .leading, endPoint: .trailing
                             )
                         ))

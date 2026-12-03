@@ -244,6 +244,49 @@ describe("calculateCost", () => {
     expect(cost).toBeCloseTo(24, 2);
   });
 
+  it("applies 2x input rate for Claude 1h cache writes when override omits cacheWrite rates, while honoring explicit 0", async () => {
+    const pricing = new PricingService();
+    pricing.seedPricing("claude-opus-4-7", {
+      inputPerMillion: 4,
+      outputPerMillion: 20,
+    });
+    const cost1h = await pricing.calculateCost("claude-opus-4-7", 0, 0, 0, 1_000_000, 0, 1_000_000);
+    expect(cost1h).toBeCloseTo(8, 6);
+
+    pricing.seedPricing("claude-opus-4-7", {
+      inputPerMillion: 4,
+      outputPerMillion: 20,
+      cacheWritePerMillion: 0,
+    });
+    const zeroOverride = await pricing.calculateCost(
+      "claude-opus-4-7",
+      0,
+      0,
+      0,
+      1_000_000,
+      0,
+      1_000_000
+    );
+    expect(zeroOverride).toBe(0);
+
+    pricing.seedPricing("claude-opus-4-7", {
+      inputPerMillion: 4,
+      outputPerMillion: 20,
+      cacheWritePerMillion: 5,
+      cacheWrite1hPerMillion: 0,
+    });
+    const zero1hOverride = await pricing.calculateCost(
+      "claude-opus-4-7",
+      0,
+      0,
+      0,
+      1_000_000,
+      0,
+      1_000_000
+    );
+    expect(zero1hOverride).toBe(0);
+  });
+
   it("zero-priced user overrides are respected (free internal deployments)", async () => {
     const pricing = new PricingService();
     pricing.seedPricing("internal-llama-deployment", {

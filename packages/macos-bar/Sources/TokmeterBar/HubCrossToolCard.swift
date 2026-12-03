@@ -40,9 +40,11 @@ struct HubCrossToolCard: View {
                             .foregroundColor(bg.primaryTextColor)
                     }
                     Spacer()
-                    Text(String(format: "actual today: $%.2f", actualCost))
+                    Text("actual today: \(Fmt.money(actualCost))")
                         .font(.system(size: 10, design: theme.fonts.bodyDesign))
                         .foregroundColor(bg.secondaryTextColor)
+                        .lineLimit(1)
+                        .fixedSize()
                         .contentTransition(.numericText())
                 }
                 if comparison.projections.isEmpty {
@@ -75,26 +77,27 @@ struct HubCrossToolCard: View {
             : isUpcharge ? theme.statusDanger
             : bg.secondaryTextColor
         return HStack(spacing: 10) {
-            Image(systemName: glyphFor(provider: p.provider))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(c.accent)
-                .frame(width: 16)
+            ProviderMark(provider: p.provider, size: 12, color: c.accent)
             Text(shortModel(p.model))
                 .font(.system(size: 11, weight: .medium, design: theme.fonts.labelDesign))
                 .foregroundColor(bg.primaryTextColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Text(String(format: "$%.2f", p.projectedCost))
+            Text(Fmt.money(p.projectedCost))
                 .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(bg.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 64, alignment: .trailing)
                 .contentTransition(.numericText(value: p.projectedCost))
             // "+$2.40" / "−$1.10" / "—"
             Text(deltaText(delta))
                 .font(.system(size: 10, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(deltaColor)
-                .frame(width: 56, alignment: .trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(minWidth: 56, alignment: .trailing)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -117,16 +120,20 @@ struct HubCrossToolCard: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 LeaderDots()
-                Text(String(format: "$%.2f", p.projectedCost))
+                Text(Fmt.money(p.projectedCost))
                     .font(.system(size: 13, weight: .bold, design: .serif))
                     .monospacedDigit()
                     .foregroundColor(Broadsheet.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .contentTransition(.numericText(value: p.projectedCost))
                 Text(deltaText(delta))
                     .font(.system(size: 11, weight: .bold, design: .serif))
                     .monospacedDigit()
                     .foregroundColor(deltaColor)
-                    .frame(width: 60, alignment: .trailing)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(minWidth: 60, alignment: .trailing)
             }
             .padding(.vertical, 5)
             InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.3))
@@ -137,7 +144,7 @@ struct HubCrossToolCard: View {
     private func deltaText(_ delta: Double) -> String {
         if abs(delta) < 0.005 { return "—" }
         let sign = delta > 0 ? "+" : "−"
-        return String(format: "%@$%.2f", sign, abs(delta))
+        return "\(sign)\(Fmt.money(abs(delta)))"
     }
 
     private func tooltipFor(_ p: CrossToolProjection, delta: Double) -> String {
@@ -158,30 +165,5 @@ struct HubCrossToolCard: View {
             return String(full[full.index(after: slash)...])
         }
         return full
-    }
-
-    /// Provider-tinted glyph. Mirrors the silhouettes the popover uses for
-    /// model rows — same vocabulary, same recognition cue.
-    private func glyphFor(provider: String) -> String {
-        switch provider {
-        case "claude-code", "anthropic":     return "sparkle"
-        case "codex", "openai":              return "circle.hexagongrid.fill"
-        case "gemini", "google":             return "g.circle.fill"
-        case "qwen":                          return "diamond.fill"
-        case "deepseek":                      return "triangle.fill"
-        case "mistral":                       return "m.circle.fill"
-        case "llama", "meta":                return "leaf.fill"
-        case "kimi", "moonshot":             return "moon.fill"
-        case "minimax":                       return "infinity"
-        case "grok", "xai":                  return "x.circle.fill"
-        case "muse":                          return "music.note"
-        case "cline":                         return "chevron.left.forwardslash.chevron.right"
-        case "augment":                       return "a.square.fill"
-        case "copilot-cli":                  return "airplane"
-        case "deepseek-harness":             return "water.waves"
-        case "ribhu":                         return "hammer.fill"
-        case "chitragupta":                   return "arrow.triangle.branch"
-        default:                              return "waveform.circle"
-        }
     }
 }

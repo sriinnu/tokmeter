@@ -29,6 +29,11 @@ export interface BarFieldScene {
   /** Instance index → [row, col]. */
   cellOf: (instance: number) => [number, number];
   colorOf: (instance: number) => THREE.Color;
+  update: (
+    matrix: Matrix,
+    palette: BarFieldPalette,
+    options?: { reducedMotion?: boolean; resetCamera?: boolean }
+  ) => void;
   render: () => void;
   resetView: () => void;
   orbit: (dTheta: number, dPhi: number, zoom: number) => void;
@@ -78,13 +83,11 @@ export function computeLayout(matrix: Matrix): Layout {
 
 export function createBarField(
   container: HTMLElement,
-  matrix: Matrix,
-  palette: BarFieldPalette,
+  initialMatrix: Matrix,
+  initialPalette: BarFieldPalette,
   options: { reducedMotion: boolean }
 ): BarFieldScene {
-  const layout = computeLayout(matrix);
-  const rows = matrix.rows.length;
-  const cols = matrix.cols.length;
+  const layout = computeLayout(initialMatrix);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -98,43 +101,25 @@ export function createBarField(
   sun.position.set(0.6, 1.4, 1);
   scene.add(sun);
 
-  const floorGeometry = new THREE.PlaneGeometry(layout.width + 2, layout.depth + 2);
-  const floorMaterial = new THREE.MeshLambertMaterial({ color: palette.floor });
+  const floorGeometry = new THREE.PlaneGeometry(1, 1);
+  const floorMaterial = new THREE.MeshLambertMaterial({ color: initialPalette.floor });
   const floor = new THREE.Mesh(floorGeometry, floorMaterial);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(layout.width / 2, -0.01, layout.depth / 2);
   scene.add(floor);
 
   // Unit box with its base at y=0, so scale.y is the bar height.
   const geometry = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
   const material = new THREE.MeshLambertMaterial();
-  const count = rows * cols;
-  const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, count));
-  const colors: THREE.Color[] = [];
-  const matrix4 = new THREE.Matrix4();
-  const barW = layout.xStep * 0.78;
-  const barD = Math.min(layout.zStep * 0.78, 1.6);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const i = r * cols + c;
-      const value = matrix.values[r][c];
-      const h =
-        value > 0 && matrix.max > 0 ? Math.max(0.06, (value / matrix.max) * layout.height) : 0.03;
-      matrix4.compose(
-        new THREE.Vector3((c + 0.5) * layout.xStep, 0, (r + 0.5) * layout.zStep),
-        new THREE.Quaternion(),
-        new THREE.Vector3(barW, h, barD)
-      );
-      mesh.setMatrixAt(i, matrix4);
-      const color = value > 0 ? palette.seq[binFor(value, matrix.max, SEQ_STEPS)] : palette.zero;
-      colors.push(color);
-      mesh.setColorAt(i, color);
-    }
-  }
-  mesh.count = count;
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  let capacity = Math.max(1, initialMatrix.rows.length * initialMatrix.cols.length);
+  let mesh = new THREE.InstancedMesh(geometry, material, capacity);
   scene.add(mesh);
+
+  let cols = initialMatrix.cols.length;
+  let colors: THREE.Color[] = [];
+  const matrix4 = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
 
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 2000);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -147,6 +132,54 @@ export function createBarField(
   controls.maxDistance = Math.max(layout.width, layout.depth) * 4;
   controls.listenToKeyEvents(container);
 
+  const applyMatrix = (matrix: Matrix, palette: BarFieldPalette) => {
+    const nextLayout = computeLayout(matrix);
+    Object.assign(layout, nextLayout);
+
+    const rows = matrix.rows.length;
+    cols = matrix.cols.length;
+    const count = rows * cols;
+
+    if (count > capacity) {
+      scene.remove(mesh);
+      mesh.dispose();
+      capacity = Math.max(1, count);
+      mesh = new THREE.InstancedMesh(geometry, material, capacity);
+      scene.add(mesh);
+      sceneHandle.mesh = mesh;
+    }
+
+    floor.scale.set(layout.width + 2, layout.depth + 2, 1);
+    floor.position.set(layout.width / 2, -0.01, layout.depth / 2);
+    floorMaterial.color.copy(palette.floor);
+
+    colors = [];
+    const barW = layout.xStep * 0.78;
+    const barD = Math.min(layout.zStep * 0.78, 1.6);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i = r * cols + c;
+        const value = matrix.values[r][c];
+        const h =
+          value > 0 && matrix.max > 0 ? Math.max(0.06, (value / matrix.max) * layout.height) : 0.03;
+        pos.set((c + 0.5) * layout.xStep, 0, (r + 0.5) * layout.zStep);
+        scale.set(barW, h, barD);
+        matrix4.compose(pos, quat, scale);
+        mesh.setMatrixAt(i, matrix4);
+        const color = value > 0 ? palette.seq[binFor(value, matrix.max, SEQ_STEPS)] : palette.zero;
+        colors.push(color);
+        mesh.setColorAt(i, color);
+      }
+    }
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+
+    target.set(layout.width / 2, 0, layout.depth / 2);
+    controls.maxDistance = Math.max(layout.width, layout.depth) * 4;
+  };
+
   const resetView = () => {
     // Portrait viewports see less width at the same distance; back off to fit.
     const fit = Math.max(1, 1.3 / Math.max(0.1, camera.aspect));
@@ -155,7 +188,6 @@ export function createBarField(
     controls.target.copy(target);
     controls.update();
   };
-  resetView();
 
   const render = () => renderer.render(scene, camera);
   const spherical = new THREE.Spherical();
@@ -175,14 +207,26 @@ export function createBarField(
     controls.update();
   };
 
-  return {
+  const sceneHandle: BarFieldScene = {
     renderer,
     camera,
     controls,
     mesh,
     layout,
-    cellOf: (instance) => [Math.floor(instance / cols), instance % cols],
+    cellOf: (instance) => [
+      cols > 0 ? Math.floor(instance / cols) : 0,
+      cols > 0 ? instance % cols : 0,
+    ],
     colorOf: (instance) => colors[instance],
+    update: (matrix, palette, updateOptions) => {
+      if (updateOptions?.reducedMotion !== undefined) {
+        controls.enableDamping = !updateOptions.reducedMotion;
+      }
+      applyMatrix(matrix, palette);
+      if (updateOptions?.resetCamera) {
+        resetView();
+      }
+    },
     render,
     resetView,
     orbit,
@@ -200,8 +244,14 @@ export function createBarField(
       floorGeometry.dispose();
       floorMaterial.dispose();
       mesh.dispose();
+      renderer.forceContextLoss();
       renderer.dispose();
       renderer.domElement.remove();
     },
   };
+
+  applyMatrix(initialMatrix, initialPalette);
+  resetView();
+
+  return sceneHandle;
 }

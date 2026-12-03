@@ -1,6 +1,7 @@
 import type { DailyEntry } from "@sriinnu/tokmeter";
 import { Box, Text } from "ink";
 import { Heatmap } from "../components/Heatmap.js";
+import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
 interface StatsSummary {
@@ -92,10 +93,4 @@ export function StatsView({ stats, daily }: StatsViewProps) {
       <Heatmap data={heatmapData} weeks={26} />
     </Box>
   );
-}
-
-function formatNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toFixed(0);
 }

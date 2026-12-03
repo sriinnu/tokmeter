@@ -179,9 +179,11 @@ const server = createServer(async (req, res) => {
       }
     }
     // Never serve build-machine usage exports or arbitrary files from Resources.
+    const normalizedPath = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
     const page =
-      ["/", "/index.html", "/projects", "/models", "/timeline", "/3d-view"].includes(path) ||
-      /^\/projects\/[^/]+$/.test(path);
+      ["/", "/index.html", "/projects", "/models", "/timeline", "/3d-view"].includes(
+        normalizedPath
+      ) || /^\/projects\/[^/]+$/.test(normalizedPath);
     if (!page && !path.startsWith("/assets/")) {
       reply(404, "text/plain", "Not found");
       return;

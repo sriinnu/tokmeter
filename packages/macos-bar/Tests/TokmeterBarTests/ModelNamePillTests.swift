@@ -45,4 +45,18 @@ final class ModelNamePillTests: XCTestCase {
             .representation(using: .png, properties: [:]))
         try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("model-name-pills.png"))
     }
+
+    @MainActor
+    func testLongBedrockPillStaysWithinConstrainedWidth() {
+        let longModelID = "anthropic.claude-3-7-sonnet-20250219-v1:0@openrouter/bedrock"
+        for theme in [AppTheme.nebula, .terminal, .meter, .passbook] {
+            let host = NSHostingView(
+                rootView: ModelNamePillLabel(fullName: longModelID, provider: "openrouter", theme: theme)
+                    .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 420, height: 60)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.fittingSize.width, 368, "\(theme.rawValue) pill exceeded 368pt")
+        }
+    }
 }

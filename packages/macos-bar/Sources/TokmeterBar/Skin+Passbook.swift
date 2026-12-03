@@ -122,7 +122,9 @@ enum PassbookSkin: SkinSpec {
                     Text("TOKMETER")
                         .font(.system(size: 17, weight: .bold, design: .serif))
                         .tracking(3)
-                    Text("SPEND LEDGER · \(Fmt.count(max(loader.allDaily.count, 1), "day").uppercased()) RECORDED")
+                    Text(loader.allDaily.isEmpty
+                        ? "SPEND LEDGER"
+                        : "SPEND LEDGER · \(Fmt.count(loader.allDaily.count, "day").uppercased()) RECORDED")
                         .font(.system(size: 8, weight: .semibold, design: .serif))
                         .tracking(1.6)
                         .lineLimit(1)
@@ -133,7 +135,11 @@ enum PassbookSkin: SkinSpec {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 6)
-                header.cacheWalletToggle
+                header.cacheWalletButton(
+                    defaultTint: gilt,
+                    warningTint: Color(red: 0.95, green: 0.70, blue: 0.30),
+                    dangerTint: Color(red: 0.96, green: 0.42, blue: 0.42)
+                )
                 CoverStatus(loader: loader)
             }
             .padding(.horizontal, 18)
@@ -196,13 +202,16 @@ enum PassbookSkin: SkinSpec {
                 .accessibilityElement(children: .combine)
             case .live:
                 VStack(alignment: .leading, spacing: 2) {
+                    let estimatePending = loader.statbarSignals?.costBasisToday == nil
                     if header.estimatedCostText == "—" {
-                        // Nothing priced at API rates today: say so plainly
-                        // rather than printing a dash through the pin mask.
-                        Text("NO ESTIMATE")
+                        // Nothing priced at API rates yet: distinguish live
+                        // warmup from genuinely unpriceable usage.
+                        Text(estimatePending ? "PENDING…" : "NO ESTIMATE")
                             .font(PassbookSkin.print(26, weight: .bold))
                             .foregroundColor(muted)
-                            .help("No usage today could be valued at model API rates.")
+                            .help(estimatePending
+                                  ? "Waiting for today's API rate breakdown."
+                                  : "No usage today could be valued at model API rates.")
                     } else {
                         DotMatrixFigure(text: header.estimatedCostText, size: 44)
                             .help("Usage valued at model API rates. Tool-reported costs are listed separately below.")
@@ -226,7 +235,7 @@ enum PassbookSkin: SkinSpec {
                 VStack(alignment: .leading, spacing: 0) {
                     if let basis = loader.statbarSignals?.costBasisToday {
                         if basis.reportedRecords > 0 {
-                            EntryLine(particulars: "TOOL-REPORTED COST", amount: Fmt.cost(basis.reportedCost))
+                            EntryLine(particulars: "TOOL-REPORTED COST", amount: Fmt.money(basis.reportedCost))
                         }
                         if basis.unavailableRecords > 0 {
                             EntryLine(particulars: "COST UNAVAILABLE FOR SOME USAGE", amount: "",
@@ -234,6 +243,12 @@ enum PassbookSkin: SkinSpec {
                         } else if basis.estimatedRecords + basis.reportedRecords == 0 {
                             EntryLine(particulars: "NO ENTRIES POSTED TODAY", amount: "")
                         }
+                    } else {
+                        EntryLine(
+                            particulars: "ESTIMATE PENDING",
+                            amount: loader.todayCost > 0 ? Fmt.money(loader.todayCost) : "",
+                            ink: muted
+                        )
                     }
                     Text("Entries are estimates, not your provider bill.")
                         .font(.system(size: 9.5, design: .serif).italic())
@@ -334,7 +349,7 @@ enum PassbookSkin: SkinSpec {
                     // The block's elapsed share, as a pencilled bar.
                     ZStack(alignment: .leading) {
                         Rectangle().fill(ruling).frame(width: 44, height: 4)
-                        Rectangle().fill(item.alert ?? navy).frame(width: 44 * elapsed, height: 4)
+                        Rectangle().fill(item.alert ?? navy).frame(width: safeDim(44 * elapsed), height: 4)
                     }
                     .accessibilityHidden(true)
                 }
@@ -488,7 +503,7 @@ enum PassbookSkin: SkinSpec {
                 GeometryReader { geo in
                     Rectangle()
                         .fill(row.activityOnly ? ruling : navy)
-                        .frame(width: max(2, geo.size.width * (row.activityOnly ? 0.08 : row.share)), height: 6)
+                        .frame(width: safeDim(geo.size.width * (row.activityOnly ? 0.08 : row.share), floor: 2), height: 6)
                         .frame(maxHeight: .infinity)
                 }
                 .frame(height: 10)
@@ -511,6 +526,8 @@ enum PassbookSkin: SkinSpec {
         let project: ProjectData
         let theme: AppTheme
         var showDivider: Bool = true
+        var canExpand: Bool = false
+        var expanded: Bool = false
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -536,6 +553,11 @@ enum PassbookSkin: SkinSpec {
                     .font(PassbookSkin.print(12, weight: .bold))
                     .foregroundColor(ink)
                     .frame(width: 62, alignment: .trailing)
+                if canExpand {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(muted)
+                }
             }
             // The section wraps each row in 6pt vertical padding; the ruling
             // sits at the bottom of that padded line, like a printed form.
@@ -719,12 +741,12 @@ private struct MarginBars: View {
             let maxV = max(values.max() ?? 0, 0.0001)
             let n = max(values.count, 1)
             let gap: CGFloat = 2
-            let w = max(1, (geo.size.width - gap * CGFloat(n - 1)) / CGFloat(n))
+            let w = safeDim((geo.size.width - gap * CGFloat(n - 1)) / CGFloat(n), floor: 1)
             HStack(alignment: .bottom, spacing: gap) {
                 ForEach(Array(values.enumerated()), id: \.offset) { i, v in
                     Rectangle()
                         .fill(PassbookSkin.navy)
-                        .frame(width: w, height: max(1, geo.size.height * CGFloat(v / maxV)))
+                        .frame(width: w, height: safeDim(geo.size.height * CGFloat(v / maxV), floor: 1))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomTrailing)
@@ -754,6 +776,7 @@ private struct Perforation: View {
 private struct Guilloche: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
+        guard rect.width > 0, rect.height > 0 else { return p }
         let bands = 7
         for b in 0..<bands {
             let phase = CGFloat(b) * .pi / CGFloat(bands)
@@ -798,8 +821,6 @@ private struct IndexTabs: View {
         // Rule first, tabs over it: the open tab's page fill breaks the rule.
         ZStack(alignment: .bottomTrailing) {
             Rectangle().fill(PassbookSkin.navy).frame(height: 1.5)
-                // Reach back under the shared Spacer to meet the head's rule.
-                .padding(.leading, -40)
             HStack(alignment: .bottom, spacing: 3) {
                 tab("All", on: !showToday) { showToday = false }
                 tab("Today", on: showToday) { showToday = true }
@@ -913,9 +934,13 @@ private struct Statement: View {
                 Spacer(minLength: 0)
                 Text(Fmt.number(days.reduce(0) { $0 + $1.tokens }))
                     .font(PassbookSkin.print(10.5, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(width: 62, alignment: .trailing)
                 Text(Fmt.cost(days.reduce(0) { $0 + $1.cost }))
                     .font(PassbookSkin.print(11.5, weight: .heavy))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .frame(width: 62, alignment: .trailing)
             }
             .foregroundColor(PassbookSkin.ink)
@@ -952,7 +977,7 @@ private struct Statement: View {
             GeometryReader { geo in
                 Rectangle()
                     .fill(pending ? PassbookSkin.red : PassbookSkin.navy)
-                    .frame(width: max(1, geo.size.width * CGFloat(day.cost / maxCost)), height: 5)
+                    .frame(width: safeDim(geo.size.width * CGFloat(day.cost / maxCost), floor: 1), height: 5)
                     .frame(maxHeight: .infinity)
             }
             .frame(height: 10)
@@ -961,6 +986,7 @@ private struct Statement: View {
                     .font(.system(size: 7.5, weight: .heavy, design: .serif))
                     .tracking(1.2)
                     .foregroundColor(PassbookSkin.red)
+                    .fixedSize()
                     .padding(.horizontal, 3)
                     .overlay(Rectangle().strokeBorder(PassbookSkin.red, lineWidth: 1))
                     .help("Today is still accumulating.")
@@ -968,10 +994,14 @@ private struct Statement: View {
             Text(Fmt.number(day.tokens))
                 .font(PassbookSkin.print(10))
                 .foregroundColor(ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 62, alignment: .trailing)
             Text(Fmt.cost(day.cost))
                 .font(PassbookSkin.print(11, weight: .bold))
                 .foregroundColor(ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 62, alignment: .trailing)
         }
         .frame(height: 19)

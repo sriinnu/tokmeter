@@ -33,21 +33,24 @@ export function ErrorState({
   title,
   message,
   art = "error",
+  action,
 }: {
   title: string;
   message: ReactNode;
   art?: LedgerArtKind;
+  action?: ReactNode;
 }) {
   return (
     <Card role="alert">
       <CardContent className="flex flex-col items-start gap-4 pt-5 sm:flex-row sm:items-center">
         <LedgerArt kind={art} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <h1 className="flex items-center gap-2 text-base font-semibold">
             <AlertTriangle className="size-4 shrink-0 text-critical" aria-hidden />
             {title}
           </h1>
           <div className="mt-1 break-words text-sm text-muted-foreground">{message}</div>
+          {action && <div className="mt-3">{action}</div>}
         </div>
       </CardContent>
     </Card>

@@ -14,6 +14,7 @@ import {
 import Table from "cli-table3";
 
 export function formatNumber(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return n.toFixed(0);
@@ -23,9 +24,82 @@ export function formatCost(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
+export function filterModelsByQuery(models: ModelSummary[], modelFilter?: string): ModelSummary[] {
+  const needle = modelFilter?.trim().toLowerCase();
+  if (!needle) return models;
+  const matched = models.filter((m) => m.model.toLowerCase().includes(needle));
+  const totalCost = matched.reduce((s, m) => s + m.cost, 0);
+  return matched.map((m) => ({
+    ...m,
+    percentageOfTotal: totalCost > 0 ? (m.cost / totalCost) * 100 : 0,
+  }));
+}
+
+export function filterAndSortProjects(
+  projects: ProjectSummary[],
+  modelFilter?: string
+): ProjectSummary[] {
+  const needle = modelFilter?.trim() || undefined;
+  if (!needle) {
+    return [...projects].sort((a, b) => b.totalCost - a.totalCost);
+  }
+  return projects
+    .filter((p) => projectMatchesModelFilter(p, needle))
+    .map((p) => ({ project: p, matchedCost: computeMatchedModelTotals(p, needle).cost }))
+    .sort((a, b) => b.matchedCost - a.matchedCost || b.project.totalCost - a.project.totalCost)
+    .map((entry) => entry.project);
+}
+
+export function applyModelFilterToSummary(
+  summary: TokmeterSummary,
+  modelFilter?: string
+): TokmeterSummary {
+  const needle = modelFilter?.trim();
+  if (!needle) return summary;
+
+  const models = filterModelsByQuery(summary.models, needle);
+  const projects = filterAndSortProjects(summary.projects, needle);
+  const providers = new Set(models.map((m) => m.provider));
+  let totalCost = 0;
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let reasoningTokens = 0;
+  for (const m of models) {
+    totalCost += m.cost;
+    totalTokens += m.totalTokens;
+    inputTokens += m.inputTokens;
+    outputTokens += m.outputTokens;
+    cacheReadTokens += m.cacheReadTokens;
+    cacheWriteTokens += m.cacheWriteTokens;
+    reasoningTokens += m.reasoningTokens;
+  }
+
+  return {
+    ...summary,
+    models,
+    projects,
+    stats: {
+      ...summary.stats,
+      totalCost,
+      totalTokens,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      reasoningTokens,
+      projects: projects.length,
+      models: models.length,
+      providers: providers.size,
+    },
+  };
+}
+
 export function renderProjectsTable(projects: ProjectSummary[], modelFilter?: string): void {
   const needle = modelFilter?.trim() || undefined;
-  const rows = needle ? projects.filter((p) => projectMatchesModelFilter(p, needle)) : projects;
+  const rows = filterAndSortProjects(projects, needle);
   const table = new Table({
     head: ["Project", "Tokens", "Cost", "Top Models", "Providers", "Days"],
     colWidths: [22, 14, 16, 32, 16, 6],
@@ -139,7 +213,7 @@ export function printSummaryTables(
 
   switch (command) {
     case "models":
-      renderModelsTable(summary.models);
+      renderModelsTable(filterModelsByQuery(summary.models, opts?.model));
       break;
     case "daily":
       renderDailyTable(summary.daily);
@@ -151,8 +225,9 @@ export function printSummaryTables(
       renderStats(summary.stats);
       break;
     default: {
-      const stats = summary.stats;
-      renderProjectsTable(summary.projects, opts?.model);
+      const filtered = applyModelFilterToSummary(summary, opts?.model);
+      const stats = filtered.stats;
+      renderProjectsTable(filtered.projects, opts?.model);
       console.log(
         `\nTotal: ${formatNumber(stats.totalTokens)} tokens | ${formatCost(stats.totalCost)} | ${stats.activeDays} active days`
       );

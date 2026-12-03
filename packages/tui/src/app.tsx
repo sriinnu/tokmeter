@@ -1,6 +1,6 @@
 import type { ProviderSummary, StatbarSignals, TokmeterSummary } from "@sriinnu/tokmeter";
 import { fetchDaemonJson, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter";
-import { Box, render, Text, useApp, useInput } from "ink";
+import { Box, render, Text, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { T } from "./theme.js";
 import { CleanupView } from "./views/CleanupView.js";
@@ -98,7 +98,9 @@ export function TokmeterApp({
   onExit,
 }: TokmeterAppProps = {}) {
   const { exit } = useApp();
+  const { stdout } = useStdout();
   const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [cleanupModalActive, setCleanupModalActive] = useState(false);
   const coreRef = useRef<TokmeterCore | null>(null);
   const [snapshot, setSnapshot] = useState<TuiSnapshot | null>(initialSnapshot ?? null);
   const [loading, setLoading] = useState(!initialSnapshot);
@@ -179,34 +181,37 @@ export function TokmeterApp({
     return () => clearInterval(timer);
   }, [activeTab, autoRefreshMs, loading, refreshSummary, snapshot]);
 
-  useInput((input, key) => {
-    if (input === "q" || key.escape) {
-      if (onExit) onExit();
-      else exit();
-      return;
-    }
+  useInput(
+    (input, key) => {
+      if (input === "q" || key.escape) {
+        if (onExit) onExit();
+        else exit();
+        return;
+      }
 
-    if (input === "r" && !loading) {
-      void refreshSummary("manual");
-      return;
-    }
+      if (input === "r" && !loading) {
+        void refreshSummary("manual");
+        return;
+      }
 
-    const tab = TABS.find((t) => t.key === input);
-    if (tab) setActiveTab(tab.id);
+      const tab = TABS.find((t) => t.key === input);
+      if (tab) setActiveTab(tab.id);
 
-    if (key.leftArrow) {
-      const idx = TABS.findIndex((t) => t.id === activeTab);
-      if (idx > 0) setActiveTab(TABS[idx - 1].id);
-    }
-    if (key.rightArrow) {
-      const idx = TABS.findIndex((t) => t.id === activeTab);
-      if (idx < TABS.length - 1) setActiveTab(TABS[idx + 1].id);
-    }
-    if (key.tab) {
-      const idx = TABS.findIndex((t) => t.id === activeTab);
-      setActiveTab(TABS[(idx + 1) % TABS.length].id);
-    }
-  });
+      if (key.leftArrow) {
+        const idx = TABS.findIndex((t) => t.id === activeTab);
+        if (idx > 0) setActiveTab(TABS[idx - 1].id);
+      }
+      if (key.rightArrow) {
+        const idx = TABS.findIndex((t) => t.id === activeTab);
+        if (idx < TABS.length - 1) setActiveTab(TABS[idx + 1].id);
+      }
+      if (key.tab) {
+        const idx = TABS.findIndex((t) => t.id === activeTab);
+        setActiveTab(TABS[(idx + 1) % TABS.length].id);
+      }
+    },
+    { isActive: !(activeTab === "cleanup" && cleanupModalActive) }
+  );
 
   if (loading) {
     return (
@@ -231,13 +236,15 @@ export function TokmeterApp({
 
   const { summary, providers, burnRatePerHour, source } = snapshot;
   const { stats, models, daily, projects, meta } = summary;
+  const columns = stdout?.columns ?? 80;
+  const tabPadX = columns >= 95 ? 2 : 1;
 
   return (
     <Box flexDirection="column" height="100%">
       {/* Tab bar */}
       <Box flexDirection="row" borderBottom borderStyle="single" paddingBottom={0}>
         {TABS.map((tab) => (
-          <Box key={tab.id} paddingX={2}>
+          <Box key={tab.id} paddingX={tabPadX}>
             <Text
               color={activeTab === tab.id ? T.accent : T.muted}
               bold={activeTab === tab.id}
@@ -288,6 +295,7 @@ export function TokmeterApp({
             core={ensureLocalCore()}
             projects={projects}
             onRefresh={() => refreshSummary("manual")}
+            onModalChange={setCleanupModalActive}
           />
         )}
       </Box>

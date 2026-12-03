@@ -199,6 +199,8 @@ struct HubSidebar: View {
                     Text("tokens")
                         .font(theme.fonts.body(size: 11))
                         .foregroundColor(bg.secondaryTextColor)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     HubSkinFigure(
@@ -209,6 +211,8 @@ struct HubSidebar: View {
                     Text("est. API cost")
                         .font(theme.fonts.body(size: 10.5))
                         .foregroundColor(bg.secondaryTextColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .help("Usage valued at model API rates. The overview's Today cost also includes tool reports.")
                 }
                 if !paperFacts.isEmpty {
@@ -531,6 +535,7 @@ enum ConnectionStatus {
 struct ConnectionDot: View {
     let status: ConnectionStatus
     let theme: AppTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
@@ -548,10 +553,15 @@ struct ConnectionDot: View {
                 .shadow(color: status.color(theme: theme).opacity(0.6), radius: pulse ? 4 : 2)
         }
         .help(status.label)
-        .onAppear {
-            guard status.pulses else { return }
-            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                pulse = true
+        .onChange(of: status.pulses && !reduceMotion, initial: true) { _, shouldPulse in
+            if shouldPulse {
+                withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
+                    pulse = true
+                }
+            } else {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { pulse = false }
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: status)
@@ -561,16 +571,23 @@ struct ConnectionDot: View {
 /// Small steady-breathing dot for the "live session" indicator.
 struct PulseDot: View {
     let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on = false
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 6, height: 6)
-            .opacity(on ? 1.0 : 0.4)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
-                    on = true
+            .opacity(reduceMotion ? 1.0 : (on ? 1.0 : 0.4))
+            .onChange(of: !reduceMotion, initial: true) { _, animate in
+                if animate {
+                    withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                        on = true
+                    }
+                } else {
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { on = false }
                 }
             }
     }
@@ -708,7 +725,7 @@ struct HubSidebarRow: View {
                         Capsule()
                             .fill(
                                 LinearGradient(
-                                    colors: [c.primary, c.secondary],
+                                    colors: theme.selectedFill,
                                     startPoint: .top, endPoint: .bottom
                                 )
                             )

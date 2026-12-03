@@ -26,7 +26,7 @@ enum MeterSkin: SkinSpec {
         secondary: Plate.engrave,
         accent: Plate.ink,
         highlight: Plate.ink,
-        warm: Plate.red,
+        warm: Plate.redInk,
         tertiary: Plate.greenInk
     )
     static let fonts = ThemeFonts(heroDesign: .monospaced, heroWeight: .medium,
@@ -204,13 +204,13 @@ enum MeterSkin: SkinSpec {
 
         @ViewBuilder
         private var breakdown: some View {
-            if let basis = loader.statbarSignals?.costBasisToday {
-                VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
+                if let basis = loader.statbarSignals?.costBasisToday {
                     if basis.reportedRecords > 0 {
                         HStack {
                             Engraved("Tool-reported cost", size: 8)
                             Spacer()
-                            Text(Fmt.cost(basis.reportedCost))
+                            Text(Fmt.money(basis.reportedCost))
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .foregroundColor(Plate.ink)
                         }
@@ -220,9 +220,13 @@ enum MeterSkin: SkinSpec {
                     } else if basis.estimatedRecords + basis.reportedRecords == 0 {
                         Engraved("No usage recorded today", size: 8)
                     }
+                } else {
+                    Engraved(loader.todayCost > 0
+                             ? "Estimate pending · \(Fmt.money(loader.todayCost)) recorded today"
+                             : "Estimate pending", size: 8)
                 }
-                .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
             }
+            .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
         }
 
         /// A black bakelite key that opens the cache & context wallet. Its lamp
@@ -420,6 +424,8 @@ enum MeterSkin: SkinSpec {
         let project: ProjectData
         let theme: AppTheme
         var showDivider: Bool = true
+        var canExpand: Bool = false
+        var expanded: Bool = false
 
         var body: some View {
             HStack(alignment: .center, spacing: 10) {
@@ -437,6 +443,11 @@ enum MeterSkin: SkinSpec {
                 }
                 Spacer(minLength: 6)
                 DrumWindow(reading: Reading.money(project.totalCost), size: .small, minCells: 3, currency: true)
+                if canExpand {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(Plate.muted)
+                }
             }
             .padding(.bottom, showDivider ? 4 : 0)
             .overlay(alignment: .bottom) { if showDivider { Hairline() } }
@@ -953,7 +964,7 @@ private struct LoadBar: View {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(LinearGradient(colors: [Color(red: 0.25, green: 0.26, blue: 0.28), MeterSkin.Plate.ink],
                                          startPoint: .top, endPoint: .bottom))
-                    .frame(width: max(share > 0 ? 3 : 0, geo.size.width * share))
+                    .frame(width: safeDim(geo.size.width * share, floor: share > 0 ? 3 : 0))
             }
         }
         .frame(height: 5)
@@ -1035,7 +1046,10 @@ private struct LoadProfile: View {
                             Rectangle()
                                 .fill((isLast && lastIsToday ? MeterSkin.Plate.red : MeterSkin.Plate.ink)
                                     .opacity(style == .bars ? (hovered == i ? 0.95 : 0.80) : 0.16))
-                                .frame(width: style == .bars ? step - 6 : step, height: max(1, h - 2 - y(day.cost)))
+                                .frame(
+                                    width: safeDim(style == .bars ? step - 6 : step),
+                                    height: safeDim(h - 2 - y(day.cost), floor: 1)
+                                )
                                 .offset(x: CGFloat(i) * step + (style == .bars ? 3 : 0), y: y(day.cost))
                         }
                     }
@@ -1056,20 +1070,21 @@ private struct LoadProfile: View {
                     }
                     .stroke(MeterSkin.Plate.ink, style: StrokeStyle(lineWidth: style == .line ? 1.6 : 1.2, lineJoin: .miter))
                     if lastIsToday, let last = days.last {
+                        let labelWidth = safeDim(min(w, step * 2))
                         Rectangle().fill(MeterSkin.Plate.red)
-                            .frame(width: step, height: 2.5)
+                            .frame(width: safeDim(step), height: 2.5)
                             .offset(x: CGFloat(days.count - 1) * step, y: y(last.cost) - 1.25)
                         Text(Fmt.money(last.cost) + " so far")
                             .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                             .foregroundColor(MeterSkin.Plate.redInk)
                             .fixedSize()
-                            .frame(width: step * 2, alignment: .trailing)
-                            .offset(x: w - step * 2, y: max(0, y(last.cost) - 13))
+                            .frame(width: labelWidth, alignment: .trailing)
+                            .offset(x: max(0, w - labelWidth), y: max(0, y(last.cost) - 13))
                     }
                     // Baseline.
-                    Rectangle().fill(MeterSkin.Plate.ink).frame(height: 1).offset(y: h - 1)
+                    Rectangle().fill(MeterSkin.Plate.ink).frame(height: 1).offset(y: max(0, h - 1))
                     if let i = hovered {
-                        Rectangle().fill(MeterSkin.Plate.ink.opacity(0.35)).frame(width: 1, height: h)
+                        Rectangle().fill(MeterSkin.Plate.ink.opacity(0.35)).frame(width: 1, height: safeDim(h))
                             .offset(x: CGFloat(i) * step + step / 2)
                     }
                 }
@@ -1077,6 +1092,7 @@ private struct LoadProfile: View {
                 .onContinuousHover { phase in
                     switch phase {
                     case .active(let pt):
+                        guard step > 0 else { hovered = nil; return }
                         let i = Int(pt.x / step)
                         hovered = days.indices.contains(i) ? i : nil
                     case .ended:
@@ -1160,7 +1176,7 @@ private struct RegisterCell: View {
             Engraved(caption, size: 8)
             HStack(alignment: .lastTextBaseline, spacing: 4) {
                 DrumWindow(reading: reading, size: .large, currency: currency)
-                if !reading.unit.isEmpty {
+                if !currency && !reading.unit.isEmpty {
                     Text(reading.unit)
                         .font(.system(size: 13, weight: .semibold, design: .monospaced))
                         .foregroundColor(MeterSkin.Plate.ink)
@@ -1219,8 +1235,8 @@ private struct BurnGauge: View {
                     // The ribbon window and its zones.
                     RoundedRectangle(cornerRadius: 3).fill(Plate.window)
                     HStack(spacing: 0) {
-                        Rectangle().fill(Color.clear).frame(width: w * Self.position(10))
-                        Rectangle().fill(Plate.ledAmber.opacity(0.35)).frame(width: w * (Self.position(20) - Self.position(10)))
+                        Rectangle().fill(Color.clear).frame(width: safeDim(w * Self.position(10)))
+                        Rectangle().fill(Plate.ledAmber.opacity(0.35)).frame(width: safeDim(w * (Self.position(20) - Self.position(10))))
                         Rectangle().fill(Plate.red.opacity(0.55))
                     }
                     .frame(height: 6)
@@ -1239,7 +1255,7 @@ private struct BurnGauge: View {
                             .font(.system(size: 8, weight: .medium, design: .monospaced))
                             .foregroundColor(Color(white: 0.85))
                             .fixedSize()
-                            .position(x: min(max(px, 8), w - 12), y: 8)
+                            .position(x: min(max(px, 8), max(8, w - 12)), y: 8)
                     }
                     // The needle.
                     Rectangle()

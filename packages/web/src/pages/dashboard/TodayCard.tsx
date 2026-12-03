@@ -29,6 +29,7 @@ import {
   formatInteger,
   formatLongDate,
 } from "../../lib/format.js";
+import { classifyCostStatus } from "../../lib/pricing-status.js";
 import { buildTodayDial, buildTypicalDay, OTHER_KEY } from "../../lib/today-dial.js";
 import type { DashboardInsights } from "./buildDashboardInsights.js";
 import { TimeOfDayStrip } from "./TimeOfDayStrip.js";
@@ -46,11 +47,13 @@ export function TodayCard({
   insights,
   records,
   timeOfDay,
+  unpricedModels,
 }: {
   insights: DashboardInsights;
   records: TokmeterRecord[];
   /** The daemon's 30-day cost share per 3-hour block; absent from older daemons. */
   timeOfDay?: TokmeterTimeOfDay;
+  unpricedModels?: ReadonlySet<string>;
 }) {
   const today = insights.today;
   const [view, setView] = useStoredState<View>("tokmeter.today.view", "dial", isView);
@@ -123,14 +126,23 @@ export function TodayCard({
           {models.length > 0 ? (
             <BarList
               label="Models used today"
-              items={models.map((m) => ({
-                key: `${m.provider}::${m.model}`,
-                label: m.model,
-                value: priced ? m.cost : m.totalTokens,
-                valueText: priced ? formatCurrency(m.cost) : `${formatCompact(m.totalTokens)} tok`,
-                detail: `${m.provider} · ${formatCompact(m.totalTokens)} tokens${m.cost === 0 ? " · unpriced" : ""}`,
-                swatch: view === "dial" ? swatch(`${m.provider}::${m.model}`) : undefined,
-              }))}
+              items={models.map((m) => {
+                const status = classifyCostStatus(m.model, m.cost, m.totalTokens, unpricedModels);
+                const statusTag =
+                  status === "free" ? " · free" : status === "unpriced" ? " · unpriced" : "";
+                return {
+                  key: `${m.provider}::${m.model}`,
+                  label: m.model,
+                  value: priced ? m.cost : m.totalTokens,
+                  valueText: priced
+                    ? status === "priced" || status === "zero"
+                      ? formatCurrency(m.cost)
+                      : status
+                    : `${formatCompact(m.totalTokens)} tok`,
+                  detail: `${m.provider} · ${formatCompact(m.totalTokens)} tokens${statusTag}`,
+                  swatch: view === "dial" ? swatch(`${m.provider}::${m.model}`) : undefined,
+                };
+              })}
             />
           ) : (
             <p className="text-sm text-muted-foreground">No models yet today.</p>
@@ -144,33 +156,31 @@ export function TodayCard({
 
 function HourTable({ insights }: { insights: DashboardInsights }) {
   return (
-    <div className="max-h-96 overflow-y-auto rounded-lg border">
-      <Table>
-        <TableHeader className="sticky top-0 bg-card">
-          <TableRow>
-            <TableHead>Hour</TableHead>
-            <TableHead className="text-right">Est. cost</TableHead>
-            <TableHead className="text-right">Tokens</TableHead>
-            <TableHead className="text-right">Records</TableHead>
-            <TableHead>Top model</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {insights.today.hourly
-            .filter((h) => h.records > 0)
-            .map((h) => (
-              <TableRow key={h.hour}>
-                <TableCell>
-                  {formatHour(h.hour)}–{formatHour(h.hour + 1)}
-                </TableCell>
-                <TableCell className="num text-right">{formatCurrency(h.cost)}</TableCell>
-                <TableCell className="num text-right">{formatInteger(h.totalTokens)}</TableCell>
-                <TableCell className="num text-right">{formatInteger(h.records)}</TableCell>
-                <TableCell className="max-w-48 truncate">{h.topModel ?? "—"}</TableCell>
-              </TableRow>
-            ))}
-        </TableBody>
-      </Table>
-    </div>
+    <Table containerClassName="max-h-96 overflow-auto rounded-lg border">
+      <TableHeader className="sticky top-0 z-10 bg-card">
+        <TableRow>
+          <TableHead>Hour</TableHead>
+          <TableHead className="text-right">Est. cost</TableHead>
+          <TableHead className="text-right">Tokens</TableHead>
+          <TableHead className="text-right">Records</TableHead>
+          <TableHead>Top model</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {insights.today.hourly
+          .filter((h) => h.records > 0)
+          .map((h) => (
+            <TableRow key={h.hour}>
+              <TableCell>
+                {formatHour(h.hour)}–{formatHour(h.hour + 1)}
+              </TableCell>
+              <TableCell className="num text-right">{formatCurrency(h.cost)}</TableCell>
+              <TableCell className="num text-right">{formatInteger(h.totalTokens)}</TableCell>
+              <TableCell className="num text-right">{formatInteger(h.records)}</TableCell>
+              <TableCell className="max-w-48 truncate">{h.topModel ?? "—"}</TableCell>
+            </TableRow>
+          ))}
+      </TableBody>
+    </Table>
   );
 }

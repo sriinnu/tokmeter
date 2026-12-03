@@ -17,7 +17,6 @@ import {
 import { Input } from "../components/ui/input.js";
 import { NativeSelect } from "../components/ui/native-select.js";
 import type { TokmeterData } from "../hooks/useTokmeterData.js";
-import { useDashboardData } from "../lib/data-context.js";
 import {
   formatCompact,
   formatCostPerMillion,
@@ -37,11 +36,13 @@ export function ModelsPage() {
 }
 
 function ModelsView({ data }: { data: TokmeterData }) {
-  const { live } = useDashboardData();
   const [query, setQuery] = useState("");
   const [provider, setProvider] = useState(ALL);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: provider totals don't depend on live ticks
-  const providers = useMemo(() => buildDashboardInsights(data, live).providerInsights, [data]);
+  const providers = useMemo(() => buildDashboardInsights(data).providerInsights, [data]);
+  const unpricedModels = useMemo(
+    () => (data.meta.unpricedModels ? new Set(data.meta.unpricedModels) : undefined),
+    [data.meta.unpricedModels]
+  );
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return data.models.filter(
@@ -173,7 +174,7 @@ function ModelsView({ data }: { data: TokmeterData }) {
           </div>
         </CardHeader>
         <CardContent className="px-0 pb-1 sm:px-0">
-          <ModelTable models={filtered} />
+          <ModelTable models={filtered} unpricedModels={unpricedModels} />
         </CardContent>
       </Card>
 

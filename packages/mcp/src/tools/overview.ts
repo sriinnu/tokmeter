@@ -217,31 +217,47 @@ export function registerOverviewTools(server: McpServer): void {
     async (params) => {
       const view = await getScopedView(params);
       const modelNeedle = params.model?.trim() || undefined;
-      const projects = modelNeedle
-        ? view.projects.filter((p) => projectMatchesModelFilter(p, modelNeedle))
-        : view.projects;
+      const entries = modelNeedle
+        ? view.projects
+            .filter((p) => projectMatchesModelFilter(p, modelNeedle))
+            .map((p) => ({
+              project: p,
+              matched: computeMatchedModelTotals(p, modelNeedle),
+            }))
+            .sort(
+              (a, b) => b.matched.cost - a.matched.cost || b.project.totalCost - a.project.totalCost
+            )
+        : view.projects.map((p) => ({ project: p, matched: null }));
 
-      if (projects.length === 0) {
+      if (entries.length === 0) {
         return {
           content: [{ type: "text", text: noDataMessage(view.label) }],
         };
       }
 
       const limit = params.limit ?? 20;
-      const shown = projects.slice(0, limit);
-      const totalCost = projects.reduce((s, p) => s + p.totalCost, 0);
-      const maxCost = shown[0]?.totalCost ?? 0;
+      const shown = entries.slice(0, limit);
+      const totalCost = entries.reduce(
+        (s, e) => s + (e.matched ? e.matched.cost : e.project.totalCost),
+        0
+      );
+      const maxCost = shown[0]
+        ? shown[0].matched
+          ? shown[0].matched.cost
+          : shown[0].project.totalCost
+        : 0;
 
       const lines = [
         header("PROJECTS"),
-        `  Scope: ${view.label}  │  ${projects.length} project(s)${modelNeedle ? ` (model ~ "${modelNeedle}")` : ""}  │  Total: ${fmtCost(totalCost)}`,
+        `  Scope: ${view.label}  │  ${entries.length} project(s)${modelNeedle ? ` (model ~ "${modelNeedle}")` : ""}  │  Total: ${fmtCost(totalCost)}`,
         separator(),
         "",
       ];
 
-      for (const p of shown) {
-        const share = totalCost > 0 ? (p.totalCost / totalCost) * 100 : 0;
-        const bar = barChart(p.totalCost, maxCost, 20);
+      for (const { project: p, matched } of shown) {
+        const rankCost = matched ? matched.cost : p.totalCost;
+        const share = totalCost > 0 ? (rankCost / totalCost) * 100 : 0;
+        const bar = barChart(rankCost, maxCost, 20);
         const mix = summarizeProjectModels(p);
         const providerNames = p.providers.map((x) => x.provider).join(", ") || "—";
         const topModels = mix.items
@@ -252,14 +268,19 @@ export function registerOverviewTools(server: McpServer): void {
           .join(", ");
         const overflow = mix.items.length > 5 ? ` +${mix.items.length - 5} more` : "";
         lines.push(`  ${p.project} [${providerNames}]`);
-        if (modelNeedle) {
-          const matched = computeMatchedModelTotals(p, modelNeedle);
+        if (matched && modelNeedle) {
           lines.push(
-            `    Model match (${modelNeedle}): ${fmtCost(matched.cost)}  │  Tokens: ${fmtNum(matched.totalTokens)}`
+            `    Model match (${modelNeedle}): ${fmtCost(matched.cost)}  │  Share: ${fmtPct(share)}  │  Tokens: ${fmtNum(matched.totalTokens)}`
+          );
+          lines.push(
+            `    Project total: ${fmtCost(p.totalCost)}  │  Tokens: ${fmtNum(p.totalTokens)}`
+          );
+        } else {
+          lines.push(
+            `    Cost: ${fmtCost(p.totalCost)}  │  Share: ${fmtPct(share)}  │  Tokens: ${fmtNum(p.totalTokens)}`
           );
         }
         lines.push(
-          `    Cost: ${fmtCost(p.totalCost)}  │  Share: ${fmtPct(share)}  │  Tokens: ${fmtNum(p.totalTokens)}`,
           `    Models (${mix.items.length}): ${topModels ? `${topModels}${overflow}` : "—"}`
         );
         if (mix.leverageNote) {
@@ -267,13 +288,13 @@ export function registerOverviewTools(server: McpServer): void {
         }
         lines.push(
           `    Active: ${p.activeDays} days  │  Range: ${fmtDate(p.firstUsed)} → ${fmtDate(p.lastUsed)}`,
-          `    ${bar}  ${fmtCost(p.totalCost)}`,
+          `    ${bar}  ${fmtCost(rankCost)}`,
           ""
         );
       }
 
-      if (projects.length > limit) {
-        lines.push(`  ... and ${projects.length - limit} more project(s).`);
+      if (entries.length > limit) {
+        lines.push(`  ... and ${entries.length - limit} more project(s).`);
       }
 
       lines.push("");

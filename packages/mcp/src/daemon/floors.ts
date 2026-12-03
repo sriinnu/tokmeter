@@ -5,12 +5,22 @@
  * parser-side fork-dedup swaps cannot make "today" or lifetime totals dip.
  */
 
-import { localDateKey, nullMap, type TokmeterCore } from "@sriinnu/tokmeter";
+import { homedir } from "node:os";
+import {
+  type AliasMap,
+  isProjectHidden,
+  loadAliases,
+  localDateKey,
+  nullMap,
+  resolveProjectName,
+  type TokmeterCore,
+} from "@sriinnu/tokmeter";
 
 export interface TodayTotals {
   cost: number;
   in: number;
   out: number;
+  totalTokens: number;
   projects: Record<string, { cost: number; in: number; out: number }>;
   day: string;
 }
@@ -45,12 +55,14 @@ let _statsHighWater: StatsFloor | null = null;
  * is pinned to its own running max.
  */
 export function computeTodayFloor(computed: TodayTotals, prior: TodayTotals | null): TodayTotals {
+  const computedTotal = computed.totalTokens ?? computed.in + computed.out;
   // Day rollover (or first call) — reset the floor and accept what we see.
   if (!prior || prior.day !== computed.day) {
     return {
       cost: computed.cost,
       in: computed.in,
       out: computed.out,
+      totalTokens: computedTotal,
       day: computed.day,
       projects: { ...computed.projects },
     };
@@ -76,10 +88,12 @@ export function computeTodayFloor(computed: TodayTotals, prior: TodayTotals | nu
     };
   }
 
+  const priorTotal = prior.totalTokens ?? prior.in + prior.out;
   return {
     cost: Math.max(computed.cost, prior.cost),
     in: Math.max(computed.in, prior.in),
     out: Math.max(computed.out, prior.out),
+    totalTokens: Math.max(computedTotal, priorTotal),
     day: computed.day,
     projects,
   };
@@ -126,7 +140,11 @@ export function applyStatsFloor<T extends { totalCost?: number; totalTokens?: nu
 }
 
 export function computeTodayTotals(core: TokmeterCore): TodayTotals {
-  return todayTotalsFrom(core.getTodayAggregate?.() ?? null, localDateKey());
+  const aliases =
+    typeof core.getAliases === "function"
+      ? core.getAliases()
+      : loadAliases(core.getHomeDir?.() ?? homedir());
+  return todayTotalsFrom(core.getTodayAggregate?.() ?? null, localDateKey(), aliases);
 }
 
 /**
@@ -139,21 +157,49 @@ export function todayTotalsFrom(
     cost: number;
     inputTokens: number;
     outputTokens: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    reasoningTokens?: number;
+    totalTokens?: number;
     projects: Record<string, { cost: number; inputTokens: number; outputTokens: number }>;
   } | null,
-  day: string
+  day: string,
+  aliases: AliasMap = {}
 ): TodayTotals {
   // Null prototype: a project literally named "__proto__" stays a key.
   const projects = nullMap<{ cost: number; in: number; out: number }>();
   if (today && (today.date === undefined || today.date === day)) {
     for (const [name, pb] of Object.entries(today.projects)) {
-      projects[name || "unknown"] = {
-        cost: pb.cost,
-        in: pb.inputTokens,
-        out: pb.outputTokens,
-      };
+      if (isProjectHidden(name, aliases)) continue;
+      const resolved = (name ? resolveProjectName(name, aliases) : "") || "unknown";
+      const existing = projects[resolved];
+      if (existing) {
+        existing.cost += pb.cost;
+        existing.in += pb.inputTokens;
+        existing.out += pb.outputTokens;
+      } else {
+        projects[resolved] = {
+          cost: pb.cost,
+          in: pb.inputTokens,
+          out: pb.outputTokens,
+        };
+      }
     }
-    return { cost: today.cost, in: today.inputTokens, out: today.outputTokens, projects, day };
+    const totalTokens =
+      today.totalTokens ??
+      today.inputTokens +
+        today.outputTokens +
+        (today.cacheReadTokens ?? 0) +
+        (today.cacheWriteTokens ?? 0) +
+        (today.reasoningTokens ?? 0);
+    return {
+      cost: today.cost,
+      in: today.inputTokens,
+      out: today.outputTokens,
+      totalTokens,
+      projects,
+      day,
+    };
   }
-  return { cost: 0, in: 0, out: 0, projects, day };
+  return { cost: 0, in: 0, out: 0, totalTokens: 0, projects, day };
 }

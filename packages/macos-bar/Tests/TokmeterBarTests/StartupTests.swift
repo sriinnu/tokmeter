@@ -112,11 +112,14 @@ final class StartupTests: XCTestCase {
     func testProtocolFailureStopsWarmingAndClearsLiveClaims() {
         let loader = TokmeterLoader(startPolling: false)
         loader.isWarming = true
+        loader.isDaemonAlive = true
         loader.hasFreshData = true
         loader.liveContextFillPct = 90
         loader.blockPct = 50
         loader.recordConnectionFailure(DaemonError.versionMismatch(2))
         XCTAssertFalse(loader.isWarming)
+        XCTAssertFalse(loader.isDaemonAlive)
+        XCTAssertEqual(loader.daemonPhase, .offline)
         XCTAssertFalse(loader.hasFreshData)
         XCTAssertFalse(loader.isStartingDaemon)
         XCTAssertNil(loader.liveContextFillPct)

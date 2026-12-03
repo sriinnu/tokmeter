@@ -45,8 +45,17 @@
   --series-1: #2a78d6;
   --series-2: #eb6834;
   --series-3: #1baf7a;
-  --series-4: #eda100;
-  --series-5: #e87ba4;
+  --series-4: #b86e00;
+  --series-5: #c44574;
+
+  /* Model family accents (>=3:1 graphical contrast on --card and bg-muted/40). */
+  --family-gpt: #1d4ed8;
+  --family-gemini: #0f766e;
+  --family-claude: #b45309;
+  --family-deepseek: #6d28d9;
+  --family-qwen: #be185d;
+  --family-kimi: #15803d;
+  --family-other: #475569;
 
   --seq-0: #eef4fc;
   --seq-1: #cde2fb;
@@ -66,9 +75,7 @@
   --brand-3: #b4a8ff;
   --brand-amber: #f5b841;
 
-  /* Today dial: the brand violet ramp for its top-4 model stacks, inner =
-     largest. A lightness ramp, so stacks are also separated by a surface gap
-     and named in the legend; colour alone never identifies a model. */
+  /* Today dial: neutral fallback for "Other" models and the current-hour accent. */
   --dial-other: #b8b8c4;
   --dial-now: #c98500;
 }
@@ -101,6 +108,13 @@
     --series-3: #199e70;
     --series-4: #c98500;
     --series-5: #d55181;
+    --family-gpt: #60a5fa;
+    --family-gemini: #2dd4bf;
+    --family-claude: #f59e0b;
+    --family-deepseek: #a78bfa;
+    --family-qwen: #f472b6;
+    --family-kimi: #4ade80;
+    --family-other: #94a3b8;
     --seq-0: #1d2a3a;
     --seq-1: #104281;
     --seq-2: #184f95;
@@ -143,6 +157,13 @@
   --series-3: #199e70;
   --series-4: #c98500;
   --series-5: #d55181;
+  --family-gpt: #60a5fa;
+  --family-gemini: #2dd4bf;
+  --family-claude: #f59e0b;
+  --family-deepseek: #a78bfa;
+  --family-qwen: #f472b6;
+  --family-kimi: #4ade80;
+  --family-other: #94a3b8;
   --seq-0: #1d2a3a;
   --seq-1: #104281;
   --seq-2: #184f95;

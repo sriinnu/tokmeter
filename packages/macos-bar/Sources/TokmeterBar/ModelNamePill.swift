@@ -15,6 +15,7 @@ struct ModelNamePill: ViewModifier {
 
     @State private var hovering = false
     @State private var shown = false
+    @State private var hoverTask: Task<Void, Never>?
 
     func body(content: Content) -> some View {
         content
@@ -25,11 +26,14 @@ struct ModelNamePill: ViewModifier {
                 }
             }
             .onHover { inside in
+                hoverTask?.cancel()
+                hoverTask = nil
                 hovering = inside
                 if inside {
                     // Settle first, so sweeping across the list doesn't flash pills.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        guard hovering else { return }
+                    hoverTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        guard !Task.isCancelled, hovering else { return }
                         withAnimation(.easeOut(duration: 0.14)) { shown = true }
                     }
                 } else if shown {
@@ -52,16 +56,20 @@ struct ModelNamePillLabel: View {
             Text(fullName)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(mode.primaryTextColor)
+                .lineLimit(1)
+                .truncationMode(.middle)
             if !provider.isEmpty {
                 Text(provider)
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundColor(mode.secondaryTextColor)
+                    .lineLimit(1)
+                    .fixedSize()
             }
         }
-        .lineLimit(1)
-        .fixedSize()
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
+        .frame(maxWidth: 356, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             Capsule().fill(mode.isLight ? Color.white.opacity(0.97) : Color.black.opacity(0.88))
         )

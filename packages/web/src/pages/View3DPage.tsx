@@ -14,10 +14,11 @@ import {
 import { Skeleton } from "../components/ui/skeleton.js";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip.js";
+import { useLocalDateKey } from "../hooks/useNow.js";
 import { useStoredState } from "../hooks/useStoredState.js";
 import type { TokmeterData } from "../hooks/useTokmeterData.js";
 import { useWebGLSupport } from "../hooks/useWebGLSupport.js";
-import { dateRange, localDateKey } from "../lib/dates.js";
+import { dateRange, localDateKey, parseDateKey } from "../lib/dates.js";
 import {
   formatCurrency,
   formatHour,
@@ -53,12 +54,11 @@ function View3D({ data }: { data: TokmeterData }) {
   const [dimension, setDimension] = useState<Dimension>("project");
   const [metric, setMetric] = useState<Metric>("cost");
   const [range, setRange] = useStoredState<Window>("tokmeter.range.3d", "30", isWindow);
-  const windowDays =
-    range === "all" ? spanDays(data.daily, localDateKey(Date.now()), 3660) : Number(range);
+  const todayKey = useLocalDateKey();
+  const windowDays = range === "all" ? spanDays(data.daily, todayKey, 3660) : Number(range);
   const webgl = useWebGLSupport();
   const reducedMotion = !useMotion().enabled;
   const { resolved } = useTheme();
-  const todayKey = localDateKey(Date.now());
 
   const recordsStart = useMemo(
     () => recordsWindowStart(data.records, localDateKey),
@@ -75,9 +75,7 @@ function View3D({ data }: { data: TokmeterData }) {
     }
     if (!recordsStart) return null;
     const span = Math.round(
-      (new Date(`${todayKey}T00:00:00`).getTime() -
-        new Date(`${recordsStart}T00:00:00`).getTime()) /
-        86_400_000
+      (parseDateKey(todayKey).getTime() - parseDateKey(recordsStart).getTime()) / 86_400_000
     );
     const days = dateRange(todayKey, Math.min(MAX_HOUR_DAYS, Math.max(1, span + 1)));
     return buildDayHourMatrix(data.records, days, metric, localDateKey);
@@ -97,9 +95,10 @@ function View3D({ data }: { data: TokmeterData }) {
   );
 
   const hasData = matrix !== null && matrix.rows.length > 0 && matrix.max > 0;
+  const minStride = dimension === "project" ? 3 : 2;
   const colEvery = matrix
-    ? Math.max(1, Math.ceil(matrix.cols.length / (dimension === "hour" ? 8 : 10)))
-    : 1;
+    ? Math.max(minStride, Math.ceil(matrix.cols.length / (dimension === "hour" ? 8 : 10)))
+    : minStride;
   const measure = metric === "cost" ? "estimated cost" : "tokens";
   const title =
     dimension === "project" ? `Day × project, ${measure}` : `Day × hour of day, ${measure}`;
@@ -213,6 +212,7 @@ function View3D({ data }: { data: TokmeterData }) {
                 theme={resolved}
                 reducedMotion={reducedMotion}
                 colEvery={colEvery}
+                viewKey={`${dimension}:${dimension === "project" ? range : "hour"}`}
               />
             </Suspense>
           )}

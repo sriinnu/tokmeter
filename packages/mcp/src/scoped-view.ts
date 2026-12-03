@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import {
   type AliasMap,
   type DailyEntry,
+  isUnpricedRecordCandidate,
   loadAliases,
   localDateKey,
   type ModelSummary,
@@ -104,7 +105,7 @@ export function deserializeScopedView(raw: SerializedScopedView): ScopedView {
 export function unpricedOf(
   records: TokenRecord[]
 ): Pick<ScanMeta, "unpricedRecords" | "unpricedModels"> {
-  const unpriced = records.filter((r) => r.cost === 0 && r.inputTokens + r.outputTokens > 0);
+  const unpriced = records.filter(isUnpricedRecordCandidate);
   return {
     unpricedRecords: unpriced.length,
     unpricedModels: [...new Set(unpriced.map((r) => r.model))],

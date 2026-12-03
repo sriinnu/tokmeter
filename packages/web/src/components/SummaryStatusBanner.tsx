@@ -1,6 +1,7 @@
 import { AlertTriangle, ChevronDown, CircleDot, Lock, Radio } from "lucide-react";
 import type { LiveConnectionStatus } from "../hooks/useLiveData.js";
 import type { TokmeterScanMeta, TokmeterSummarySource } from "../hooks/useTokmeterData.js";
+import { plural } from "../lib/format.js";
 import { cn } from "../lib/utils.js";
 import { Badge } from "./ui/badge.js";
 
@@ -29,6 +30,8 @@ export function SummaryStatusBanner({
   // A refresh failure replaces the meta summary in `warning`; show it on its own.
   const extraWarning = warning && warning !== joinedMetaWarnings ? warning : null;
   const hasWarnings = meta.warnings.length > 0 || extraWarning !== null;
+  const unpricedModels = meta.unpricedModels ?? [];
+  const unpricedCount = unpricedModels.length;
   const degraded = meta.todayState !== "live" || hasWarnings;
   const historyMessage = meta.stableThrough
     ? `History sealed through ${formatDate(meta.stableThrough)}`
@@ -54,6 +57,11 @@ export function SummaryStatusBanner({
             {meta.warnings.length + (extraWarning ? 1 : 0) === 1 ? "" : "s"}
           </Badge>
         )}
+        {unpricedCount > 0 && (
+          <Badge variant="outline" title={unpricedModels.join(", ")}>
+            {plural(unpricedCount, "unpriced model")}
+          </Badge>
+        )}
         <span className="ml-auto flex items-center gap-1 text-xs text-muted-foreground">
           Scanned {formatTimestamp(meta.lastScanAt)}
           <ChevronDown
@@ -73,6 +81,15 @@ export function SummaryStatusBanner({
           <Metric label="Last scan" value={formatTimestamp(meta.lastScanAt)} />
           <Metric label="Browser refresh" value={formatTimestamp(lastLoadedAt)} />
         </dl>
+        {unpricedCount > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {plural(unpricedCount, "unpriced model")} counted as $0
+            {typeof meta.unpricedRecords === "number"
+              ? ` across ${plural(meta.unpricedRecords, "record")}`
+              : ""}
+            : <span className="font-mono">{unpricedModels.join(", ")}</span>
+          </p>
+        )}
         {hasWarnings && (
           <ul className="grid gap-1.5 rounded-lg border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
             {extraWarning && <WarningItem message={extraWarning} />}

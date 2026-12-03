@@ -473,4 +473,25 @@ describe("computeStatbarSignals", () => {
     const s = computeStatbarSignals(records, now);
     expect(s.liveSession).toBeNull();
   });
+
+  test("resolves project aliases and excludes hidden projects in projectContextToday", () => {
+    const records = [
+      r({ timestamp: now - 10 * MIN, project: "raw-a", inputTokens: 1000 }),
+      r({ timestamp: now - 5 * MIN, project: "raw-b", inputTokens: 2000 }),
+      r({ timestamp: now - 2 * MIN, project: "secret-proj", inputTokens: 5000 }),
+    ];
+    const aliases = {
+      "raw-a": { display: "Unified", modifiedBy: "user" as const, modifiedAt: "2026-01-01" },
+      "raw-b": { display: "Unified", modifiedBy: "user" as const, modifiedAt: "2026-01-01" },
+      "secret-proj": {
+        display: "secret-proj",
+        hidden: true,
+        modifiedBy: "user" as const,
+        modifiedAt: "2026-01-01",
+      },
+    };
+    const s = computeStatbarSignals(records, now, [], aliases);
+    expect(s.projectContextToday.map((p) => p.project)).toEqual(["Unified"]);
+    expect(s.projectContextToday[0]?.totalInputTokens).toBe(3000);
+  });
 });

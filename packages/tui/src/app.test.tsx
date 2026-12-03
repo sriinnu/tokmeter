@@ -3,11 +3,13 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { TokmeterSummary } from "@sriinnu/tokmeter";
+import type { CleanupPreview, CleanupResult, TokmeterSummary } from "@sriinnu/tokmeter";
+import { CleanupService, cleanupPreviewDigest, localDateKey } from "@sriinnu/tokmeter";
 import { render } from "ink";
 import React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fetchDaemonTuiSnapshot, TokmeterApp, type TuiSnapshot } from "./app.js";
+import { formatNum, truncateLabel } from "./format.js";
 
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
 
@@ -296,6 +298,144 @@ describe("TokmeterApp Ink TUI", () => {
       vi.unstubAllGlobals();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("formats billions with B tier and truncates long labels safely for 80-col layouts", () => {
+    expect(formatNum(2_500_000_000)).toBe("2.5B");
+    expect(truncateLabel("very-long-claude-opus-model-identifier-v9", 21)).toHaveLength(21);
+    expect(truncateLabel("very-long-claude-opus-model-identifier-v9", 21)).toMatch(/…$/);
+  });
+
+  it("isolates CleanupView modal keys from TokmeterApp exit/nav, enforces backup+digest, and formats local dates", async () => {
+    const prevTz = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles"; // UTC-7/-8
+    const streams = createTestStreams();
+    Object.assign(streams.stdout, { columns: 80, rows: 30 });
+    const onExit = vi.fn();
+    const snap = sampleSnapshot();
+    // 2026-10-28T01:30:00Z is 2026-10-27 in America/Los_Angeles, 2026-10-28 in UTC
+    const localLateTs = new Date("2026-10-28T01:30:00Z").getTime();
+    const expectedDate = localDateKey(localLateTs);
+    snap.summary.projects = [
+      {
+        project: "alpha-proj",
+        totalTokens: 1500,
+        inputTokens: 1000,
+        outputTokens: 500,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        totalCost: 12.34,
+        models: [],
+        providers: [
+          {
+            provider: "claude-code",
+            totalTokens: 1500,
+            cost: 12.34,
+            models: ["claude-sonnet-4-5"],
+            percentageOfTotal: 100,
+          },
+        ],
+        dailyBreakdown: [],
+        firstUsed: localLateTs,
+        lastUsed: localLateTs,
+        activeDays: 2,
+      },
+    ];
+    snap.summary.models[0]!.model = "claude-sonnet-4-5-super-long-model-name-20261028";
+
+    const fakePreview: CleanupPreview = {
+      recordCount: 1,
+      sourceFileCount: 1,
+      targets: [{ path: "/tmp/fake.jsonl", type: "file", provider: "claude-code", bytes: 512 }],
+      totalBytes: 512,
+      byProvider: [{ provider: "claude-code", targets: 1, bytes: 512, records: 1 }],
+      byProject: [{ project: "alpha-proj", records: 1, cost: 12.34 }],
+      partialFileWarnings: [],
+    };
+    const fakeResult: CleanupResult = {
+      deletedCount: 1,
+      failedCount: 0,
+      bytesFreed: 512,
+      backupPath: "/tmp/backup.tar.gz",
+      errors: [],
+    };
+    const previewSpy = vi.spyOn(CleanupService.prototype, "preview").mockResolvedValue(fakePreview);
+    const executeSpy = vi.spyOn(CleanupService.prototype, "execute").mockResolvedValue(fakeResult);
+    const loadSnapshot = vi.fn(async () => snap);
+
+    const inst = render(
+      React.createElement(TokmeterApp, {
+        initialSnapshot: snap,
+        loadSnapshot,
+        autoRefreshMs: 0,
+        onExit,
+      }),
+      { stdout: streams.stdout, stdin: streams.stdin, patchConsole: false, debug: true }
+    );
+
+    try {
+      await waitForOutput(streams.output, "1:Overview");
+      // Models view at 80 cols truncates long model name
+      streams.clear();
+      streams.stdin.write("2");
+      await waitForOutput(streams.output, "━━ Models ━━");
+      expect(streams.output()).toContain("claude-sonnet-4-5-su…");
+
+      // Switch to Cleanup tab (5)
+      streams.clear();
+      streams.stdin.write("5");
+      await waitForOutput(streams.output, "━━ Cleanup ━━");
+      expect(streams.output()).toContain(expectedDate);
+
+      // Select project & open preview
+      streams.stdin.write(" ");
+      await waitForOutput(streams.output, "1 selected");
+      streams.clear();
+      streams.stdin.write("\r");
+      await waitForOutput(streams.output, "━━ Cleanup Preview ━━");
+      expect(previewSpy).toHaveBeenCalledTimes(1);
+      expect(streams.output()).not.toContain("b:backup");
+
+      // Pressing Esc in preview goes back to browse WITHOUT calling onExit
+      streams.clear();
+      streams.stdin.write("\x1b");
+      await waitForOutput(streams.output, "━━ Cleanup ━━");
+      expect(onExit).not.toHaveBeenCalled();
+
+      // Re-enter preview -> confirm -> Esc goes back to preview without calling onExit
+      streams.stdin.write("\r");
+      await waitForOutput(streams.output, "━━ Cleanup Preview ━━");
+      streams.clear();
+      streams.stdin.write("\r");
+      await waitForOutput(streams.output, "Type DELETE to confirm:");
+      streams.clear();
+      streams.stdin.write("\x1b");
+      await waitForOutput(streams.output, "━━ Cleanup Preview ━━");
+      expect(onExit).not.toHaveBeenCalled();
+
+      // Enter confirm and type DELETE — must pass backup:true and expectedPreviewDigest
+      streams.stdin.write("\r");
+      await waitForOutput(streams.output, "Type DELETE to confirm:");
+      streams.clear();
+      for (const ch of "DELETE") {
+        streams.stdin.write(ch);
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      await waitForCall(executeSpy, 1);
+      await waitForOutput(streams.output, "━━ Cleanup Complete ━━");
+      expect(executeSpy).toHaveBeenCalledWith(
+        { projects: ["alpha-proj"] },
+        { backup: true, expectedPreviewDigest: cleanupPreviewDigest(fakePreview) }
+      );
+      expect(onExit).not.toHaveBeenCalled();
+    } finally {
+      previewSpy.mockRestore();
+      executeSpy.mockRestore();
+      inst.unmount();
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
     }
   });
 });

@@ -81,4 +81,26 @@ describe("project-models helpers", () => {
     expect(formatTopProjectModels(project)).toBe("gpt-astra, gpt-oss, gemini-carbon +1");
     expect(formatTopProjectModels({ models: [] })).toBe("—");
   });
+
+  it("ignores empty synthetic rows in model filter and deduplicates cross-provider entries in computeMatchedModelTotals", () => {
+    const project = {
+      models: [
+        { model: "<synthetic>", provider: "claude-code", cost: 0, totalTokens: 0 },
+        { model: "claude-opus-4-6", provider: "claude-code", cost: 6, totalTokens: 1000 },
+        { model: "claude-opus-4-6", provider: "antigravity", cost: 4, totalTokens: 500 },
+      ],
+    };
+    expect(projectMatchesModelFilter(project, "synthetic")).toBe(false);
+    const matched = computeMatchedModelTotals(project, "opus");
+    expect(matched.cost).toBe(10);
+    expect(matched.totalTokens).toBe(1500);
+    expect(matched.models).toEqual([
+      {
+        model: "claude-opus-4-6",
+        cost: 10,
+        totalTokens: 1500,
+        providers: ["claude-code", "antigravity"],
+      },
+    ]);
+  });
 });

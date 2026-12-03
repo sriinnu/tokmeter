@@ -550,6 +550,7 @@ export interface TodayTotals {
   cost: number;
   in: number;
   out: number;
+  totalTokens?: number;
   /** Per-project cost/token totals, keyed by the record's project field. */
   projects: Record<string, ProjectTotal>;
   /** YYYY-MM-DD of when this was computed — invalidates after midnight. */
@@ -760,7 +761,11 @@ export function findProjectTotal(totals: TodayTotals, projectDir: string): Proje
 
 function emptyContextFromToday(totals: TodayTotals): StatuslineContextResponse {
   return {
-    today: { ...totals, computedAt: totals.computedAt ?? Date.now() },
+    today: {
+      ...totals,
+      totalTokens: totals.totalTokens ?? totals.in + totals.out,
+      computedAt: totals.computedAt ?? Date.now(),
+    },
     repo: null,
     liveSessions: { count: 0, others: [], active: [] },
     paceMultiple: null,

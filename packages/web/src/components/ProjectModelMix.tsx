@@ -1,21 +1,24 @@
 import { type ModelFamily, summarizeProjectModels } from "@sriinnu/tokmeter-core/project-models";
 import type { TokmeterProjectSummary } from "../hooks/useTokmeterData.js";
 import { formatCompact, formatCurrency, formatPercent } from "../lib/format.js";
+import { classifyCostStatus } from "../lib/pricing-status.js";
 
 const FAMILY_CSS: Record<ModelFamily, string> = {
-  gpt: "var(--chart-1, #2563eb)",
-  gemini: "var(--chart-2, #0d9488)",
-  claude: "var(--chart-3, #d97706)",
-  deepseek: "var(--chart-4, #7c3aed)",
-  qwen: "var(--chart-5, #db2777)",
-  kimi: "var(--chart-6, #059669)",
-  other: "var(--muted-foreground, #64748b)",
+  gpt: "var(--family-gpt)",
+  gemini: "var(--family-gemini)",
+  claude: "var(--family-claude)",
+  deepseek: "var(--family-deepseek)",
+  qwen: "var(--family-qwen)",
+  kimi: "var(--family-kimi)",
+  other: "var(--family-other)",
 };
 
 export interface ProjectModelMixProps {
   project: Pick<TokmeterProjectSummary, "models" | "providers" | "totalCost" | "totalTokens">;
   /** When filtered to a specific model, highlights matching pills/segments and dims others. */
   activeModel?: string;
+  /** Optional set of unpriced model IDs from scan metadata. */
+  unpricedModels?: ReadonlySet<string>;
   /** Show the provider list ("via antigravity + claude-code") below the model pills. */
   showProviders?: boolean;
   /** Surface the Volume-vs-Spend leverage callout when present. */
@@ -27,6 +30,7 @@ export interface ProjectModelMixProps {
 export function ProjectModelMix({
   project,
   activeModel,
+  unpricedModels,
   showProviders = false,
   showLeverageCallout = false,
   maxPills = 3,
@@ -42,8 +46,16 @@ export function ProjectModelMix({
     ) : null;
   }
 
-  const shown = mix.items.slice(0, maxPills);
-  const overflow = mix.items.length - shown.length;
+  let shown = mix.items.slice(0, maxPills);
+  if (needle && maxPills > 0) {
+    const matchedIndex = mix.items.findIndex((item) => item.model.toLowerCase() === needle);
+    if (matchedIndex >= maxPills) {
+      shown = [...mix.items.slice(0, maxPills - 1), mix.items[matchedIndex]];
+    }
+  }
+  const shownModels = new Set(shown.map((item) => item.model));
+  const hiddenItems = mix.items.filter((item) => !shownModels.has(item.model));
+  const overflow = hiddenItems.length;
   const spendSegments = mix.items.filter((i) => i.cost > 0);
   const showSpendBar = mix.hasMultipleModels && spendSegments.length > 0;
   const showVolumeBar = mix.hasMultipleModels && mix.hasVolumeSpendDivergence;
@@ -52,17 +64,31 @@ export function ProjectModelMix({
     <div className="mt-1 space-y-1.5">
       <div className="flex flex-wrap items-center gap-1">
         {shown.map((item) => {
-          const isMatch = !needle || item.model.toLowerCase().includes(needle);
+          const isMatch = !needle || item.model.toLowerCase() === needle;
+          const status = classifyCostStatus(
+            item.model,
+            item.cost,
+            item.totalTokens,
+            unpricedModels
+          );
           const metricLabel =
-            item.cost > 0
+            status === "priced"
               ? formatCurrency(item.cost)
-              : item.isFree
+              : status === "free"
                 ? `free · ${formatCompact(item.totalTokens)}`
-                : formatCompact(item.totalTokens);
+                : status === "unpriced"
+                  ? `unpriced · ${formatCompact(item.totalTokens)}`
+                  : formatCompact(item.totalTokens);
+          const costTitle =
+            status === "free"
+              ? "free ($0)"
+              : status === "unpriced"
+                ? "unpriced ($0)"
+                : formatCurrency(item.cost);
           return (
             <span
               key={item.model}
-              title={`${item.model} (${item.providers.join(", ")}) — ${formatCurrency(item.cost)} · ${formatCompact(item.totalTokens)} tokens (${formatPercent(item.tokenShare)} of tokens)`}
+              title={`${item.model} (${item.providers.join(", ")}) — ${costTitle} · ${formatCompact(item.totalTokens)} tokens (${formatPercent(item.tokenShare)} of tokens)`}
               className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] leading-tight transition-opacity ${
                 needle && isMatch
                   ? "border-primary/60 bg-primary/10 font-medium text-foreground"
@@ -82,10 +108,7 @@ export function ProjectModelMix({
         {overflow > 0 && (
           <span
             className="text-[11px] text-muted-foreground"
-            title={mix.items
-              .slice(maxPills)
-              .map((i) => i.model)
-              .join(", ")}
+            title={hiddenItems.map((i) => i.model).join(", ")}
           >
             +{overflow}
           </span>
@@ -104,7 +127,7 @@ export function ProjectModelMix({
               )}
               <div className="flex h-1.5 flex-1 gap-0.5 overflow-hidden rounded-full bg-muted/50">
                 {spendSegments.map((item) => {
-                  const isMatch = !needle || item.model.toLowerCase().includes(needle);
+                  const isMatch = !needle || item.model.toLowerCase() === needle;
                   return (
                     <div
                       key={`cost-${item.model}`}
@@ -126,7 +149,7 @@ export function ProjectModelMix({
               <span className="w-10 shrink-0 text-[10px] text-muted-foreground">Tokens</span>
               <div className="flex h-1.5 flex-1 gap-0.5 overflow-hidden rounded-full bg-muted/50">
                 {mix.byTokens.map((item) => {
-                  const isMatch = !needle || item.model.toLowerCase().includes(needle);
+                  const isMatch = !needle || item.model.toLowerCase() === needle;
                   return (
                     <div
                       key={`tok-${item.model}`}
