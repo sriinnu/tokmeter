@@ -1,8 +1,10 @@
 import { lazy, Suspense } from "react";
-import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, Link, Route, Routes, useLocation } from "react-router-dom";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { AppShell } from "./components/layout/AppShell.js";
+import { PageHeader } from "./components/PageHeader.js";
 import { EmptyState, PageSkeleton } from "./components/states.js";
+import { Button } from "./components/ui/button.js";
 import { TooltipProvider } from "./components/ui/tooltip.js";
 import { DataProvider } from "./lib/data-context.js";
 import { MotionProvider } from "./lib/motion.js";
@@ -52,7 +54,7 @@ function RoutedContent() {
     <ErrorBoundary key={location.pathname}>
       <Suspense fallback={<PageSkeleton />}>
         {/* Keyed wrapper replays a short opacity/transform fade per route; no layout change. */}
-        <div key={location.pathname} className="grid animate-route-in gap-5">
+        <div key={location.pathname} className="grid min-w-0 grid-cols-1 animate-route-in gap-5">
           <Routes>
             <Route path="/" element={<DashboardPage />} />
             <Route path="/projects" element={<ProjectsPage />} />
@@ -60,10 +62,30 @@ function RoutedContent() {
             <Route path="/models" element={<ModelsPage />} />
             <Route path="/timeline" element={<TimelinePage />} />
             <Route path="/3d-view" element={<View3DPage />} />
-            <Route path="*" element={<EmptyState title="Page not found" />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </div>
       </Suspense>
     </ErrorBoundary>
+  );
+}
+
+function NotFoundPage() {
+  return (
+    <>
+      <PageHeader title="Page not found" />
+      <EmptyState
+        art="not-found"
+        title="This page doesn’t exist"
+        message={
+          <div className="grid justify-items-center gap-3">
+            <span>The requested route could not be found in Tokmeter.</span>
+            <Button asChild variant="outline" size="sm">
+              <Link to="/">Back to overview</Link>
+            </Button>
+          </div>
+        }
+      />
+    </>
   );
 }

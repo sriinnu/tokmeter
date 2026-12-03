@@ -34,8 +34,8 @@ struct AnomalyPill: View {
         .animation(.easeInOut(duration: 0.15), value: hovered)
         .onHover { hovered = $0 }
         .help(
-            "Click for the per-field breakdown — \(detailCount) field "
-            + "movement(s) across \(modelCount) model(s)."
+            "Click for the per-field breakdown — \(Fmt.count(detailCount, "field movement")) "
+            + "across \(Fmt.count(modelCount, "model"))."
         )
     }
 }
@@ -87,21 +87,22 @@ struct AnomalyDetailSheet: View {
         // Rendered as an in-popover overlay (not a sheet window), so it fills
         // the popover width and caps its height rather than sizing to a 560pt
         // sheet. Clicks work directly — no cross-window activation needed.
-        .frame(maxWidth: .infinity, minHeight: 300, maxHeight: 560)
+        .frame(maxWidth: .infinity, maxHeight: 560)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.red)
+                .foregroundColor(theme.statusDanger)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Pricing anomalies")
                     .font(.system(size: 14, weight: .semibold, design: theme.fonts.labelDesign))
                     .foregroundColor(bg.primaryTextColor)
-                Text("\(response.total) field movement(s) >25% across \(groups.count) model(s) in the last 24h")
+                Text("\(Fmt.count(response.total, "field movement")) >25% across \(Fmt.count(groups.count, "model")) in the last 24h")
                     .font(.system(size: 11, design: theme.fonts.bodyDesign))
                     .foregroundColor(bg.secondaryTextColor)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             Button {
@@ -168,11 +169,15 @@ private struct AnomalyGroupCard: View {
                 Text(group.key)
                     .font(.system(size: 12, weight: .semibold, design: theme.fonts.labelDesign))
                     .foregroundColor(bg.primaryTextColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .textSelection(.enabled)
-                Spacer()
-                Text("\(group.fieldCount) field\(group.fieldCount == 1 ? "" : "s")")
+                Spacer(minLength: 6)
+                Text(Fmt.count(group.fieldCount, "field"))
                     .font(.system(size: 10, design: theme.fonts.bodyDesign))
                     .foregroundColor(bg.secondaryTextColor)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             VStack(spacing: 4) {
                 ForEach(rowsForGroup, id: \.id) { row in
@@ -219,16 +224,7 @@ private struct AnomalyGroupCard: View {
     }
 }
 
-private struct AnomalyFieldRowData: Identifiable {
-    let id: String
-    let field: String
-    let side: String
-    let previous: Double
-    let current: Double
-    let deltaPct: Double
-}
-
-private struct AnomalyFieldRow: View {
+struct AnomalyFieldRow: View {
     let row: AnomalyFieldRowData
     let theme: AppTheme
 
@@ -239,43 +235,48 @@ private struct AnomalyFieldRow: View {
     }
 
     var body: some View {
-        // Everything numeric is lineLimit(1) + fixedSize so it never wraps
-        // per-character when the row is squeezed into the ~380pt popover width
-        // (this used to be a 560pt sheet). The field column is capped and
-        // truncates; the price/percent cluster stays intact on the right.
-        HStack(spacing: 6) {
-            Text(row.field)
-                .font(.system(size: 11, weight: .medium, design: theme.fonts.labelDesign))
-                .foregroundColor(bg.primaryTextColor)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: 66, alignment: .leading)
-            Text("(\(row.side))")
-                .font(.system(size: 10, design: theme.fonts.bodyDesign))
-                .foregroundColor(bg.secondaryTextColor)
-                .lineLimit(1)
-                .fixedSize()
-            Spacer(minLength: 4)
-            Text(formatRate(row.previous))
-                .font(.system(size: 11, design: theme.fonts.valueDesign))
-                .foregroundColor(bg.secondaryTextColor)
-                .lineLimit(1)
-                .fixedSize()
-            Image(systemName: "arrow.right")
-                .font(.system(size: 9))
-                .foregroundColor(bg.secondaryTextColor.opacity(0.6))
-            Text(formatRate(row.current))
-                .font(.system(size: 11, weight: .medium, design: theme.fonts.valueDesign))
-                .foregroundColor(bg.primaryTextColor)
-                .lineLimit(1)
-                .fixedSize()
-            Text("\(sign) \(String(format: "%.1f", abs(row.deltaPct * 100)))%")
-                .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
-                .foregroundColor(deltaColor)
-                .lineLimit(1)
-                .fixedSize()
-                .frame(minWidth: 52, alignment: .trailing)
+        // Two-line layout keeps sub-cent rates ($0.000125 → $0.000250) and
+        // long field names cleanly inside the 312pt card width with zero clipping.
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(row.field)
+                    .font(.system(size: 11, weight: .medium, design: theme.fonts.labelDesign))
+                    .foregroundColor(bg.primaryTextColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(row.side)
+                    .font(.system(size: 9, weight: .semibold, design: theme.fonts.labelDesign))
+                    .foregroundColor(bg.secondaryTextColor)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(bg.secondaryTextColor.opacity(0.14)))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                Text("\(sign) \(String(format: "%.1f", abs(row.deltaPct * 100)))%")
+                    .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
+                    .foregroundColor(deltaColor)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            HStack(spacing: 5) {
+                Text(formatRate(row.previous))
+                    .font(.system(size: 10.5, design: theme.fonts.valueDesign))
+                    .foregroundColor(bg.secondaryTextColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 8.5))
+                    .foregroundColor(bg.secondaryTextColor.opacity(0.6))
+                Text(formatRate(row.current))
+                    .font(.system(size: 10.5, weight: .medium, design: theme.fonts.valueDesign))
+                    .foregroundColor(bg.primaryTextColor)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 0)
+            }
         }
+        .padding(.vertical, 2)
     }
 
     private func formatRate(_ rate: Double) -> String {
@@ -283,4 +284,13 @@ private struct AnomalyFieldRow: View {
         if rate >= 0.01 { return String(format: "$%.4f", rate) }
         return String(format: "$%.6f", rate)
     }
+}
+
+struct AnomalyFieldRowData: Identifiable {
+    let id: String
+    let field: String
+    let side: String
+    let previous: Double
+    let current: Double
+    let deltaPct: Double
 }

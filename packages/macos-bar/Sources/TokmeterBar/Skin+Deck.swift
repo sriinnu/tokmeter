@@ -233,7 +233,7 @@ enum DeckSkin: SkinSpec {
                     out.append(("BLOCK \(clock(billing.remainingSec)) LEFT", cyan))
                 }
                 if let basis = signals?.costBasisToday, basis.reportedRecords > 0 {
-                    out.append(("TOOL \(Fmt.cost(basis.reportedCost))", cyan.opacity(0.7)))
+                    out.append(("TOOL \(Fmt.money(basis.reportedCost))", cyan.opacity(0.7)))
                 }
                 return out
             }()
@@ -260,6 +260,12 @@ enum DeckSkin: SkinSpec {
                             .font(vfdFont(10))
                             .foregroundColor(legend)
                     }
+                } else {
+                    Text(loader.todayCost > 0
+                         ? "ESTIMATE PENDING · \(Fmt.money(loader.todayCost)) RECORDED TODAY"
+                         : "ESTIMATE PENDING")
+                        .font(vfdFont(10))
+                        .foregroundColor(legend)
                 }
             }
             .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
@@ -373,14 +379,15 @@ enum DeckSkin: SkinSpec {
                             LampLegend(text: "Spectrum · tok/day")
                             Spectrum(values: tokens.spark, days: tokens.sparkDays, theme: theme)
                         }
-                        .frame(width: 150)
+                        .frame(width: 132)
                     }
                 }
             }
         }
 
         private func counterRow(_ row: LedgerRowData) -> some View {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            let inkColor = row.alert ?? (row.id == "cost" ? amber : cyan)
+            return HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(row.name.uppercased())
                     .font(legendFont(7.5))
                     .tracking(1.2)
@@ -393,8 +400,8 @@ enum DeckSkin: SkinSpec {
                 } else {
                     Text(row.value)
                         .font(vfdFont(16))
-                        .foregroundColor(row.alert ?? (row.id == "cost" ? amber : cyan))
-                        .shadow(color: (row.alert ?? cyan).opacity(0.45), radius: 3)
+                        .foregroundColor(inkColor)
+                        .shadow(color: inkColor.opacity(0.45), radius: 3)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .contentTransition(.numericText())
@@ -402,10 +409,11 @@ enum DeckSkin: SkinSpec {
                 Spacer(minLength: 2)
                 if let trend = row.trend, !row.isWarming {
                     let up = trend.percent >= 0
-                    Text("\(up ? "▲" : "▼")\(String(format: "%.1f", abs(trend.percent)))")
+                    Text("\(up ? "▲" : "▼")\(String(format: "%.1f", abs(trend.percent)))%")
                         .font(vfdFont(10))
                         .foregroundColor(trend.metric == .cost && up ? theme.statusWarning : legend)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .help(trend.description)
                         .accessibilityLabel(trend.description)
                 }
@@ -568,12 +576,12 @@ enum DeckSkin: SkinSpec {
                     }
                     .stroke(legend.opacity(0.7), lineWidth: 0.75)
                     if let share {
-                        let x = 3 + (w - 6) * CGFloat(min(max(share, 0), 1))
+                        let x = w > 6 ? 3 + (w - 6) * CGFloat(min(max(share, 0), 1)) : 0
                         Rectangle()
                             .fill(cyan)
-                            .frame(width: 2, height: h - 3)
+                            .frame(width: 2, height: safeDim(h - 3))
                             .shadow(color: cyan.opacity(0.8), radius: 3)
-                            .offset(x: x - 1, y: 1.5)
+                            .offset(x: max(0, x - 1), y: 1.5)
                     }
                 }
             }
@@ -587,6 +595,8 @@ enum DeckSkin: SkinSpec {
         let project: ProjectData
         let theme: AppTheme
         var showDivider: Bool = true
+        var canExpand: Bool = false
+        var expanded: Bool = false
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -609,6 +619,11 @@ enum DeckSkin: SkinSpec {
                         .font(vfdFont(12))
                         .foregroundColor(amber)
                         .frame(minWidth: 54, alignment: .trailing)
+                    if canExpand {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(legend)
+                    }
             }
             // The chrome line sits on the row's lower edge (the shared row
             // pads 6pt below), not as its own stacked line.

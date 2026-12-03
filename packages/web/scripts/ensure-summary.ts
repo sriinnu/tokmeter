@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   mkdirSync(publicDir, { recursive: true });
   const temporary = `${publicDataPath}.${randomBytes(8).toString("hex")}.tmp`;
   try {
-    writeFileSync(temporary, `${JSON.stringify(summary, null, 2)}\n`, {
+    writeFileSync(temporary, `${JSON.stringify(summary)}\n`, {
       encoding: "utf-8",
       mode: 0o600,
       flag: "wx",

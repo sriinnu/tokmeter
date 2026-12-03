@@ -18,7 +18,7 @@ enum RamsSkin: SkinSpec {
     static let face = Color(red: 0.945, green: 0.937, blue: 0.914)      // #F1EFE9
     static let yellow = Color(red: 1.0, green: 0.824, blue: 0.227)      // #FFD23A (on slab)
     static let yellowDeep = Color(red: 0.910, green: 0.663, blue: 0.0)  // #E8A900
-    static let live = Color(red: 0.235, green: 0.604, blue: 0.290)      // #3C9A4A
+    static let live = Color(red: 0.118, green: 0.420, blue: 0.196)      // #1E6B32, ≥4.5:1 on body/face
 
     static let displayName = "Rams"
     static let tagline = "Calculator, colour only for meaning"
@@ -199,12 +199,23 @@ enum RamsSkin: SkinSpec {
                             .help("Usage valued at model API rates. Tool-reported costs are listed separately.")
                     }
                     if let line = footLine {
-                        Text(line.text)
-                            .font(mono(10.5))
-                            .foregroundColor(line.warn ? yellow : legend)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !line.detail.isEmpty {
+                                Text(line.detail)
+                                    .font(mono(10.5))
+                                    .foregroundColor(legend)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            if let warning = line.warning {
+                                Text(warning)
+                                    .font(mono(10.5))
+                                    .foregroundColor(yellow)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                        }
+                        .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
                     }
                 }
             }
@@ -231,20 +242,32 @@ enum RamsSkin: SkinSpec {
             .accessibilityElement(children: .combine)
         }
 
-        /// The slab's footnote: tool-reported cost and the current burn, or an
-        /// honest note when the basis is incomplete.
-        private var footLine: (text: String, warn: Bool)? {
-            guard let signals = loader.statbarSignals else { return nil }
+        /// The slab's footnote: tool-reported cost and the current burn, plus
+        /// an honest notice when part of today's usage lacks pricing.
+        private var footLine: (detail: String, warning: String?)? {
+            let signals = loader.statbarSignals
             var parts: [String] = []
-            if let basis = signals.costBasisToday {
-                if basis.unavailableRecords > 0 { return ("cost unavailable for some usage", true) }
-                if basis.estimatedRecords + basis.reportedRecords == 0 { return ("no usage recorded today", false) }
-                if basis.reportedRecords > 0 { parts.append("tool-reported \(Fmt.cost(basis.reportedCost))") }
+            var warning: String?
+            if let basis = signals?.costBasisToday {
+                if basis.unavailableRecords > 0 {
+                    warning = "cost unavailable for some usage"
+                }
+                if basis.reportedRecords > 0 {
+                    parts.append("tool-reported \(Fmt.money(basis.reportedCost))")
+                } else if basis.estimatedRecords + basis.reportedRecords == 0 && warning == nil {
+                    parts.append("no usage recorded today")
+                }
+            } else {
+                parts.append(loader.todayCost > 0
+                    ? "estimate pending · \(Fmt.money(loader.todayCost))"
+                    : "estimate pending")
             }
-            if signals.burnRate.recordsInWindow > 0 {
-                parts.append("burn \(Fmt.costPerHour(signals.burnRate.costPerHour))")
+            if let burn = signals?.burnRate, burn.recordsInWindow > 0 {
+                parts.append("burn \(Fmt.costPerHour(burn.costPerHour))")
             }
-            return parts.isEmpty ? nil : (parts.joined(separator: " · "), false)
+            let detail = parts.joined(separator: " · ")
+            if detail.isEmpty && warning == nil { return nil }
+            return (detail, warning)
         }
     }
 
@@ -500,8 +523,15 @@ enum RamsSkin: SkinSpec {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                             ForEach(0..<Self.rows, id: \.self) { row in
+                                let litDot = Self.rows - 1 - row < lit
                                 Circle()
-                                    .fill(Self.rows - 1 - row < lit ? (isToday ? yellowDeep : ink) : unlit)
+                                    .fill(litDot ? (isToday ? yellowDeep : ink) : unlit)
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            litDot && isToday ? ink.opacity(0.45) : Color.clear,
+                                            lineWidth: 0.6
+                                        )
+                                    )
                                     .frame(width: 7, height: 7)
                             }
                             Text(weekday(day.date))
@@ -619,6 +649,8 @@ enum RamsSkin: SkinSpec {
         let project: ProjectData
         let theme: AppTheme
         var showDivider: Bool = true
+        var canExpand: Bool = false
+        var expanded: Bool = false
 
         var body: some View {
             VStack(spacing: 0) {
@@ -643,6 +675,11 @@ enum RamsSkin: SkinSpec {
                         .font(mono(14))
                         .foregroundColor(ink)
                         .fixedSize()
+                    if canExpand {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundColor(muted)
+                    }
                 }
                 if showDivider {
                     hairline.padding(.top, 6)

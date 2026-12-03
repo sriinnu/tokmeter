@@ -156,28 +156,50 @@ struct HubOverviewPanel: View {
     private var activityCard: some View {
         HubCard(theme: theme) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    if theme.skin != nil {
-                        HubSkinTitle(text: "Last 30 recorded days", theme: theme)
-                    } else if theme == .paper {
-                        HubPaperTitle(text: "Last 30 recorded days")
-                    } else {
-                        Text("Last 30 recorded days")
-                            .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
-                            .foregroundColor(bg.primaryTextColor)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        activityTitle
+                        Spacer(minLength: 8)
+                        HubChartLegend(theme: theme).fixedSize()
+                        activityDateRange
                     }
-                    Spacer()
-                    HubChartLegend(theme: theme)
-                    if let first = last30.first, let last = last30.last {
-                        Text("\(first.date) — \(last.date)")
-                            .font(.system(size: 10, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
-                            .foregroundColor(theme == .paper ? Broadsheet.muted : bg.secondaryTextColor)
-                            .padding(.leading, 10)
+                    VStack(alignment: .leading, spacing: 6) {
+                        activityTitle
+                        HStack(spacing: 8) {
+                            HubChartLegend(theme: theme).fixedSize()
+                            Spacer(minLength: 4)
+                            activityDateRange
+                        }
                     }
                 }
                 HubActivityChart(daily: last30, theme: theme)
                     .frame(height: 180)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var activityTitle: some View {
+        if theme.skin != nil {
+            HubSkinTitle(text: "Last 30 recorded days", theme: theme)
+        } else if theme == .paper {
+            HubPaperTitle(text: "Last 30 recorded days")
+        } else {
+            Text("Last 30 recorded days")
+                .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
+                .foregroundColor(bg.primaryTextColor)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var activityDateRange: some View {
+        if let first = last30.first, let last = last30.last {
+            Text("\(first.date) — \(last.date)")
+                .font(.system(size: 10, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
+                .foregroundColor(theme == .paper ? Broadsheet.muted : bg.secondaryTextColor)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 

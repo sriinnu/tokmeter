@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
 import { ErrorState } from "./states.js";
+import { Button } from "./ui/button.js";
 
 interface State {
   error: Error | null;
@@ -20,6 +21,11 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, State> {
           art="error"
           title="This view failed to render"
           message={<span className="font-mono text-xs">{this.state.error.message}</span>}
+          action={
+            <Button variant="outline" size="sm" onClick={() => this.setState({ error: null })}>
+              Reset view
+            </Button>
+          }
         />
       );
     }

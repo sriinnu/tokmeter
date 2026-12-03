@@ -34,11 +34,15 @@ struct TokMascot: View {
     /// Renders in a 120pt box; `scale` shrinks/grows it and reserves the
     /// matching layout size so it drops into headers and sidebars cleanly.
     var scale: CGFloat = 1
+    var isVisible: Bool = true
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var breathe = false
     @State private var spark = false
+
+    private var shouldAnimate: Bool { isVisible && !reduceMotion }
 
     var body: some View {
         ZStack {
@@ -73,7 +77,7 @@ struct TokMascot: View {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [c.primary, c.secondary],
+                        colors: theme.selectedFill,
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     )
                 )
@@ -95,7 +99,7 @@ struct TokMascot: View {
             cheek.position(x: 33, y: 70)
             cheek.position(x: 87, y: 70)
 
-            // ── ∞ eyes (white, blinking) ──
+            // ── ∞ eyes (blinking when motion is active) ──
             eyes.position(x: 60, y: 56)
 
             // ── Smile ──
@@ -103,7 +107,7 @@ struct TokMascot: View {
                 p.move(to: CGPoint(x: 50, y: 78))
                 p.addQuadCurve(to: CGPoint(x: 70, y: 78), control: CGPoint(x: 60, y: 87))
             }
-            .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .stroke(theme.onSelectedInk.opacity(0.9), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
 
             // ── Belly "meter" screen with a live ∞ pulse ──
             RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -120,12 +124,21 @@ struct TokMascot: View {
         .frame(width: 120, height: 120)
         .scaleEffect(breathe ? 1.03 : 0.98, anchor: .bottom)
         .offset(y: breathe ? 0 : -2)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
-                breathe = true
-            }
-            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                spark = true
+        .onChange(of: shouldAnimate, initial: true) { _, animate in
+            if animate {
+                withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
+                    breathe = true
+                }
+                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                    spark = true
+                }
+            } else {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    breathe = false
+                    spark = false
+                }
             }
         }
         .accessibilityHidden(true)
@@ -148,27 +161,34 @@ struct TokMascot: View {
 
     private var eyes: some View {
         ZStack {
-            // White ∞ "glasses" pop on the green gradient body.
+            // ∞ "glasses" in contrasting ink over the selectedFill body.
             InfinityDoodle()
                 .stroke(
-                    Color.white.opacity(0.95),
+                    theme.onSelectedInk.opacity(0.95),
                     style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
                 )
                 .frame(width: 46, height: 20)
-            PhaseAnimator([0, 1, 2, 3], content: { phase in
+            if shouldAnimate {
+                PhaseAnimator([0, 1, 2, 3], content: { phase in
+                    HStack(spacing: 20) {
+                        pupil(open: phase != 3)
+                        pupil(open: phase != 3)
+                    }
+                }, animation: { phase in
+                    phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.5)
+                })
+            } else {
                 HStack(spacing: 20) {
-                    pupil(open: phase != 3)
-                    pupil(open: phase != 3)
+                    pupil(open: true)
+                    pupil(open: true)
                 }
-            }, animation: { phase in
-                phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.5)
-            })
+            }
         }
     }
 
     private func pupil(open: Bool) -> some View {
         Circle()
-            .fill(Color.white)
+            .fill(theme.onSelectedInk)
             .frame(width: 6, height: 6)
             .scaleEffect(x: 1, y: open ? 1 : 0.15, anchor: .center)
     }
@@ -179,14 +199,16 @@ struct TokMascot: View {
 struct TokFace: View {
     let theme: AppTheme
     var size: CGFloat = 26
+    var isVisible: Bool = true
     private var c: ThemeColors { theme.colors }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
                 .fill(
                     LinearGradient(
-                        colors: [c.primary, c.secondary],
+                        colors: theme.selectedFill,
                         startPoint: .topLeading, endPoint: .bottomTrailing
                     )
                 )
@@ -194,20 +216,27 @@ struct TokFace: View {
                 .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
 
             VStack(spacing: size * 0.06) {
-                PhaseAnimator([0, 1, 2, 3], content: { phase in
+                if isVisible && !reduceMotion {
+                    PhaseAnimator([0, 1, 2, 3], content: { phase in
+                        HStack(spacing: size * 0.14) {
+                            eye(open: phase != 3)
+                            eye(open: phase != 3)
+                        }
+                    }, animation: { phase in
+                        phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.6)
+                    })
+                } else {
                     HStack(spacing: size * 0.14) {
-                        eye(open: phase != 3)
-                        eye(open: phase != 3)
+                        eye(open: true)
+                        eye(open: true)
                     }
-                }, animation: { phase in
-                    phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.6)
-                })
+                }
                 Path { p in
                     let w = size * 0.34
                     p.move(to: CGPoint(x: 0, y: 0))
                     p.addQuadCurve(to: CGPoint(x: w, y: 0), control: CGPoint(x: w / 2, y: size * 0.12))
                 }
-                .stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                .stroke(theme.onSelectedInk.opacity(0.9), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
                 .frame(width: size * 0.34, height: size * 0.12)
             }
         }
@@ -217,7 +246,7 @@ struct TokFace: View {
 
     private func eye(open: Bool) -> some View {
         Circle()
-            .fill(.white)
+            .fill(theme.onSelectedInk)
             .frame(width: size * 0.16, height: size * 0.16)
             .scaleEffect(x: 1, y: open ? 1 : 0.18, anchor: .center)
     }
@@ -226,14 +255,18 @@ struct TokFace: View {
 /// Friendly "nothing happening yet" doodle: a sketched ∞ dozing while a stream
 /// of z's rises and fades. Animated — the ∞ breathes on a slow sleep rhythm and
 /// bobs gently; the z's float up staggered. All GPU-driven repeatForever
-/// animations (no timers), so it's cheap even while an empty state lingers.
+/// animations (no timers), gated on visibility and Reduce Motion.
 struct QuietDoodle: View {
     let theme: AppTheme
+    var isVisible: Bool = true
     private var c: ThemeColors { theme.colors }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // Two independent loops: a slow breath for the mark, a rising drift for z's.
     @State private var breathe = false
     @State private var drift = false
+
+    private var shouldAnimate: Bool { isVisible && !reduceMotion }
 
     var body: some View {
         ZStack(alignment: .center) {
@@ -248,7 +281,10 @@ struct QuietDoodle: View {
                 .scaleEffect(breathe ? 1.06 : 0.96, anchor: .center)
                 .rotationEffect(.degrees(breathe ? -2 : -6))
                 .offset(y: breathe ? 1.5 : -1.5)
-                .animation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true), value: breathe)
+                .animation(
+                    shouldAnimate ? .easeInOut(duration: 2.4).repeatForever(autoreverses: true) : nil,
+                    value: breathe
+                )
 
             // Three z's rising up-right and fading, each staggered — a little
             // stream of sleep rather than a static "zzz".
@@ -259,17 +295,28 @@ struct QuietDoodle: View {
                     .offset(x: 26 + CGFloat(i) * 5, y: drift ? -26 : -4)
                     .opacity(drift ? 0 : 0.7)
                     .animation(
-                        .easeIn(duration: 2.4)
-                            .repeatForever(autoreverses: false)
-                            .delay(Double(i) * 0.7),
+                        shouldAnimate
+                            ? .easeIn(duration: 2.4)
+                                .repeatForever(autoreverses: false)
+                                .delay(Double(i) * 0.7)
+                            : nil,
                         value: drift
                     )
             }
         }
         .frame(width: 104, height: 56)
-        .onAppear {
-            breathe = true
-            drift = true
+        .onChange(of: shouldAnimate, initial: true) { _, animate in
+            if animate {
+                breathe = true
+                drift = true
+            } else {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) {
+                    breathe = false
+                    drift = false
+                }
+            }
         }
         .accessibilityHidden(true)
     }

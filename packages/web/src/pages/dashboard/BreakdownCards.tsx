@@ -18,6 +18,7 @@ import {
   formatPercent,
   plural,
 } from "../../lib/format.js";
+import { classifyCostStatus } from "../../lib/pricing-status.js";
 import type { DashboardInsights } from "./buildDashboardInsights.js";
 
 export function ProvidersCard({ insights }: { insights: DashboardInsights }) {
@@ -50,15 +51,27 @@ export function ProvidersCard({ insights }: { insights: DashboardInsights }) {
   );
 }
 
-export function ModelsCard({ insights }: { insights: DashboardInsights }) {
+export function ModelsCard({
+  insights,
+  unpricedModels,
+}: {
+  insights: DashboardInsights;
+  unpricedModels?: ReadonlySet<string>;
+}) {
   const [scope, setScope] = useState<"all" | "today">("all");
-  const models = scope === "all" ? insights.topModels : insights.todayModels.slice(0, 8);
+  const rawModels = scope === "all" ? insights.topModels : insights.todayModels.slice(0, 8);
+  const priced = rawModels.some((m) => m.cost > 0);
+  const models = priced ? rawModels : [...rawModels].sort((a, b) => b.totalTokens - a.totalTokens);
+  const scopeTotalTokens = models.reduce((sum, m) => sum + m.totalTokens, 0);
+
   return (
     <Card>
       <CardHeader>
         <div>
           <CardTitle>Top models</CardTitle>
-          <CardDescription>By estimated cost</CardDescription>
+          <CardDescription>
+            {priced || models.length === 0 ? "By estimated cost" : "By token volume (unpriced)"}
+          </CardDescription>
         </div>
         <ToggleGroup
           type="single"
@@ -75,14 +88,28 @@ export function ModelsCard({ insights }: { insights: DashboardInsights }) {
           <EmptyState title={scope === "today" ? "No models used today" : "No model history yet"} />
         ) : (
           <BarList
-            label={`Top models by estimated cost, ${scope === "all" ? "all time" : "today"}`}
-            items={models.map((m) => ({
-              key: `${m.provider}:${m.model}`,
-              label: m.model,
-              value: m.cost,
-              valueText: formatCurrency(m.cost),
-              detail: `${m.provider} · ${formatCompact(m.totalTokens)} tokens · ${formatPercent(m.percentageOfTotal / 100)} of ${scope === "all" ? "total" : "today"}`,
-            }))}
+            label={`Top models by ${priced ? "estimated cost" : "token volume"}, ${scope === "all" ? "all time" : "today"}`}
+            items={models.map((m) => {
+              const status = classifyCostStatus(m.model, m.cost, m.totalTokens, unpricedModels);
+              const pct = priced
+                ? m.percentageOfTotal / 100
+                : scopeTotalTokens > 0
+                  ? m.totalTokens / scopeTotalTokens
+                  : 0;
+              const statusSuffix =
+                status === "free" ? " · free" : status === "unpriced" ? " · unpriced" : "";
+              return {
+                key: `${m.provider}:${m.model}`,
+                label: m.model,
+                value: priced ? m.cost : m.totalTokens,
+                valueText: priced
+                  ? status === "priced" || status === "zero"
+                    ? formatCurrency(m.cost)
+                    : status
+                  : `${formatCompact(m.totalTokens)} tok`,
+                detail: `${m.provider} · ${formatCompact(m.totalTokens)} tokens · ${formatPercent(pct)} of ${scope === "all" ? "total" : "today"}${statusSuffix}`,
+              };
+            })}
           />
         )}
         <Button asChild variant="link" size="sm" className="justify-self-start px-0">

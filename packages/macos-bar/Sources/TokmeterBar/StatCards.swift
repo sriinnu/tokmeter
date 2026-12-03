@@ -210,6 +210,7 @@ struct StatCard: View {
                         .contentTransition(.numericText())
                         .animation(.spring(response: 0.55, dampingFraction: 0.70), value: value)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .truncationMode(.tail)
                 }
                 Text(label)
@@ -225,7 +226,11 @@ struct StatCard: View {
             // Sparkline — scroll into view with spring-eased draw-in.
             InlineSparkline(values: sparkValues, color: role, progress: sparkProgress)
                 .frame(height: 18)
-                .modifier(SparklineUsageHover(days: sparkDays, theme: theme))
+                .modifier(SparklineUsageHover(
+                    days: sparkDays,
+                    theme: theme,
+                    alignment: index == 0 ? .bottomLeading : (index == 2 ? .bottomTrailing : .bottom)
+                ))
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
         }
@@ -345,8 +350,10 @@ struct DeltaPill: View {
                 Image(systemName: positive ? "arrow.up" : "arrow.down")
                     .font(.system(size: 7, weight: .bold))
             }
-            Text(String(format: "%.1f%%", abs(trend.percent)))
+            Text(abs(trend.percent) >= 999.5 ? ">999%" : String(format: "%.1f%%", abs(trend.percent)))
                 .font(.system(size: 9, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .foregroundColor(color)
         .padding(.horizontal, theme == .paper ? 0 : 5)

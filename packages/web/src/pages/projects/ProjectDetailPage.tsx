@@ -1,3 +1,4 @@
+import { summarizeProjectModels } from "@sriinnu/tokmeter-core/project-models";
 import { projectNameIncludes, projectNamesMatch } from "@sriinnu/tokmeter-core/project-name";
 import { ArrowLeft } from "lucide-react";
 import { useMemo } from "react";
@@ -18,8 +19,8 @@ import {
   CardHeader,
   CardTitle,
 } from "../../components/ui/card.js";
+import { useLocalDateKey } from "../../hooks/useNow.js";
 import type { TokmeterData, TokmeterProjectSummary } from "../../hooks/useTokmeterData.js";
-import { localDateKey } from "../../lib/dates.js";
 import {
   formatCompact,
   formatCostPerMillion,
@@ -27,6 +28,7 @@ import {
   formatInteger,
   formatPercent,
   formatTimestamp,
+  plural,
 } from "../../lib/format.js";
 import { DailySpendCard } from "../dashboard/DailySpendCard.js";
 import { ModelTable } from "../models/ModelTable.js";
@@ -36,18 +38,30 @@ export function ProjectDetailPage() {
   return <DataGate>{(data) => <ProjectDetail data={data} requested={name ?? ""} />}</DataGate>;
 }
 
-function findProject(data: TokmeterData, requested: string): TokmeterProjectSummary | undefined {
-  // Exact (normalised) match first; the substring fallback keeps older links
-  // from the bar working when a project path was shortened.
+export function findProject(
+  projects: readonly TokmeterProjectSummary[],
+  requested: string
+): TokmeterProjectSummary | undefined {
+  if (!requested) return undefined;
+  // Exact match before normalised/fuzzy matching so distinct names (e.g.
+  // "foo-bar" vs "foo/bar", or "." vs "..") never collide with another project.
   return (
-    data.projects.find((p) => projectNamesMatch(p.project, requested)) ??
-    data.projects.find((p) => projectNameIncludes(p.project, requested))
+    projects.find((p) => p.project === requested) ??
+    projects.find((p) => p.project.toLowerCase() === requested.toLowerCase()) ??
+    (requested === "." || requested === ".."
+      ? undefined
+      : (projects.find((p) => projectNamesMatch(p.project, requested)) ??
+        projects.find((p) => projectNameIncludes(p.project, requested))))
   );
 }
 
 function ProjectDetail({ data, requested }: { data: TokmeterData; requested: string }) {
-  const project = useMemo(() => findProject(data, requested), [data, requested]);
-  const todayKey = localDateKey(Date.now());
+  const project = useMemo(() => findProject(data.projects, requested), [data.projects, requested]);
+  const todayKey = useLocalDateKey();
+  const unpricedModels = useMemo(
+    () => (data.meta.unpricedModels ? new Set(data.meta.unpricedModels) : undefined),
+    [data.meta.unpricedModels]
+  );
 
   if (!project) {
     return (
@@ -66,6 +80,7 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
   const share = data.stats.totalCost > 0 ? project.totalCost / data.stats.totalCost : 0;
   const costPerMillion =
     project.totalTokens > 0 ? (project.totalCost / project.totalTokens) * 1_000_000 : null;
+  const uniqueModelCount = summarizeProjectModels(project).items.length;
 
   return (
     <>
@@ -89,7 +104,7 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
         <KpiTile
           label="Active days"
           value={{ value: project.activeDays, format: formatInteger }}
-          secondary={`${project.models.length} models · ${project.providers.length} providers`}
+          secondary={`${plural(uniqueModelCount, "model")} · ${plural(project.providers.length, "provider")}`}
         />
         <KpiTile
           label="Est. cost / 1M tokens"
@@ -135,7 +150,7 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
                   label: p.provider,
                   value: p.cost,
                   valueText: formatCurrency(p.cost),
-                  detail: `${formatCompact(p.totalTokens)} tokens · ${p.models.length} models`,
+                  detail: `${formatCompact(p.totalTokens)} tokens · ${plural(p.models.length, "model")}`,
                 }))}
             />
           </CardContent>
@@ -150,12 +165,21 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
           </div>
         </CardHeader>
         <CardContent className="px-0 pb-1 sm:px-0">
-          {project.models.length > 1 && (
+          {uniqueModelCount > 1 && (
             <div className="border-b px-4 pb-3 sm:px-5">
-              <ProjectModelMix project={project} showLeverageCallout maxPills={6} />
+              <ProjectModelMix
+                project={project}
+                unpricedModels={unpricedModels}
+                showLeverageCallout
+                maxPills={6}
+              />
             </div>
           )}
-          <ModelTable models={project.models} shareBase={project.totalCost} />
+          <ModelTable
+            models={project.models}
+            shareBase={project.totalCost}
+            unpricedModels={unpricedModels}
+          />
         </CardContent>
       </Card>
       <EstimateNote />

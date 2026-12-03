@@ -1,11 +1,9 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 import { cn } from "../lib/utils.js";
 
 export interface BarListItem {
   key: string;
   label: string;
-  href?: string;
   /** Drives bar length. */
   value: number;
   valueText: string;
@@ -46,19 +44,9 @@ export function BarList({
                     style={{ background: item.swatch }}
                   />
                 )}
-                {item.href ? (
-                  <Link
-                    to={item.href}
-                    className="min-w-0 truncate underline-offset-2 hover:underline"
-                    title={item.label}
-                  >
-                    {item.label}
-                  </Link>
-                ) : (
-                  <span className="min-w-0 truncate" title={item.label}>
-                    {item.label}
-                  </span>
-                )}
+                <span className="min-w-0 truncate" title={item.label}>
+                  {item.label}
+                </span>
               </span>
               <span className="num shrink-0 font-medium">{item.valueText}</span>
             </div>

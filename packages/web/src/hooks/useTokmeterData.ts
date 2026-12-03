@@ -2,8 +2,8 @@
  * Data loading hook for the web app.
  *
  * Prefers a live summary endpoint when available, falls back to the static
- * JSON export, and keeps rendering the last good payload if a background
- * refresh fails.
+ * JSON export only on initial load when the API is absent, and keeps rendering
+ * the last good payload if a background refresh fails (with exponential backoff).
  */
 
 import type {
@@ -19,10 +19,13 @@ import type {
   TimeOfDayProfile,
   TokenRecord,
 } from "@sriinnu/tokmeter-core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { sumTokenBuckets } from "../lib/format.js";
 
-const SUMMARY_ENDPOINTS = ["/api/summary", "/data.json"] as const;
+const API_SUMMARY_ENDPOINT = "/api/summary";
+const STATIC_SUMMARY_ENDPOINT = "/data.json";
 const DEFAULT_REFRESH_MS = 15_000;
+const MAX_REFRESH_MS = 60_000;
 const SUMMARY_SOURCE_HEADER = "X-Tokmeter-Summary-Source";
 
 /** Known core provider IDs plus custom/legacy strings from static exports. */
@@ -67,10 +70,30 @@ export interface TokmeterData {
 
 export type TokmeterSummarySource = "live-api" | "cached-api" | "static-cache" | "memory-cache";
 
+interface FetchResult {
+  data: TokmeterData;
+  source: TokmeterSummarySource;
+  unchanged: boolean;
+}
+
 let cachedData: TokmeterData | null = null;
+let cachedRawText: string | null = null;
 let cachedLoadedAt: number | null = null;
 let cachedSource: TokmeterSummarySource | null = null;
-let inflightRequest: Promise<{ data: TokmeterData; source: TokmeterSummarySource }> | null = null;
+let apiHasSucceeded = false;
+let staticFallbackUnavailable = false;
+let inflightRequest: Promise<FetchResult> | null = null;
+
+/** Test-only helper to clear module-level cache between isolated Vitest cases. */
+export function __resetTokmeterDataCacheForTest(): void {
+  cachedData = null;
+  cachedRawText = null;
+  cachedLoadedAt = null;
+  cachedSource = null;
+  apiHasSucceeded = false;
+  staticFallbackUnavailable = false;
+  inflightRequest = null;
+}
 
 const DEFAULT_META: TokmeterScanMeta = {
   stableThrough: null,
@@ -87,6 +110,7 @@ export function useTokmeterData(): {
   warning: string | null;
   lastLoadedAt: number | null;
   source: TokmeterSummarySource | null;
+  retry: () => void;
 } {
   const [data, setData] = useState<TokmeterData | null>(cachedData);
   const [loading, setLoading] = useState(cachedData === null);
@@ -94,33 +118,62 @@ export function useTokmeterData(): {
   const [warning, setWarning] = useState<string | null>(summarizeWarnings(cachedData?.meta));
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(cachedLoadedAt);
   const [source, setSource] = useState<TokmeterSummarySource | null>(cachedSource);
+  const triggerRetryRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    let retryDelayMs = DEFAULT_REFRESH_MS;
+    let timer: number | undefined;
+    let hadFetchError = false;
+
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      timer = window.setTimeout(() => {
+        void loadData(true);
+      }, retryDelayMs);
+    };
 
     async function loadData(isBackgroundRefresh: boolean): Promise<void> {
+      clearTimer();
       if (!isBackgroundRefresh && cachedData === null) {
         setLoading(true);
       }
 
       try {
-        const { data: nextData, source: nextSource } = await fetchTokmeterData();
+        const { data: nextData, source: nextSource, unchanged } = await fetchTokmeterData();
         const loadedAt = Date.now();
+        retryDelayMs = DEFAULT_REFRESH_MS;
 
         cachedData = nextData;
         cachedLoadedAt = loadedAt;
         cachedSource = nextSource;
 
         if (!cancelled) {
-          setData(nextData);
-          setError(null);
-          setWarning(summarizeWarnings(nextData.meta));
-          setLastLoadedAt(loadedAt);
-          setSource(nextSource);
+          if (!unchanged) {
+            setData(nextData);
+          }
+          if (hadFetchError || !unchanged || !isBackgroundRefresh) {
+            setError(null);
+            setWarning(summarizeWarnings(nextData.meta));
+            setSource(nextSource);
+            setLastLoadedAt(loadedAt);
+          }
+          hadFetchError = false;
           setLoading(false);
         }
       } catch (fetchError) {
         const message = toErrorMessage(fetchError);
+        hadFetchError = true;
+        retryDelayMs = Math.min(retryDelayMs * 2, MAX_REFRESH_MS);
 
         if (!cancelled) {
           if (cachedData) {
@@ -136,19 +189,22 @@ export function useTokmeterData(): {
           }
           setLoading(false);
         }
+      } finally {
+        scheduleNext();
       }
     }
 
+    triggerRetryRef.current = () => {
+      retryDelayMs = DEFAULT_REFRESH_MS;
+      void loadData(cachedData !== null);
+    };
+
     void loadData(false);
 
-    const refreshTimer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void loadData(true);
-      }
-    }, DEFAULT_REFRESH_MS);
-
     const refreshOnVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "hidden") {
+        clearTimer();
+      } else {
         void loadData(true);
       }
     };
@@ -157,12 +213,17 @@ export function useTokmeterData(): {
 
     return () => {
       cancelled = true;
-      window.clearInterval(refreshTimer);
+      triggerRetryRef.current = null;
+      clearTimer();
       document.removeEventListener("visibilitychange", refreshOnVisibilityChange);
     };
   }, []);
 
-  return { data, loading, error, warning, lastLoadedAt, source };
+  const retry = useCallback(() => {
+    triggerRetryRef.current?.();
+  }, []);
+
+  return { data, loading, error, warning, lastLoadedAt, source, retry };
 }
 
 /**
@@ -172,32 +233,76 @@ export function useTokmeterData(): {
  * subscriber with "Request aborted". A subscriber that goes away just ignores
  * the result; the dashboard server bounds the request with its own timeout.
  */
-async function fetchTokmeterData(): Promise<{ data: TokmeterData; source: TokmeterSummarySource }> {
+export async function fetchTokmeterData(): Promise<FetchResult> {
   if (inflightRequest) {
     return inflightRequest;
   }
 
-  inflightRequest = (async () => {
+  const request: Promise<FetchResult> = (async (): Promise<FetchResult> => {
     const errors: string[] = [];
 
-    for (const endpoint of SUMMARY_ENDPOINTS) {
+    try {
+      const response = await fetch(API_SUMMARY_ENDPOINT, {
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
+
+      if (!response.ok) {
+        throw new Error(`${API_SUMMARY_ENDPOINT} returned HTTP ${response.status}`);
+      }
+
+      const rawText = await readValidJsonText(API_SUMMARY_ENDPOINT, response);
+      const source = detectSummarySource(API_SUMMARY_ENDPOINT, response);
+      apiHasSucceeded = true;
+
+      if (cachedData !== null && cachedRawText === rawText) {
+        return { data: cachedData, source, unchanged: true };
+      }
+
+      const json = parseJsonText(API_SUMMARY_ENDPOINT, rawText);
+      const data = normalizeTokmeterData(json);
+      cachedData = data;
+      cachedRawText = rawText;
+      return { data, source, unchanged: false };
+    } catch (apiError) {
+      errors.push(toErrorMessage(apiError));
+    }
+
+    // Only attempt static /data.json on initial load before any live/cached API
+    // summary has succeeded, and never keep polling it once known absent.
+    const canTryStatic = !apiHasSucceeded && !staticFallbackUnavailable && cachedData === null;
+    if (canTryStatic) {
       try {
-        const response = await fetch(endpoint, {
+        const response = await fetch(STATIC_SUMMARY_ENDPOINT, {
           cache: "no-store",
           headers: { Accept: "application/json" },
         });
 
+        if (response.status === 404) {
+          staticFallbackUnavailable = true;
+        }
         if (!response.ok) {
-          throw new Error(`${endpoint} returned HTTP ${response.status}`);
+          throw new Error(`${STATIC_SUMMARY_ENDPOINT} returned HTTP ${response.status}`);
         }
 
-        const json = await readJsonResponse(endpoint, response);
-        return {
-          data: normalizeTokmeterData(json),
-          source: detectSummarySource(endpoint, response),
-        };
-      } catch (fetchError) {
-        errors.push(toErrorMessage(fetchError));
+        const rawText = await readValidJsonText(STATIC_SUMMARY_ENDPOINT, response);
+        const json = parseJsonText(STATIC_SUMMARY_ENDPOINT, rawText);
+        const data = normalizeTokmeterData(json);
+
+        // Guard against any cached data that is strictly newer than static fallback.
+        if (cachedData !== null && data.meta.lastScanAt < cachedData.meta.lastScanAt) {
+          throw new Error("Static data.json is older than cached summary");
+        }
+
+        cachedData = data;
+        cachedRawText = rawText;
+        return { data, source: "static-cache", unchanged: false };
+      } catch (staticError) {
+        const msg = toErrorMessage(staticError);
+        if (msg.includes("returned HTML instead of JSON")) {
+          staticFallbackUnavailable = true;
+        }
+        errors.push(msg);
       }
     }
 
@@ -206,13 +311,11 @@ async function fetchTokmeterData(): Promise<{ data: TokmeterData; source: Tokmet
     inflightRequest = null;
   });
 
-  return inflightRequest;
+  inflightRequest = request;
+  return request;
 }
 
-async function readJsonResponse(
-  endpoint: string,
-  response: Response
-): Promise<Partial<TokmeterData>> {
+async function readValidJsonText(endpoint: string, response: Response): Promise<string> {
   const body = await response.text();
   const trimmed = body.trim();
   const contentType = response.headers.get("content-type") ?? "";
@@ -229,6 +332,10 @@ async function readJsonResponse(
     throw new Error(`${endpoint} returned HTML instead of JSON`);
   }
 
+  return body;
+}
+
+function parseJsonText(endpoint: string, body: string): Partial<TokmeterData> {
   try {
     return JSON.parse(body) as Partial<TokmeterData>;
   } catch (error) {
@@ -237,20 +344,34 @@ async function readJsonResponse(
 }
 
 function detectSummarySource(endpoint: string, response: Response): TokmeterSummarySource {
-  if (endpoint === "/data.json") {
+  if (endpoint === STATIC_SUMMARY_ENDPOINT) {
     return "static-cache";
   }
 
   return response.headers.get(SUMMARY_SOURCE_HEADER) === "cache" ? "cached-api" : "live-api";
 }
 
+function isEmptySyntheticModel(m: { model: string; cost: number; totalTokens: number }): boolean {
+  return m.model === "<synthetic>" && m.cost === 0 && m.totalTokens === 0;
+}
+
+function isEmptySyntheticRecord(r: TokmeterRecord): boolean {
+  return r.model === "<synthetic>" && (r.cost ?? 0) === 0 && sumTokenBuckets(r) === 0;
+}
+
 export function normalizeTokmeterData(input: Partial<TokmeterData>): TokmeterData {
   return {
-    records: Array.isArray(input.records) ? input.records : [],
+    records: Array.isArray(input.records)
+      ? input.records.filter((record) => !isEmptySyntheticRecord(record))
+      : [],
     projects: Array.isArray(input.projects)
       ? input.projects.map((project) => normalizeProjectSummary(project))
       : [],
-    models: Array.isArray(input.models) ? input.models.map((model) => normalizeModel(model)) : [],
+    models: Array.isArray(input.models)
+      ? input.models
+          .map((model) => normalizeModel(model))
+          .filter((model) => !isEmptySyntheticModel(model))
+      : [],
     daily: Array.isArray(input.daily) ? input.daily.map((entry) => normalizeDailyEntry(entry)) : [],
     stats: normalizeStats(input.stats),
     meta: normalizeMeta(input.meta),
@@ -330,7 +451,9 @@ function normalizeProjectSummary(project: Partial<TokmeterProjectSummary>): Tokm
     cacheWriteTokens: project.cacheWriteTokens ?? 0,
     reasoningTokens: project.reasoningTokens ?? 0,
     models: Array.isArray(project.models)
-      ? project.models.map((model) => normalizeModel(model))
+      ? project.models
+          .map((model) => normalizeModel(model))
+          .filter((model) => !isEmptySyntheticModel(model))
       : [],
     providers: Array.isArray(project.providers)
       ? project.providers.map((provider) => normalizeProvider(provider))

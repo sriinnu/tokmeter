@@ -4,8 +4,8 @@
 
 import {
   fetchDaemonJson,
+  type ModelSummary,
   type ProjectSummary,
-  projectMatchesModelFilter,
   type TokmeterSummary,
 } from "@sriinnu/tokmeter";
 import {
@@ -14,7 +14,12 @@ import {
   type DaemonReadArgs,
   daemonReadEligible,
 } from "./daemon-read.js";
-import { printSummaryTables } from "./formatters.js";
+import {
+  applyModelFilterToSummary,
+  filterAndSortProjects,
+  filterModelsByQuery,
+  printSummaryTables,
+} from "./formatters.js";
 
 export function nudgeDaemonStart(): void {
   try {
@@ -53,10 +58,14 @@ export async function tryServeFromDaemon(
 
   if (res.ok) {
     if (args.json) {
-      const payload =
-        command === "projects" && args.model && Array.isArray(res.data)
-          ? (res.data as ProjectSummary[]).filter((p) => projectMatchesModelFilter(p, args.model))
-          : res.data;
+      let payload = res.data;
+      if (command === "projects" && Array.isArray(res.data)) {
+        payload = filterAndSortProjects(res.data as ProjectSummary[], args.model);
+      } else if (command === "models" && Array.isArray(res.data)) {
+        payload = filterModelsByQuery(res.data as ModelSummary[], args.model);
+      } else if (command === "overview" && args.model) {
+        payload = applyModelFilterToSummary(res.data as TokmeterSummary, args.model);
+      }
       console.log(JSON.stringify(payload, null, 2));
     } else {
       printSummaryTables(command, res.data as TokmeterSummary, { model: args.model });

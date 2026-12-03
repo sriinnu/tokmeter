@@ -28,11 +28,12 @@ struct HubProjectsPanel: View {
         // swaps must not be animated. Each side still fades its content in via
         // `cascadeIn`, so the drill-in/out still feels alive.
         Group {
-            if let project = selected {
+            if let selected {
+                let project = loader.sessions.first { $0.id == selected.id } ?? selected
                 HubProjectDetailView(
                     project: project,
                     theme: theme,
-                    onBack: { selected = nil }
+                    onBack: { self.selected = nil }
                 )
                 .id("detail-\(project.id)")
             } else {

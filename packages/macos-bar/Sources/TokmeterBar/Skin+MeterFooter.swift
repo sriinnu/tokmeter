@@ -24,9 +24,9 @@ enum MeterFooter: SkinFooterSpec {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 9.5, weight: .bold))
                     .rotationEffect(.degrees(angle))
-                Text(label.uppercased())
+                Text((busy ? "SYNC…" : label).uppercased())
                     .font(.system(size: 9, weight: .semibold))
-                    .tracking(1.2)
+                    .tracking(1.1)
                     .lineLimit(1)
                     .fixedSize()
             }

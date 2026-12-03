@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { useDashboardData } from "../../lib/data-context.js";
+import { useLiveDataContext, useSummaryData } from "../../lib/data-context.js";
 import { cn } from "../../lib/utils.js";
 import { SummaryStatusBanner } from "../SummaryStatusBanner.js";
 import { AboutBlock } from "./AboutBlock.js";
@@ -14,10 +14,10 @@ import { ThemeToggle } from "./ThemeToggle.js";
 /**
  * Sidebar on wide screens, a compact top bar with an icon nav on phones.
  * The nav row scrolls inside itself so the page never scrolls sideways.
+ * Live-stream widgets read `useLiveDataContext()` in leaf components so 2s
+ * live ticks never re-render the main ledger routes.
  */
 export function AppShell({ children }: { children: ReactNode }) {
-  const { live, data, warning, lastLoadedAt, source } = useDashboardData();
-  const sessions = live.aggregated?.sessions ?? 0;
   const mobileNav = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
 
@@ -39,7 +39,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
 
       <aside className="sticky top-0 hidden h-dvh flex-col gap-6 overflow-y-auto border-r bg-sidebar px-3 py-5 md:flex">
-        <Brand live={live.status === "connected"} />
+        <LiveBrand />
         <nav aria-label="Primary" className="grid gap-0.5">
           {NAV_ITEMS.map((item) => (
             <NavLink
@@ -61,7 +61,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="mt-auto grid gap-3">
-          <LiveIndicator status={live.status} sessions={sessions} />
+          <LiveStatusPill />
           <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
             <span>Theme</span>
             <ThemeToggle />
@@ -74,9 +74,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <header className="sticky top-0 z-30 border-b bg-background/90 backdrop-blur md:hidden">
         <div className="flex items-center justify-between gap-2 px-4 pt-3">
-          <Brand live={live.status === "connected"} />
+          <LiveBrand />
           <div className="flex items-center gap-2">
-            <LiveIndicator status={live.status} sessions={0} compact />
+            <LiveStatusPill compact />
             <DisplaySettings />
           </div>
         </div>
@@ -100,17 +100,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         </nav>
       </header>
 
-      <main id="main" className="min-w-0 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
-        <div className="mx-auto grid max-w-[1400px] gap-5">
-          {data && (
-            <SummaryStatusBanner
-              meta={data.meta}
-              warning={warning}
-              lastLoadedAt={lastLoadedAt}
-              summarySource={source}
-              daemonStatus={live.status}
-            />
-          )}
+      <main
+        id="main"
+        tabIndex={-1}
+        className="min-w-0 px-4 py-5 outline-none sm:px-6 lg:px-8 lg:py-7"
+      >
+        <div className="mx-auto grid max-w-[1400px] min-w-0 grid-cols-1 gap-5">
+          <ShellStatusBanner />
           {children}
           {/* The sidebar's About block is hidden on phones; it lives at the page end instead. */}
           <footer className="border-t pt-4 md:hidden">
@@ -119,6 +115,32 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </main>
     </div>
+  );
+}
+
+function LiveBrand() {
+  const { status } = useLiveDataContext();
+  return <Brand live={status === "connected"} />;
+}
+
+function LiveStatusPill({ compact = false }: { compact?: boolean }) {
+  const live = useLiveDataContext();
+  const sessions = live.aggregated?.sessions ?? 0;
+  return <LiveIndicator status={live.status} sessions={sessions} compact={compact} />;
+}
+
+function ShellStatusBanner() {
+  const { data, warning, lastLoadedAt, source } = useSummaryData();
+  const { status } = useLiveDataContext();
+  if (!data) return null;
+  return (
+    <SummaryStatusBanner
+      meta={data.meta}
+      warning={warning}
+      lastLoadedAt={lastLoadedAt}
+      summarySource={source}
+      daemonStatus={status}
+    />
   );
 }
 

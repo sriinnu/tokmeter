@@ -64,7 +64,7 @@ struct HubActivityChart: View {
                 )
                 .foregroundStyle(
                     LinearGradient(
-                        colors: [c.primary.opacity(0.85), c.secondary.opacity(0.85), c.warm.opacity(0.85)],
+                        colors: theme.barGradientColors.map { $0.opacity(0.85) },
                         startPoint: .bottom, endPoint: .top
                     )
                 )
@@ -269,7 +269,7 @@ struct HubChartTooltip: View {
                 label: "Daily cost",
                 value: Fmt.cost(daily),
                 swatch: LinearGradient(
-                    colors: [c.primary, c.secondary, c.warm],
+                    colors: theme.skin != nil ? [theme.costInk, theme.costInk] : theme.barGradientColors,
                     startPoint: .bottom, endPoint: .top
                 )
             )
@@ -289,7 +289,7 @@ struct HubChartTooltip: View {
         .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(bg.surfaceColor)
+                .fill(bg.tooltipSurfaceColor)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(c.accent.opacity(0.35), lineWidth: 1)
@@ -350,7 +350,7 @@ struct HubChartLegend: View {
                     .fill(theme.skin != nil
                           ? AnyShapeStyle(theme.costInk.opacity(0.78))
                           : AnyShapeStyle(LinearGradient(
-                            colors: [c.primary, c.secondary, c.warm],
+                            colors: theme.barGradientColors,
                             startPoint: .bottom, endPoint: .top
                           )))
                     .frame(width: 9, height: 9)

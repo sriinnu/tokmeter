@@ -11,6 +11,7 @@ import {
 } from "../../components/ui/card.js";
 import type { LiveData } from "../../hooks/useLiveData.js";
 import { useNow } from "../../hooks/useNow.js";
+import { useLiveDataContext } from "../../lib/data-context.js";
 import { formatCompact, formatCurrency, formatInteger } from "../../lib/format.js";
 import { selectLivePanelState } from "../../lib/live-state.js";
 
@@ -26,7 +27,9 @@ const BADGE = {
  * these numbers describe open sessions, not saved history, and are never
  * added to any total on the page.
  */
-export function LiveSessionsCard({ live }: { live: LiveData }) {
+export function LiveSessionsCard({ live: liveProp }: { live?: LiveData }) {
+  const liveContext = useLiveDataContext();
+  const live = liveProp ?? liveContext;
   const state = selectLivePanelState(live);
   const badge = BADGE[state];
   const aggregated = state === "streaming" ? live.aggregated : null;

@@ -1,6 +1,9 @@
 import type { ProjectSummary, TokmeterSummary } from "@sriinnu/tokmeter";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyModelFilterToSummary,
+  filterAndSortProjects,
+  filterModelsByQuery,
   formatCost,
   formatNumber,
   printSummaryTables,
@@ -116,6 +119,7 @@ describe("CLI formatters and table renderers", () => {
     expect(formatNumber(42)).toBe("42");
     expect(formatNumber(2_500)).toBe("2.5K");
     expect(formatNumber(3_400_000)).toBe("3.4M");
+    expect(formatNumber(2_500_000_000)).toBe("2.5B");
     expect(formatCost(12.5)).toBe("$12.50");
     expect(formatCost(0)).toBe("$0.00");
   });
@@ -265,5 +269,83 @@ describe("CLI formatters and table renderers", () => {
     expect(printed).toContain("tokmeter");
     expect(printed).not.toContain("other");
     expect(printed).toContain("$4.50");
+  });
+
+  it("sorts renderProjectsTable descending by matched model cost and applies --model to overview and models", () => {
+    const lowTotalHighGemini = makeProject({
+      project: "gemini-heavy",
+      totalCost: 10.0,
+      models: [
+        {
+          model: "gemini-2.5-pro",
+          provider: "gemini",
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 150,
+          cost: 9.0,
+          percentageOfTotal: 90,
+        },
+      ],
+    });
+    const highTotalLowGemini = makeProject({
+      project: "claude-heavy",
+      totalCost: 50.0,
+      models: [
+        {
+          model: "claude-opus-4-6",
+          provider: "claude-code",
+          inputTokens: 1000,
+          outputTokens: 500,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 1500,
+          cost: 49.0,
+          percentageOfTotal: 98,
+        },
+        {
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 150,
+          cost: 1.0,
+          percentageOfTotal: 2,
+        },
+      ],
+    });
+
+    const sorted = filterAndSortProjects([highTotalLowGemini, lowTotalHighGemini], "gemini");
+    expect(sorted.map((p) => p.project)).toEqual(["gemini-heavy", "claude-heavy"]);
+
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const summary = sampleSummary({
+      projects: [highTotalLowGemini, lowTotalHighGemini],
+      models: [...highTotalLowGemini.models, ...lowTotalHighGemini.models],
+    });
+    summary.stats.totalCost = 60.0;
+    summary.stats.totalTokens = 1800;
+
+    printSummaryTables("overview", summary, { model: "gemini" });
+    const tableOut = String(logSpy.mock.calls[0]?.[0] ?? "");
+    const footerOut = String(logSpy.mock.calls[1]?.[0] ?? "");
+    expect(tableOut.indexOf("gemini-heavy")).toBeLessThan(tableOut.indexOf("claude-heavy"));
+    expect(footerOut).toContain("$10.00");
+    expect(footerOut).toContain("300 tokens");
+
+    const filteredModels = filterModelsByQuery(summary.models, "gemini");
+    expect(filteredModels).toHaveLength(2);
+    expect(filteredModels.reduce((s, m) => s + m.percentageOfTotal, 0)).toBeCloseTo(100, 4);
+
+    const filteredSummary = applyModelFilterToSummary(summary, "gemini");
+    expect(filteredSummary.stats.totalCost).toBeCloseTo(10, 6);
+    expect(filteredSummary.stats.models).toBe(2);
+    expect(filteredSummary.stats.projects).toBe(2);
   });
 });

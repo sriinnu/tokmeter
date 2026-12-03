@@ -274,6 +274,14 @@ enum AppTheme: String, CaseIterable, Identifiable {
         backgroundMode.isLight ? .white : Color.black.opacity(0.85)
     }
 
+    /// Bar/chart gradient stops that stay legible on both light and dark surfaces.
+    /// Avoids `colors.primary` on dark themes because it often holds the dark backdrop hue.
+    var barGradientColors: [Color] {
+        backgroundMode.isLight
+            ? [colors.primary, colors.secondary, colors.warm]
+            : [colors.secondary, colors.accent, colors.warm]
+    }
+
     /// Type personality for each role. The view reads this to pick fonts.
     var fonts: ThemeFonts {
         if let skin { return skin.spec.fonts }

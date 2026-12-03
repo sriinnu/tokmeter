@@ -136,7 +136,7 @@ struct HubProjectDetailView: View {
     }
 
     private func detailKpiRow(_ d: ProjectDetailData) -> some View {
-        HStack(spacing: 12) {
+        BalancedGrid(columnCounts: [4, 2, 1], minimumColumnWidth: 125) {
             HubKpiTile(label: "Input", value: Fmt.number(d.inputTokens),
                        icon: "arrow.down.circle.fill", accent: c.secondary, theme: theme)
             HubKpiTile(label: "Output", value: Fmt.number(d.outputTokens),
@@ -275,7 +275,7 @@ struct HubProjectModelsList: View {
                     Capsule()
                         .fill(
                             LinearGradient(
-                                colors: [c.primary, c.secondary, c.warm],
+                                colors: theme.barGradientColors,
                                 startPoint: .leading, endPoint: .trailing
                             )
                         )
@@ -325,38 +325,52 @@ struct HubProjectProvidersList: View {
 
     private func paperProviderRow(_ p: ProviderDetail) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(p.provider)
+            Text(ProviderLogos.displayName(p.provider))
                 .font(.system(size: 13, weight: .semibold, design: .serif))
                 .foregroundColor(Broadsheet.ink)
-            Kicker(text: "\(p.models.count) model\(p.models.count == 1 ? "" : "s")", color: Broadsheet.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Kicker(text: Fmt.count(p.models.count, "model"), color: Broadsheet.muted)
+                .fixedSize()
             LeaderDots()
             Kicker(text: "\(Int(p.percentageOfTotal.rounded()))%", color: Broadsheet.muted)
+                .fixedSize()
             Text(Fmt.money(p.cost))
                 .font(.system(size: 13, weight: .bold, design: .serif))
                 .monospacedDigit()
                 .foregroundColor(Broadsheet.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize()
         }
         .padding(.vertical, 3)
     }
 
     private func providerRow(_ p: ProviderDetail) -> some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(c.secondary.opacity(0.7))
-                .frame(width: 7, height: 7)
-            Text(p.provider)
+        HStack(spacing: 8) {
+            ProviderMark(provider: p.provider, size: 12, color: c.accent)
+            Text(ProviderLogos.displayName(p.provider))
                 .font(.system(size: 11, weight: .medium, design: theme.fonts.bodyDesign))
                 .foregroundColor(bg.primaryTextColor)
-            Text("\(p.models.count) model\(p.models.count == 1 ? "" : "s")")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(Fmt.count(p.models.count, "model"))
                 .font(.system(size: 9, design: theme.fonts.bodyDesign))
                 .foregroundColor(bg.secondaryTextColor)
-            Spacer()
+                .lineLimit(1)
+                .fixedSize()
+            Spacer(minLength: 4)
             Text("\(Int(p.percentageOfTotal.rounded()))%")
                 .font(.system(size: 10, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(bg.secondaryTextColor)
+                .lineLimit(1)
+                .fixedSize()
             Text(Fmt.money(p.cost))
                 .font(.system(size: 11, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(bg.primaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .fixedSize()
         }
         .padding(.vertical, 3)
     }

@@ -181,8 +181,11 @@ function cacheHomeKey(homeDir?: string): string {
  *      and project extraction; Cursor WAL invalidation and quoted CSV fields;
  *      Codex subagent `cwd`/`project` preservation across replayed parent meta;
  *      Antigravity 64-bit proto fields.
+ * 34 — ClaudeCodeParser captures verbatim `msg.cwd` when present (instead of
+ *      synthesizing a lossy slug-decoded path that breaks hyphenated repo
+ *      git attribution) and merges `costUSD` & `toolCalls` across lines.
  */
-const CACHE_VERSION = 33;
+const CACHE_VERSION = 34;
 
 function loadRecordCache(homeDir?: string): RecordCacheStore {
   const key = cacheHomeKey(homeDir);

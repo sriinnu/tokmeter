@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { aggregateRecordsByDay, longestConsecutiveDayStreak, sumAggregates } from "./aggregates.js";
+import {
+  aggregateRecordsByDay,
+  longestConsecutiveDayStreak,
+  mergeDailyAggregate,
+  sumAggregates,
+} from "./aggregates.js";
 import type { TokenRecord } from "./types.js";
 
 function r(overrides: Partial<TokenRecord> & Pick<TokenRecord, "timestamp">): TokenRecord {
@@ -228,5 +233,18 @@ describe("1h cache-write sub-bucket", () => {
     ]);
     expect(day.cacheWrite1hTokens).toBeUndefined();
     expect(day.totalTokens).toBe(1000);
+  });
+
+  test("mergeDailyAggregate preserves undefined costByHour on pre-curve sealed days", () => {
+    const [base] = aggregateRecordsByDay([
+      r({ timestamp: ts("2026-09-18"), inputTokens: 100, cost: 1 }),
+    ]);
+    base.costByHour = undefined;
+    const [addition] = aggregateRecordsByDay([
+      r({ timestamp: ts("2026-09-18"), inputTokens: 50, cost: 0.5 }),
+    ]);
+    const merged = mergeDailyAggregate(base, addition);
+    expect(merged.costByHour).toBeUndefined();
+    expect(merged.totalTokens).toBe(150);
   });
 });

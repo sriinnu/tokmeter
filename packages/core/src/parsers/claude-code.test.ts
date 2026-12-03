@@ -21,7 +21,8 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ClaudeCodeParser } from "./claude-code.js";
+import { ClaudeCodeParser, dedupAcrossFiles } from "./claude-code.js";
+import { peekCachedRecords } from "./utils.js";
 
 let home: string;
 let dir: string;
@@ -338,5 +339,151 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     );
     const records = await new ClaudeCodeParser().scan(home);
     expect(records.map((r) => r.outputTokens)).toEqual([100, 200]);
+  });
+
+  it("captures verbatim msg.cwd for hyphenated repos and leaves cwd undefined when absent", async () => {
+    const hyphenDir = join(home, ".claude", "projects", "-tmp-work-my-hyphen-repo");
+    mkdirSync(hyphenDir, { recursive: true });
+    const withCwdFile = join(hyphenDir, "with-cwd.jsonl");
+    const withoutCwdFile = join(hyphenDir, "without-cwd.jsonl");
+
+    writeFileSync(
+      withCwdFile,
+      `${JSON.stringify({
+        type: "assistant",
+        cwd: "/tmp/work/my-hyphen-repo",
+        requestId: "req_cwd",
+        timestamp: "2026-10-21T10:00:00.000Z",
+        message: {
+          id: "msg_cwd",
+          model: "claude-sonnet-4-5",
+          usage: usage(123),
+          content: [{ type: "text" }],
+        },
+      })}\n`
+    );
+    writeFileSync(
+      withoutCwdFile,
+      `${assistantLine("NOCWD", "2026-10-21T10:05:00.000Z", [{ type: "text" }], usage(77))}\n`
+    );
+
+    const records = await new ClaudeCodeParser().scan(home);
+    const withCwd = records.find((r) => r.apiCallId === "msg_cwd");
+    const withoutCwd = records.find((r) => r.apiCallId === "msg_NOCWD");
+    expect(withCwd?.cwd).toBe("/tmp/work/my-hyphen-repo");
+    expect(withCwd?.project).toBe("my-hyphen-repo");
+    expect(withoutCwd?.cwd).toBeUndefined();
+  });
+
+  it("merges costUSD, toolCalls, and cloned cached tail cleanly across append scans and compact_boundary", async () => {
+    const parser = new ClaudeCodeParser();
+    writeFileSync(
+      file,
+      `${JSON.stringify({
+        type: "assistant",
+        requestId: "req_ap",
+        timestamp: "2026-10-21T10:00:00.000Z",
+        message: {
+          id: "msg_ap",
+          model: "claude-sonnet-4-5",
+          usage: { input_tokens: 10, output_tokens: 5 },
+          content: [{ type: "tool_use", name: "Read" }],
+        },
+      })}\n`
+    );
+    const first = await parser.scan(home);
+    expect(first).toHaveLength(1);
+    const cachedSnapshot = peekCachedRecords(file, home)![0]!;
+    expect(cachedSnapshot.toolCalls).toEqual(["Read"]);
+
+    // Append second line of same message with costUSD + another toolCall, plus compact_boundary
+    appendFileSync(
+      file,
+      `${[
+        JSON.stringify({
+          type: "assistant",
+          requestId: "req_ap",
+          timestamp: "2026-10-21T10:00:02.000Z",
+          costUSD: 0.42,
+          message: {
+            id: "msg_ap",
+            model: "claude-sonnet-4-5",
+            usage: { input_tokens: 10, output_tokens: 50 },
+            content: [{ type: "tool_use", name: "Edit" }],
+          },
+        }),
+        JSON.stringify({
+          type: "system",
+          subtype: "compact_boundary",
+          compactMetadata: { trigger: "auto", preTokens: 1000, postTokens: 200 },
+        }),
+      ].join("\n")}\n`
+    );
+
+    const second = await parser.scan(home);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.outputTokens).toBe(50);
+    expect(second[0]?.cost).toBeCloseTo(0.42, 6);
+    expect(second[0]?.usage?.cost).toBe("direct");
+    expect(second[0]?.toolCalls).toEqual(["Read", "Edit"]);
+    expect(second[0]?.kind).toBe("compaction");
+    // Original object reference from prior cache snapshot was not mutated in place
+    expect(cachedSnapshot.outputTokens).toBe(5);
+    expect(cachedSnapshot.kind).toBeUndefined();
+  });
+
+  it("dedupAcrossFiles merges direct costUSD and extra toolCalls without duplicating replay copies", () => {
+    const deduped = dedupAcrossFiles([
+      {
+        timestamp: 1000,
+        provider: "claude-code",
+        model: "claude-sonnet-4-5",
+        project: "app",
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0,
+        usage: {
+          source: "tool_jsonl",
+          inputTokens: "direct",
+          outputTokens: "direct",
+          cacheReadTokens: "direct",
+          cacheWriteTokens: "direct",
+          reasoningTokens: "not_exposed",
+          cost: "calculated",
+        },
+        toolCalls: ["Read"],
+        apiCallId: "msg_dup",
+      },
+      {
+        timestamp: 2000,
+        provider: "claude-code",
+        model: "claude-sonnet-4-5",
+        project: "app",
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0.75,
+        usage: {
+          source: "tool_jsonl",
+          inputTokens: "direct",
+          outputTokens: "direct",
+          cacheReadTokens: "direct",
+          cacheWriteTokens: "direct",
+          reasoningTokens: "not_exposed",
+          cost: "direct",
+        },
+        toolCalls: ["Read", "Bash"],
+        apiCallId: "msg_dup",
+      },
+    ]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]?.cost).toBeCloseTo(0.75, 6);
+    expect(deduped[0]?.usage?.cost).toBe("direct");
+    expect(deduped[0]?.toolCalls).toEqual(["Read", "Bash"]);
   });
 });

@@ -17,7 +17,7 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/ui/table.js";
-import { formatCompact, formatCurrency, formatTimestamp } from "../../lib/format.js";
+import { formatCompact, formatCurrency, formatTimestamp, plural } from "../../lib/format.js";
 import { projectHref } from "../projects/project-href.js";
 import type { DashboardInsights } from "./buildDashboardInsights.js";
 
@@ -60,7 +60,7 @@ export function TopProjectsCard({ insights }: { insights: DashboardInsights }) {
                   <TableCell className="max-w-48 truncate sm:max-w-72">
                     <Link
                       to={projectHref(p.project)}
-                      className="font-medium underline-offset-2 hover:underline"
+                      className="block truncate font-medium underline-offset-2 hover:underline"
                       title={p.project}
                     >
                       {p.project}
@@ -72,11 +72,9 @@ export function TopProjectsCard({ insights }: { insights: DashboardInsights }) {
                           {p.topModels.length > 3 ? ` +${p.topModels.length - 3}` : ""}
                         </span>
                       ) : (
-                        <>
-                          {p.modelCount} model{p.modelCount === 1 ? "" : "s"}
-                        </>
+                        plural(p.modelCount, "model")
                       )}{" "}
-                      · {p.activeDays} active day{p.activeDays === 1 ? "" : "s"}
+                      · {plural(p.activeDays, "active day")}
                     </div>
                   </TableCell>
                   <TableCell className="num text-right font-medium">

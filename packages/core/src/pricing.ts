@@ -1252,11 +1252,22 @@ export function costFromCard(
     const cacheRate = pricing.cacheReadPerMillion ?? pricing.inputPerMillion * 0.1;
     cost += cacheReadTokens * perToken(cacheRate);
   }
-  if (cacheWriteTokens && (pricing.cacheWritePerMillion || pricing.cacheWrite1hPerMillion)) {
-    // Cache writes only fire when an explicit rate exists. Anthropic has them
-    // (1.25× input). OpenAI/Gemini don't charge for cache writes — caching is
-    // free or implicit, only reads are discounted. We don't synthesize a
-    // fallback because the wrong default would silently overcharge.
+  const write1h = Math.max(0, Math.min(cacheWrite1hTokens, cacheWriteTokens));
+  const hasClaude1hFallback =
+    write1h > 0 &&
+    /claude/i.test(modelId) &&
+    pricing.cacheWritePerMillion === undefined &&
+    pricing.cacheWrite1hPerMillion === undefined;
+  if (
+    cacheWriteTokens &&
+    (pricing.cacheWritePerMillion || pricing.cacheWrite1hPerMillion || hasClaude1hFallback)
+  ) {
+    // Cache writes only fire when an explicit rate exists (or a Claude model
+    // reports 1h writes against an override/entry that omits cacheWrite rates,
+    // in which case 2× input applies). OpenAI/Gemini don't charge for cache
+    // writes — caching is free or implicit, only reads are discounted. We
+    // don't synthesize a fallback for 5m writes because the wrong default
+    // would silently overcharge. Explicit 0 overrides stay $0.
     //
     // The registry's cacheWritePerMillion is the 5-minute-TTL rate. Writes
     // the provider reports as 1-hour TTL bill at 2× input on Anthropic —
@@ -1267,7 +1278,6 @@ export function costFromCard(
     // applies to Claude models only: Claude Code pointed at another vendor
     // via ANTHROPIC_BASE_URL still reports a 1h share, and that vendor's
     // write rate is the only honest price we have for it.
-    const write1h = Math.max(0, Math.min(cacheWrite1hTokens, cacheWriteTokens));
     const write5m = cacheWriteTokens - write1h;
     if (write5m && pricing.cacheWritePerMillion) {
       cost += write5m * perToken(pricing.cacheWritePerMillion);

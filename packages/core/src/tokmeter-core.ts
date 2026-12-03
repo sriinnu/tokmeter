@@ -214,7 +214,7 @@ export class TokmeterCore {
     return next;
   }
 
-  private getAliases(): AliasMap {
+  getAliases(): AliasMap {
     if (!this.aliases) this.aliases = loadAliases(this.homeDir);
     return this.aliases;
   }
@@ -399,7 +399,13 @@ export class TokmeterCore {
     );
     let returned: TokenRecord[];
     if (hasExplicitRange && !isTodayOnlyScan) {
-      const mtimeFloor = options?.since ? new Date(options.since).getTime() : 0;
+      let mtimeFloor = 0;
+      if (options?.since) {
+        const parsed = /^\d{4}-\d{2}-\d{2}$/.test(options.since)
+          ? new Date(`${options.since}T00:00:00`).getTime()
+          : new Date(options.since).getTime();
+        if (Number.isFinite(parsed) && parsed > 0) mtimeFloor = parsed;
+      }
       const adHoc = await scanRawRecords(
         this.ctx(),
         options?.providers,
@@ -1278,6 +1284,9 @@ export class TokmeterCore {
 
   getHubActivity(scope: HubActivityScope): HubActivity {
     const aliases = this.getAliases();
+    if (scope.since !== undefined || scope.until !== undefined) {
+      createSummaryQuery({ since: scope.since, until: scope.until }, aliases);
+    }
     const since = scope.date ?? scope.since;
     const until = scope.date ?? scope.until;
     // Keep date validation consistent with other aggregate reads.
@@ -1315,7 +1324,12 @@ export class TokmeterCore {
     // just-past-midnight billing block or burn window may under-report until
     // the window fills. This is a deliberate trade — seeding a raw recent scan
     // on cold start would reintroduce the multi-day parse that melts the daemon.
-    return computeStatbarSignals(this.recentRecords, now, this.getDailyAggregates());
+    return computeStatbarSignals(
+      this.recentRecords,
+      now,
+      this.getDailyAggregates(),
+      this.getAliases()
+    );
   }
 
   /**

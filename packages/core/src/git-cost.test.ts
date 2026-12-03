@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -216,5 +216,106 @@ describe("git branch cost attribution", () => {
   it("rejects unsafe git refs containing option flags or '..'", () => {
     expect(() => inspectGitBranch(process.cwd(), { base: "--exec=evil" })).toThrow();
     expect(() => inspectGitBranch(process.cwd(), { base: "main..HEAD" })).toThrow();
+  });
+
+  it("attributes Claude Code records in hyphenated repo paths and filters false unpriced warnings", () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "tokmeter-hyphen-")));
+    dirs.push(parent);
+    const repo = join(parent, "my-hyphen-repo");
+    mkdirSync(repo, { recursive: true });
+    const env = {
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      GIT_AUTHOR_DATE: "2026-11-27T10:00:00Z",
+      GIT_COMMITTER_DATE: "2026-11-27T10:00:00Z",
+    };
+
+    git(parent, ["init", "-b", "main", repo]);
+    writeFileSync(join(repo, "README.md"), "base\n");
+    git(repo, ["add", "README.md"]);
+    git(repo, ["commit", "-m", "initial"], env);
+
+    git(repo, ["checkout", "-b", "feat/hyphen"]);
+    writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
+    git(repo, ["add", "app.ts"]);
+    git(repo, ["commit", "-m", "hyphen work"], {
+      ...env,
+      GIT_AUTHOR_DATE: "2026-11-27T12:00:00Z",
+      GIT_COMMITTER_DATE: "2026-11-27T12:00:00Z",
+    });
+
+    const win = inspectGitBranch(repo, {
+      base: "main",
+      leadMinutes: 30,
+      now: Date.parse("2026-11-27T13:00:00Z"),
+    });
+    expect(win.repoName).toBe("my-hyphen-repo");
+
+    const records: TokenRecord[] = [
+      // Verbatim cwd from ClaudeCodeParser
+      {
+        timestamp: Date.parse("2026-11-27T11:45:00Z"),
+        provider: "claude-code",
+        model: "claude-opus-4-6",
+        project: "my-hyphen-repo",
+        cwd: repo,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0.5,
+      },
+      // Legacy cached record with non-existent slug-mangled cwd -> falls back to project match
+      {
+        timestamp: Date.parse("2026-11-27T11:50:00Z"),
+        provider: "claude-code",
+        model: "claude-opus-4-6",
+        project: "my-hyphen-repo",
+        cwd: "/tmp/nonexistent/my/hyphen/repo",
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0.5,
+      },
+      // Excluded from unpriced warnings: costEligible: false, direct $0, skipped, opaque
+      {
+        timestamp: Date.parse("2026-11-27T11:51:00Z"),
+        provider: "claude-code",
+        model: "codex-auto-review",
+        project: "my-hyphen-repo",
+        cwd: repo,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0,
+      },
+      {
+        timestamp: Date.parse("2026-11-27T11:52:00Z"),
+        provider: "claude-code",
+        model: "unknown-x",
+        project: "my-hyphen-repo",
+        cwd: repo,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 500,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0,
+      },
+    ];
+
+    const report = attributeGitBranchCost(records, win);
+    expect(report.matchedRecords).toBe(4);
+    expect(report.directCwdMatches).toBe(3);
+    expect(report.projectFallbackMatches).toBe(1);
+    expect(report.totalCost).toBeCloseTo(1.0, 5);
+    expect(report.unpricedRecords).toBe(1);
   });
 });

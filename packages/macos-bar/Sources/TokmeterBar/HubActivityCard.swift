@@ -111,16 +111,22 @@ struct HubActivityCard: View {
                     Divider()
                     if detailScope != detailQuery {
                         if let detail, detailScope?.filter == detailQuery.filter, detail.date == detailQuery.date {
-                            HubDayBreakdown(day: detail, metric: metric, theme: theme)
+                            HubDayBreakdown(day: detail, metric: metric, theme: theme) {
+                                selectedDay = nil
+                            }
                         } else {
+                            dayDetailHeader(date: detailQuery.date)
                             message("Loading day breakdown…")
                         }
                     } else if detailFailed {
+                        dayDetailHeader(date: detailQuery.date)
                         message("Day breakdown is unavailable. Check that the Tokmeter daemon is up to date.")
                     } else if let detail {
-                        HubDayBreakdown(day: detail, metric: metric, theme: theme)
+                        HubDayBreakdown(day: detail, metric: metric, theme: theme) {
+                            selectedDay = nil
+                        }
                     } else {
-                        Text(LocalDay.pretty(detailQuery.date)).fontWeight(.semibold)
+                        dayDetailHeader(date: detailQuery.date)
                         message("No recorded usage for this day.")
                     }
                 }
@@ -133,7 +139,7 @@ struct HubActivityCard: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 8) {
             if theme.skin != nil {
                 HubSkinTitle(text: "365-day activity", theme: theme)
             } else if theme == .paper {
@@ -143,41 +149,81 @@ struct HubActivityCard: View {
                     .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
                     .foregroundStyle(bg.primaryTextColor)
             }
-            Spacer()
+            Spacer(minLength: 4)
             HeatmapLegend(theme: theme)
+                .fixedSize()
         }
     }
 
     private var filters: some View {
-        HStack(spacing: 10) {
-            Picker("Heatmap metric", selection: $metric) {
-                ForEach(HubActivityMetric.allCases) { option in
-                    Text(option.rawValue).tag(option)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                metricPicker
+                Spacer(minLength: 4)
+                projectPicker
+                agentPicker
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                metricPicker
+                HStack(spacing: 8) {
+                    projectPicker
+                    agentPicker
+                    Spacer(minLength: 0)
                 }
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
-
-            Spacer(minLength: 4)
-
-            Picker("Project", selection: $filter.project) {
-                Text("All projects").tag("")
-                ForEach(projects, id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 170)
-
-            Picker("Agent", selection: $filter.provider) {
-                Text("All agents").tag("")
-                ForEach(providers, id: \.self) { id in
-                    Text(ProviderLogos.displayName(id)).tag(id)
-                }
-            }
-            .labelsHidden()
-            .frame(maxWidth: 145)
         }
         .controlSize(.small)
+    }
+
+    private var metricPicker: some View {
+        Picker("Heatmap metric", selection: $metric) {
+            ForEach(HubActivityMetric.allCases) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .fixedSize()
+    }
+
+    private var projectPicker: some View {
+        Picker("Project", selection: $filter.project) {
+            Text("All projects").tag("")
+            ForEach(projects, id: \.self) { Text($0).tag($0) }
+        }
+        .labelsHidden()
+        .frame(maxWidth: 170)
+    }
+
+    private var agentPicker: some View {
+        Picker("Agent", selection: $filter.provider) {
+            Text("All agents").tag("")
+            ForEach(providers, id: \.self) { id in
+                Text(ProviderLogos.displayName(id)).tag(id)
+            }
+        }
+        .labelsHidden()
+        .frame(maxWidth: 145)
+    }
+
+    private func dayDetailHeader(date: String) -> some View {
+        HStack {
+            Text(LocalDay.pretty(date))
+                .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
+                .foregroundStyle(bg.primaryTextColor)
+            Spacer()
+            Button { selectedDay = nil } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(bg.secondaryTextColor)
+                    .padding(4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.escape, modifiers: [])
+            .help("Close day breakdown (Esc)")
+            .accessibilityLabel("Close day breakdown")
+        }
     }
 
     private var visibleDaily: [DailyUsage] {
@@ -242,6 +288,7 @@ private struct HubDayBreakdown: View {
     let day: HubActivityDay
     let metric: HubActivityMetric
     let theme: AppTheme
+    let onClose: () -> Void
 
     private enum Group: String, CaseIterable, Identifiable {
         case projects = "Projects"
@@ -257,7 +304,23 @@ private struct HubDayBreakdown: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(LocalDay.pretty(day.date)).font(.system(size: 13, weight: .semibold))
+            HStack {
+                Text(LocalDay.pretty(day.date))
+                    .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
+                    .foregroundStyle(bg.primaryTextColor)
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(bg.secondaryTextColor)
+                        .padding(4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.escape, modifiers: [])
+                .help("Close day breakdown (Esc)")
+                .accessibilityLabel("Close day breakdown")
+            }
             if let totals = day.totals {
                 if totals.totalTokens > 0 || totals.cost > 0 {
                     HStack(spacing: 22) {
@@ -286,8 +349,10 @@ private struct HubDayBreakdown: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("Token breakdown").fontWeight(.semibold)
-                            tokenRow("Fresh input", totals.inputTokens)
+                            Text("Token breakdown")
+                                .font(.system(size: 11, weight: .semibold, design: theme.fonts.labelDesign))
+                                .foregroundStyle(bg.primaryTextColor)
+                            tokenRow("Uncached input", totals.inputTokens)
                             tokenRow("Output", totals.outputTokens)
                             tokenRow("Cache read", totals.cacheReadTokens)
                             tokenRow("Cache write", totals.cacheWriteTokens)
@@ -326,12 +391,24 @@ private struct HubDayBreakdown: View {
                 return left == right ? $0.name < $1.name : left > right
             }
             ForEach(sorted.prefix(6)) { row in
-                HStack {
-                    Text(group == .providers ? ProviderLogos.displayName(row.name) : row.name)
+                let label: String = {
+                    switch group {
+                    case .projects: return Fmt.projectBasename(row.name)
+                    case .providers: return ProviderLogos.displayName(row.name)
+                    case .models: return Fmt.rowModelName(row.name)
+                    }
+                }()
+                HStack(spacing: 6) {
+                    Text(label)
                         .lineLimit(1)
-                    Spacer()
+                        .truncationMode(.middle)
+                        .help(row.name)
+                    Spacer(minLength: 6)
                     Text(metric == .tokens ? row.totalTokens.formatted() : Fmt.money(row.cost))
+                        .font(.system(size: 11, design: theme.fonts.valueDesign))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             if sorted.count > 6 { note("Top 6 of \(sorted.count)") }
@@ -343,7 +420,11 @@ private struct HubDayBreakdown: View {
     private func stat(_ label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             note(label)
-            Text(value).font(.system(size: 16, weight: .semibold)).monospacedDigit()
+            Text(value)
+                .font(.system(size: 16, weight: .semibold, design: theme.fonts.valueDesign))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 
@@ -351,7 +432,11 @@ private struct HubDayBreakdown: View {
         HStack {
             note(label)
             Spacer()
-            Text(value.formatted()).monospacedDigit()
+            Text(value.formatted())
+                .font(.system(size: 11, design: theme.fonts.valueDesign))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 

@@ -188,6 +188,11 @@ export {
   PricingService,
   refreshKoshaRegistry,
 } from "./pricing.js";
+export {
+  hasBillableTokens,
+  isOpaqueModel,
+  isUnpricedRecordCandidate,
+} from "./pricing-enrichment.js";
 export { ensurePrivateDirectory, writePrivateFile } from "./private-files.js";
 export type {
   ModelFamily,

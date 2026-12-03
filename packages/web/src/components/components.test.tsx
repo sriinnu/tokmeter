@@ -1,15 +1,16 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { TokmeterData, TokmeterTimeOfDay } from "../hooks/useTokmeterData.js";
-import type { DashboardData } from "../lib/data-context.js";
+import type { SummaryState } from "../lib/data-context.js";
 import { TimeOfDayStrip } from "../pages/dashboard/TimeOfDayStrip.js";
 import { DataGate } from "./DataGate.js";
+import { ProjectModelMix } from "./ProjectModelMix.js";
 import { SummaryStatusBanner } from "./SummaryStatusBanner.js";
 
-const mockUseDashboardData = vi.fn<() => DashboardData>();
+const mockUseSummaryData = vi.fn<() => SummaryState>();
 
 vi.mock("../lib/data-context.js", () => ({
-  useDashboardData: () => mockUseDashboardData(),
+  useSummaryData: () => mockUseSummaryData(),
 }));
 
 function sampleData(): TokmeterData {
@@ -46,52 +47,53 @@ function sampleData(): TokmeterData {
 }
 
 describe("Web UI components", () => {
-  it("DataGate renders loading, error, empty, and loaded states", () => {
-    mockUseDashboardData.mockReturnValue({
+  it("DataGate renders loading, error with Retry, empty, and loaded states", () => {
+    mockUseSummaryData.mockReturnValue({
       data: null,
       loading: true,
       error: null,
       warning: null,
       lastLoadedAt: null,
       source: null,
-      live: { status: "disconnected", aggregated: null, lastUpdate: null },
+      retry: vi.fn(),
     });
     expect(renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>)).toContain("aria-busy");
 
-    mockUseDashboardData.mockReturnValue({
+    mockUseSummaryData.mockReturnValue({
       data: null,
       loading: false,
       error: "daemon offline",
       warning: null,
       lastLoadedAt: null,
       source: null,
-      live: { status: "disconnected", aggregated: null, lastUpdate: null },
+      retry: vi.fn(),
     });
     const errHtml = renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>);
     expect(errHtml).toContain("Usage data unavailable");
     expect(errHtml).toContain("daemon offline");
+    expect(errHtml).toContain("Retry");
 
-    mockUseDashboardData.mockReturnValue({
+    mockUseSummaryData.mockReturnValue({
       data: null,
       loading: false,
       error: null,
       warning: null,
       lastLoadedAt: null,
       source: null,
-      live: { status: "disconnected", aggregated: null, lastUpdate: null },
+      retry: vi.fn(),
     });
     expect(renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>)).toContain(
       "No usage data yet"
     );
 
-    mockUseDashboardData.mockReturnValue({
+    mockUseSummaryData.mockReturnValue({
       data: sampleData(),
       loading: false,
       error: null,
       warning: null,
       lastLoadedAt: 1_764_000_000_000,
       source: "live-api",
-      live: { status: "connected", aggregated: null, lastUpdate: null },
+      retry: vi.fn(),
     });
     expect(
       renderToStaticMarkup(
@@ -100,7 +102,7 @@ describe("Web UI components", () => {
     ).toContain("Cost $2.50");
   });
 
-  it("SummaryStatusBanner renders healthy and degraded warning banners", () => {
+  it("SummaryStatusBanner renders healthy, degraded, and unpriced model banners", () => {
     const healthyHtml = renderToStaticMarkup(
       <SummaryStatusBanner
         meta={sampleData().meta}
@@ -112,6 +114,22 @@ describe("Web UI components", () => {
     );
     expect(healthyHtml).toContain("History sealed through");
     expect(healthyHtml).not.toContain("warning");
+
+    const unpricedHtml = renderToStaticMarkup(
+      <SummaryStatusBanner
+        meta={{
+          ...sampleData().meta,
+          unpricedModels: ["local-llama", "custom-model"],
+          unpricedRecords: 7,
+        }}
+        warning={null}
+        lastLoadedAt={1_764_000_000_000}
+        summarySource="live-api"
+        daemonStatus="connected"
+      />
+    );
+    expect(unpricedHtml).toContain("2 unpriced models");
+    expect(unpricedHtml).toContain("local-llama, custom-model");
 
     const degradedHtml = renderToStaticMarkup(
       <SummaryStatusBanner
@@ -170,5 +188,73 @@ describe("Web UI components", () => {
     expect(okHtml).toContain("Busiest 15–18");
     expect(okHtml).toContain("share of est. cost, not tokens");
     expect(okHtml).toContain("10 days");
+  });
+
+  it("ProjectModelMix pins activeModel beyond maxPills and uses exact equality", () => {
+    const project = {
+      totalCost: 100,
+      totalTokens: 1000,
+      providers: [
+        { provider: "openai", totalTokens: 1000, cost: 100, models: [], percentageOfTotal: 100 },
+      ],
+      models: [
+        {
+          model: "gpt-5-mini",
+          provider: "openai",
+          inputTokens: 100,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 100,
+          cost: 50,
+          percentageOfTotal: 50,
+        },
+        {
+          model: "claude-opus",
+          provider: "anthropic",
+          inputTokens: 100,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 100,
+          cost: 30,
+          percentageOfTotal: 30,
+        },
+        {
+          model: "gemini-pro",
+          provider: "google",
+          inputTokens: 100,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 100,
+          cost: 15,
+          percentageOfTotal: 15,
+        },
+        {
+          model: "gpt-5",
+          provider: "openai",
+          inputTokens: 100,
+          outputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 100,
+          cost: 5,
+          percentageOfTotal: 5,
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      <ProjectModelMix project={project} activeModel="gpt-5" maxPills={2} />
+    );
+    expect(html).toContain("gpt-5");
+    expect(html).toContain("+2");
+    // gpt-5-mini should be dimmed (opacity-45), not highlighted as a match for gpt-5
+    expect(html).toMatch(/opacity-45[^>]*>.*?gpt-5-mini/);
   });
 });

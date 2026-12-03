@@ -54,7 +54,14 @@ struct HubProjectCliActions: View {
     var body: some View {
         HubCard(theme: theme) {
             VStack(alignment: .leading, spacing: 10) {
-                if theme == .paper {
+                if theme.skin != nil {
+                    HStack {
+                        HubSkinTitle(text: "Manage in terminal", theme: theme)
+                        Spacer(minLength: 4)
+                        HubSkinLabel(text: "click to copy", theme: theme)
+                            .fixedSize()
+                    }
+                } else if theme == .paper {
                     HStack {
                         HubPaperTitle(text: "Manage in terminal")
                         Spacer()
@@ -191,7 +198,7 @@ struct HubCliCommandRow: View {
                     if isFlashed {
                         Text("Copied")
                             .font(.system(size: 9, weight: .bold, design: theme.fonts.labelDesign))
-                            .foregroundColor(.white)
+                            .foregroundColor(theme.onSelectedInk)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(c.accent))

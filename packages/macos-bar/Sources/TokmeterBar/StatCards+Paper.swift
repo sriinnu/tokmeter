@@ -49,7 +49,7 @@ extension StatsGrid {
                 Kicker(text: "Trend", color: Broadsheet.muted)
                     .frame(width: 92, alignment: .center)
                 Kicker(text: "Chg", color: Broadsheet.muted)
-                    .frame(width: 50, alignment: .trailing)
+                    .frame(width: 56, alignment: .trailing)
             }
             .padding(.top, 6)
             .padding(.bottom, 4)
@@ -127,6 +127,7 @@ private struct PaperLedgerRow: View {
                     .font(Broadsheet.display(17, weight: .heavy).monospacedDigit())
                     .foregroundColor(valueInk)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                     .contentTransition(.numericText())
                     .animation(.spring(response: 0.55, dampingFraction: 0.70), value: value)
             }
@@ -135,7 +136,7 @@ private struct PaperLedgerRow: View {
                 .modifier(SparklineUsageHover(days: sparkDays, theme: theme))
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
             change
-                .frame(width: 50, alignment: .trailing)
+                .frame(width: 56, alignment: .trailing)
         }
         .padding(.vertical, 7)
     }
@@ -144,10 +145,12 @@ private struct PaperLedgerRow: View {
     private var change: some View {
         if let trend, !isWarming {
             let up = trend.percent >= 0
-            Text("\(up ? "▲" : "▼") \(String(format: "%.1f", abs(trend.percent)))%")
+            let pct = abs(trend.percent) >= 999.5 ? ">999%" : String(format: "%.1f%%", abs(trend.percent))
+            Text("\(up ? "▲" : "▼") \(pct)")
                 .font(.system(size: 10, weight: .semibold, design: .serif).monospacedDigit())
                 .foregroundColor(trend.metric == .cost && up ? theme.statusWarning : Broadsheet.ink2)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .help(trend.description)
                 .accessibilityLabel(trend.description)
         } else {

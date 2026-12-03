@@ -182,13 +182,13 @@ describe("SessionManager — getAggregated", () => {
     expect(agg.byProvider[0].provider).toBe("codex");
   });
 
-  test("excludeSession omits the asking session from the totals", () => {
+  test("excludeSession omits the asking session from the totals and session count", () => {
     mgr.update("claude-code", "self", 10, tok({ inputTokens: 1000 }));
     mgr.update("claude-code", "other", 4, tok({ inputTokens: 400 }));
     const agg = mgr.getAggregated({ provider: "claude-code", sessionId: "self" });
     expect(agg.totalCost).toBe(4);
     expect(agg.totalInputTokens).toBe(400);
-    expect(agg.sessions).toBe(2); // sessions count is the connected total, unfiltered
+    expect(agg.sessions).toBe(1);
   });
 
   test("only live sessions contribute: unregistered and idle ones drop out", () => {

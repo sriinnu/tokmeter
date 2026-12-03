@@ -10,6 +10,14 @@
       "types": "./dist/core/index.d.ts",
       "import": "./dist/core/index.js"
     },
+    "./project-name": {
+      "types": "./dist/core/project-name.d.ts",
+      "import": "./dist/core/project-name.js"
+    },
+    "./project-models": {
+      "types": "./dist/core/project-models.d.ts",
+      "import": "./dist/core/project-models.js"
+    },
     "./cli": {
       "types": "./dist/cli/index.d.ts",
       "import": "./dist/cli/index.js"

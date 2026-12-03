@@ -11,6 +11,7 @@ import { existsSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import {
   aggregateRecordsByDay,
+  cloneDay,
   type DailyAggregate,
   isValidRecord,
   recordFingerprint,
@@ -445,6 +446,13 @@ async function keptPrices(
  * the guard whose absence let the 2026-07-12 deep rescan shrink a sealed
  * 2026-06-12. `force` overrides for an explicit "replace it anyway" rescan.
  */
+function windowFloorMs(referenceTimestamp: number, windowDays: number): number {
+  const d = new Date(referenceTimestamp);
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - windowDays);
+  return startOfLocalDay(d.getTime());
+}
+
 export async function rebuildRecentWindow(
   ctx: ScanContext,
   referenceTimestamp: number,
@@ -453,7 +461,7 @@ export async function rebuildRecentWindow(
   force = false
 ): Promise<RelayState> {
   migrateV2IfNeeded(ctx.homeDir);
-  const floorMs = startOfLocalDay(referenceTimestamp - windowDays * 86_400_000);
+  const floorMs = windowFloorMs(referenceTimestamp, windowDays);
   const floorKey = localDateKey(floorMs);
   const quarantined = new Set<string>();
   const aggregates = loadRelay(ctx.homeDir, warnings, quarantined);
@@ -531,7 +539,7 @@ export async function backfillProviderIntoRelay(
   windowDays: number
 ): Promise<RelayState> {
   migrateV2IfNeeded(ctx.homeDir);
-  const floorMs = startOfLocalDay(referenceTimestamp - windowDays * 86_400_000);
+  const floorMs = windowFloorMs(referenceTimestamp, windowDays);
   const todayKey = localDateKey(referenceTimestamp);
   const floorKey = localDateKey(floorMs);
 
@@ -584,18 +592,21 @@ export async function backfillProviderIntoRelay(
         skipped++;
         continue; // already backfilled — additive re-run would double-count
       }
+      // Clone so a failed writeDayFile never leaves mutated state in `aggregates`.
       // Bill the added provider at this day's prices where the day has a card
       // for the model (another provider used it that day); today's otherwise.
-      const kept = existing.prices;
+      const next = cloneDay(existing);
+      const kept = next.prices;
       for (const r of records) {
         const card = kept?.[r.model]?.card;
         if (card && r.costEligible !== false && r.usage?.cost !== "direct") priceWithCard(r, card);
-        foldRecordIntoDay(existing, r);
+        foldRecordIntoDay(next, r);
       }
-      finalizeDay(existing); // recompute totalTokens rollups after the fold
-      await withPrices(ctx, existing, warnings, kept);
+      finalizeDay(next); // recompute totalTokens rollups after the fold
+      await withPrices(ctx, next, warnings, kept);
       try {
-        writeDayFile(ctx.homeDir, existing);
+        writeDayFile(ctx.homeDir, next);
+        aggregates.set(date, next);
         added++;
       } catch (error) {
         warnings.push({

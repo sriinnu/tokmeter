@@ -1,7 +1,8 @@
 import type { DailyEntry } from "@sriinnu/tokmeter";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 import { Heatmap } from "../components/Heatmap.js";
 import { Sparkline } from "../components/Sparkline.js";
+import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
 interface DailyViewProps {
@@ -9,6 +10,10 @@ interface DailyViewProps {
 }
 
 export function DailyView({ daily }: DailyViewProps) {
+  const { stdout } = useStdout();
+  const columns = stdout?.columns ?? 80;
+  const sparkWidth = Math.min(60, Math.max(20, columns - 22));
+
   if (daily.length === 0) {
     return (
       <Box flexDirection="column" padding={1}>
@@ -31,12 +36,12 @@ export function DailyView({ daily }: DailyViewProps) {
 
       <Box flexDirection="column" marginBottom={1}>
         <Text bold>Daily Cost</Text>
-        <Sparkline data={costs} label="Cost" width={60} />
+        <Sparkline data={costs} label="Cost" width={sparkWidth} />
       </Box>
 
       <Box flexDirection="column" marginBottom={1}>
         <Text bold>Daily Tokens</Text>
-        <Sparkline data={tokens} label="Tokens" width={60} />
+        <Sparkline data={tokens} label="Tokens" width={sparkWidth} />
       </Box>
 
       <Heatmap data={heatmapData} weeks={20} />
@@ -56,10 +61,4 @@ export function DailyView({ daily }: DailyViewProps) {
       </Box>
     </Box>
   );
-}
-
-function formatNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toFixed(0);
 }

@@ -34,9 +34,6 @@ struct HubCommandsPanel: View {
     /// Optional group filter. Nil = show all groups.
     @State private var selectedGroupId: String?
 
-    /// Full-text filter. Matches name, description, or example.
-    @State private var query: String = ""
-
     /// Which row just copied — drives the per-row "Copied" flash.
     @State private var flashed: String?
 
@@ -361,7 +358,7 @@ struct HubCommandRow: View {
                     if isFlashed {
                         Text("Copied")
                             .font(.system(size: 9, weight: .bold, design: theme.fonts.labelDesign))
-                            .foregroundColor(.white)
+                            .foregroundColor(theme.onSelectedInk)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(c.accent))

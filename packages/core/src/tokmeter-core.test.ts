@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -211,6 +211,58 @@ describe("TokmeterCore.hydrateFromDiskCache", () => {
       mkdirSync(join(home, ".cache", "tokmeter", "today"), { recursive: true });
       writeFileSync(join(home, ".cache", "tokmeter", "today", "2026-11-27.json"), "{bad-json");
       expect(peekTodayJournalRecords(home, "2026-11-27")).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("scan({ since: YYYY-MM-DD }) uses local midnight for mtimeFloor in UTC+ timezones and clamps invalid since", async () => {
+    const prevTz = process.env.TZ;
+    process.env.TZ = "Europe/Berlin"; // UTC+1/+2 so local midnight < UTC midnight
+    const home = mkdtempSync(join(tmpdir(), "tokmeter-since-tz-"));
+    try {
+      const dir = join(home, ".claude", "projects", "-tmp-tz-app");
+      mkdirSync(dir, { recursive: true });
+      const sessFile = join(dir, "early.jsonl");
+      // 2026-10-28 00:30 local Berlin (+01:00) = 2026-10-27T23:30:00Z (before UTC midnight 2026-10-28T00:00:00Z)
+      const ts = new Date("2026-10-28T00:30:00+01:00").getTime();
+      writeFileSync(
+        sessFile,
+        `${JSON.stringify({
+          type: "assistant",
+          requestId: "req_tz",
+          timestamp: new Date(ts).toISOString(),
+          message: {
+            id: "msg_tz",
+            model: "claude-sonnet-4-5",
+            usage: { input_tokens: 100, output_tokens: 50 },
+            content: [{ type: "text" }],
+          },
+        })}\n`
+      );
+      utimesSync(sessFile, new Date(ts), new Date(ts));
+
+      const core = new TokmeterCore({ homeDir: home, skipPricing: true });
+      const rows = await core.scan({ since: "2026-10-28", until: "2026-10-28" });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.inputTokens).toBe(100);
+
+      // Invalid since should not produce NaN mtimeFloor that drops everything
+      const invalidRows = await core.scan({ since: "not-a-date" });
+      expect(invalidRows).toHaveLength(1);
+    } finally {
+      if (prevTz === undefined) delete process.env.TZ;
+      else process.env.TZ = prevTz;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("getHubActivity validates since and until independently even when date is provided", () => {
+    const home = mkdtempSync(join(tmpdir(), "tokmeter-hub-validate-"));
+    try {
+      const core = new TokmeterCore({ homeDir: home, skipPricing: true });
+      expect(() => core.getHubActivity({ date: "2026-10-28", since: "bad-date" })).toThrow();
+      expect(() => core.getHubActivity({ date: "2026-10-28", until: "2026-99-99" })).toThrow();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

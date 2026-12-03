@@ -168,9 +168,21 @@ export async function enrichCosts(
   return enriched;
 }
 
-function hasBillableTokens(r: TokenRecord): boolean {
+export function hasBillableTokens(r: TokenRecord): boolean {
   return (
     r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.reasoningTokens > 0
+  );
+}
+
+/** True when a $0 record looks genuinely unpriced (not free, skipped, direct, or opaque). */
+export function isUnpricedRecordCandidate(r: TokenRecord): boolean {
+  return (
+    r.cost === 0 &&
+    r.costEligible !== false &&
+    r.usage?.cost !== "direct" &&
+    r.usage?.cost !== "skipped" &&
+    hasBillableTokens(r) &&
+    !isOpaqueModel(r.model)
   );
 }
 
@@ -182,14 +194,9 @@ export function collectUnpricedRecords(
   const tracker: UnpricedTracker = { models: new Set<string>(), records: 0 };
   for (const r of records) {
     if (
-      r.cost === 0 &&
-      r.costEligible !== false &&
-      r.usage?.cost !== "direct" &&
-      r.usage?.cost !== "skipped" &&
-      hasBillableTokens(r) &&
+      isUnpricedRecordCandidate(r) &&
       !pricing.hasUserOverride(r.model) &&
-      !pricing.isPricedFree(r.model) &&
-      !isOpaqueModel(r.model)
+      !pricing.isPricedFree(r.model)
     ) {
       tracker.models.add(r.model);
       tracker.records += 1;

@@ -523,7 +523,7 @@ struct CrossToolProjection: Codable, Equatable, Identifiable {
     let model: String
     let provider: String
     let projectedCost: Double
-    var id: String { model }
+    var id: String { "\(provider)::\(model)" }
 }
 
 struct CrossToolTokens: Codable, Equatable {

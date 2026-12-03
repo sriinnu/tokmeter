@@ -22,9 +22,11 @@ enum PassbookFooter: SkinFooterSpec {
     /// the label changes instead of anything spinning.
     @MainActor static func refreshKey(label: String, angle: Double, busy: Bool) -> AnyView {
         AnyView(
-            Text(busy ? "UPDATING…" : "UPDATE BOOK")
+            Text(busy ? "SYNC…" : "UPDATE BOOK")
                 .font(.system(size: 9, weight: .heavy, design: .serif))
-                .tracking(1.3)
+                .tracking(1.2)
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundColor(PassbookSkin.gilt)
                 .padding(.horizontal, 9)
                 .frame(height: 22)
@@ -44,6 +46,8 @@ enum PassbookFooter: SkinFooterSpec {
                 Text(isAlive ? "LIVE" : "OFFLINE")
                     .font(.system(size: 9, weight: .heavy, design: .serif))
                     .tracking(1.3)
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundColor(PassbookSkin.navy)
             }
             .accessibilityElement(children: .ignore)

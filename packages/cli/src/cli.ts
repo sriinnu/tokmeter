@@ -14,12 +14,7 @@ process.on("uncaughtException", (error) => {
 });
 
 import { homedir } from "node:os";
-import {
-  localDateKey,
-  projectMatchesModelFilter,
-  sanitizeDataLabel,
-  TokmeterCore,
-} from "@sriinnu/tokmeter";
+import { localDateKey, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter";
 import Table from "cli-table3";
 import { olderThanToIsoCutoff, parseArgs } from "./args.js";
 import { runBar } from "./commands/bar.js";
@@ -29,7 +24,12 @@ import { runReceipt } from "./commands/receipt.js";
 import { runRoutes } from "./commands/routes.js";
 import { runCursorSyncCommand } from "./cursor-sync.js";
 import { tryServeFromDaemon } from "./daemon-bridge.js";
-import { printSummaryTables } from "./formatters.js";
+import {
+  applyModelFilterToSummary,
+  filterAndSortProjects,
+  filterModelsByQuery,
+  printSummaryTables,
+} from "./formatters.js";
 import { loadMcpModule } from "./mcp-bridge.js";
 
 type InstallerModule = typeof import("@sriinnu/tokmeter-mcp/installer.js");
@@ -462,23 +462,19 @@ async function main() {
   if (args.json) {
     switch (reportCmd) {
       case "models":
-        console.log(JSON.stringify(summary.models, null, 2));
+        console.log(JSON.stringify(filterModelsByQuery(summary.models, args.model), null, 2));
         break;
       case "daily":
         console.log(JSON.stringify(summary.daily, null, 2));
         break;
-      case "projects": {
-        const projects = args.model
-          ? summary.projects.filter((p) => projectMatchesModelFilter(p, args.model))
-          : summary.projects;
-        console.log(JSON.stringify(projects, null, 2));
+      case "projects":
+        console.log(JSON.stringify(filterAndSortProjects(summary.projects, args.model), null, 2));
         break;
-      }
       case "stats":
         console.log(JSON.stringify(summary.stats, null, 2));
         break;
       default:
-        console.log(JSON.stringify(summary, null, 2));
+        console.log(JSON.stringify(applyModelFilterToSummary(summary, args.model), null, 2));
     }
     return;
   }

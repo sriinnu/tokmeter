@@ -410,22 +410,55 @@ function broadcast(): void {
     const session = sessionManager.get(clientSession.provider, clientSession.sessionId);
     if (!session) continue;
 
-    const aggregated = sessionManager.getAggregated({
-      provider: clientSession.provider,
-      sessionId: clientSession.sessionId,
-    });
-
-    const fullAggregated: typeof aggregated = {
-      ...aggregated,
-      totalCost: aggregated.totalCost + session.cost,
-      totalInputTokens: aggregated.totalInputTokens + session.tokens.inputTokens,
-      totalOutputTokens: aggregated.totalOutputTokens + session.tokens.outputTokens,
-      totalCacheTokens:
-        aggregated.totalCacheTokens +
-        session.tokens.cacheReadTokens +
-        session.tokens.cacheWriteTokens,
-      sessions: aggregated.sessions + 1,
-    };
+    const fullAggregated = sessionManager.isLive(session)
+      ? sessionManager.getAggregated()
+      : (() => {
+          const base = sessionManager.getAggregated();
+          const providers = base.providers.includes(session.provider)
+            ? base.providers
+            : [...base.providers, session.provider];
+          const byProviderMap = new Map(base.byProvider.map((p) => [p.provider, { ...p }]));
+          const existingProv = byProviderMap.get(session.provider);
+          if (existingProv) {
+            existingProv.cost += session.cost;
+            existingProv.sessions += 1;
+          } else {
+            byProviderMap.set(session.provider, {
+              provider: session.provider,
+              cost: session.cost,
+              sessions: 1,
+            });
+          }
+          const shortModel = session.model.replace(/^claude-/, "").slice(0, 20);
+          const byModelMap = new Map(base.byModel.map((m) => [m.model, { ...m }]));
+          const existingModel = byModelMap.get(shortModel);
+          if (existingModel) {
+            existingModel.cost += session.cost;
+            existingModel.inputTokens += session.tokens.inputTokens;
+            existingModel.outputTokens += session.tokens.outputTokens;
+          } else {
+            byModelMap.set(shortModel, {
+              model: shortModel,
+              cost: session.cost,
+              inputTokens: session.tokens.inputTokens,
+              outputTokens: session.tokens.outputTokens,
+            });
+          }
+          return {
+            ...base,
+            totalCost: base.totalCost + session.cost,
+            totalInputTokens: base.totalInputTokens + session.tokens.inputTokens,
+            totalOutputTokens: base.totalOutputTokens + session.tokens.outputTokens,
+            totalCacheTokens:
+              base.totalCacheTokens +
+              session.tokens.cacheReadTokens +
+              session.tokens.cacheWriteTokens,
+            sessions: base.sessions + 1,
+            providers,
+            byModel: [...byModelMap.values()].sort((a, b) => b.cost - a.cost),
+            byProvider: [...byProviderMap.values()].sort((a, b) => b.cost - a.cost),
+          };
+        })();
 
     const ledger =
       session.transcriptPath && httpCore

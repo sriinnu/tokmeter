@@ -107,9 +107,7 @@ private struct DailyValuesFixture: View {
     ]
 
     var body: some View {
-        HeatmapDailyValues(daily: daily, theme: theme, isExpanded: $model.expanded) { day in
-            model.selectedDay = day
-        }
+        HeatmapDailyValues(daily: daily, theme: theme, isExpanded: $model.expanded, selectedDay: $model.selectedDay)
             .padding(12)
             .frame(width: 480)
             .fixedSize(horizontal: false, vertical: true)

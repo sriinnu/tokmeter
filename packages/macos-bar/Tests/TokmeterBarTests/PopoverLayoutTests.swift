@@ -6,7 +6,7 @@ import XCTest
 final class PopoverLayoutTests: XCTestCase {
     @MainActor
     func testFullPopoverHasUsageContentOnFirstLayout() throws {
-        for theme in [AppTheme.nebula, .glass, .terminal, .paper, .nocturne, .aurora] {
+        for theme in AppTheme.allCases {
             for expanded in [false, true] {
                 try checkFullPopover(expanded: expanded, theme: theme)
             }
@@ -28,7 +28,7 @@ final class PopoverLayoutTests: XCTestCase {
             TokmeterBarView(loader: loader, updater: UpdaterController(startingUpdater: false),
                             theme: theme, usageDetailsExpanded: expanded)
                 .defaultAppStorage(preferences)
-                .environment(\.colorScheme, .dark))
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 1),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
@@ -44,8 +44,8 @@ final class PopoverLayoutTests: XCTestCase {
         // Even with no usage records, the explanation and disclosure must fit
         // between the actual production hero and footer on the first opening.
         let emptyHeight = settle()
-        XCTAssertGreaterThan(emptyHeight, 200)
-        XCTAssertLessThan(emptyHeight, 450)
+        XCTAssertGreaterThan(emptyHeight, 200, "\(theme.rawValue) empty height")
+        XCTAssertLessThan(emptyHeight, theme.skin == nil ? 450 : 500, "\(theme.rawValue) empty height")
         loader.todayModels = [ModelUsage(model: "sample-model", provider: "codex", cost: 1,
                                         tokens: 100, inputTokens: 80, outputTokens: 20,
                                         cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0)]
@@ -287,17 +287,24 @@ final class PopoverLayoutTests: XCTestCase {
 
     @MainActor
     func testColdStartZeroFramePopoverExpandsScrollDocumentToViewport() throws {
+        for theme in AppTheme.allCases {
+            try checkColdStartZeroFramePopover(theme: theme)
+        }
+    }
+
+    @MainActor
+    private func checkColdStartZeroFramePopover(theme: AppTheme) throws {
         let loader = TokmeterLoader(startPolling: false)
         loader.isWarming = false
         let preferences = try XCTUnwrap(UserDefaults(suiteName: "TokmeterPopoverLayoutTests"))
 
         let host = NSHostingView(rootView:
             TokmeterBarView(loader: loader, updater: UpdaterController(startingUpdater: false),
-                            theme: .terminal, usageDetailsExpanded: false)
+                            theme: theme, usageDetailsExpanded: false)
                 .defaultAppStorage(preferences)
-                .environment(\.colorScheme, .dark))
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark))
         let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = NSAppearance(named: theme.backgroundMode.isLight ? .aqua : .darkAqua)
         window.contentView = host
         for _ in 0..<5 {
             host.layoutSubtreeIfNeeded()
@@ -319,11 +326,11 @@ final class PopoverLayoutTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.03))
         }
 
-        let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover")
+        let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover (\(theme.rawValue))")
         let docWidth = scrollView.documentView?.frame.width ?? 0
         let clipWidth = scrollView.contentView.bounds.width
-        XCTAssertGreaterThanOrEqual(docWidth, 350, "ScrollView document collapsed on zero-frame cold start")
-        XCTAssertLessThanOrEqual(docWidth, clipWidth + 1)
+        XCTAssertGreaterThanOrEqual(docWidth, 350, "ScrollView document collapsed on zero-frame cold start (\(theme.rawValue))")
+        XCTAssertLessThanOrEqual(docWidth, clipWidth + 1, "ScrollView overflowed on \(theme.rawValue)")
         window.contentView = nil
     }
 

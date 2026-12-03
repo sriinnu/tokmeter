@@ -2,6 +2,7 @@ import type { DailyEntry, ModelSummary, ProviderSummary, TokmeterStats } from "@
 import { Box, Text } from "ink";
 import { BarChart } from "../components/BarChart.js";
 import { Sparkline } from "../components/Sparkline.js";
+import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
 interface OverviewViewProps {
@@ -47,29 +48,29 @@ export function OverviewView({
       </Box>
 
       {/* Summary cards */}
-      <Box flexDirection="row" marginBottom={1}>
-        <Box width={20} flexDirection="column" borderStyle="round" paddingX={1}>
+      <Box flexDirection="row" flexWrap="wrap" marginBottom={1}>
+        <Box width={16} flexDirection="column" borderStyle="round" paddingX={1}>
           <Text color={T.muted}>Total Cost</Text>
           <Text bold color={T.success}>
             ${stats.totalCost.toFixed(2)}
           </Text>
         </Box>
-        <Box width={20} flexDirection="column" borderStyle="round" paddingX={1}>
+        <Box width={16} flexDirection="column" borderStyle="round" paddingX={1}>
           <Text color={T.muted}>Total Tokens</Text>
           <Text bold color={T.warn}>
             {formatNum(stats.totalTokens)}
           </Text>
         </Box>
-        <Box width={16} flexDirection="column" borderStyle="round" paddingX={1}>
+        <Box width={13} flexDirection="column" borderStyle="round" paddingX={1}>
           <Text color={T.muted}>Projects</Text>
           <Text bold>{stats.projects}</Text>
         </Box>
-        <Box width={16} flexDirection="column" borderStyle="round" paddingX={1}>
+        <Box width={14} flexDirection="column" borderStyle="round" paddingX={1}>
           <Text color={T.muted}>Active Days</Text>
           <Text bold>{stats.activeDays}</Text>
         </Box>
         {burnRatePerHour !== undefined && (
-          <Box width={18} flexDirection="column" borderStyle="round" paddingX={1}>
+          <Box width={16} flexDirection="column" borderStyle="round" paddingX={1}>
             <Text color={T.muted}>Burn (60m)</Text>
             <Text bold color={burnRatePerHour > 10 ? T.warn : T.success}>
               ${burnRatePerHour.toFixed(2)}/h
@@ -106,10 +107,4 @@ export function OverviewView({
       </Box>
     </Box>
   );
-}
-
-function formatNum(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toFixed(0);
 }

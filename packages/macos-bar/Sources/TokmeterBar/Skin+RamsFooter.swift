@@ -47,7 +47,8 @@ enum RamsFooter: SkinFooterSpec {
                     .offset(y: busy ? 1.5 : 0)
                     .opacity(busy ? 0.8 : 1)
                     .contentShape(Circle())
-                RamsSkin.legendText(label, color: RamsSkin.ink)
+                RamsSkin.legendText(busy ? "Sync…" : label, color: RamsSkin.ink)
+                    .fixedSize()
             }
             .help(busy ? "Refreshing…" : "Refresh (⌘R)")
         )
@@ -60,6 +61,7 @@ enum RamsFooter: SkinFooterSpec {
                 .overlay(Circle().strokeBorder(RamsSkin.ink.opacity(0.25), lineWidth: 0.5))
                 .frame(width: 8, height: 8)
             RamsSkin.legendText(isAlive ? "Live" : "Offline", color: isAlive ? RamsSkin.ink : RamsSkin.muted)
+                .fixedSize()
         })
     }
 

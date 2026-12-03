@@ -532,4 +532,81 @@ describe("getModelCosts — one model under two providers stays exactly attribut
       expect(Number.isInteger(row.totalTokens)).toBe(true);
     }
   });
+
+  test("pre-enrichment legacy day with odd tokens splits across 2+ providers as exact integers", () => {
+    const legacyDay = aggregateRecordsByDay([
+      r({
+        timestamp: now,
+        provider: "codex",
+        model: "gpt-5.6-sol",
+        project: "alpha",
+        inputTokens: 101,
+        outputTokens: 11,
+        cacheReadTokens: 7,
+        cacheWriteTokens: 3,
+        reasoningTokens: 5,
+        cost: 3,
+      }),
+      r({
+        timestamp: now + 1,
+        provider: "codex-desktop" as TokenRecord["provider"],
+        model: "gpt-5.6-sol",
+        project: "alpha",
+        inputTokens: 0,
+        outputTokens: 0,
+        cost: 0,
+      }),
+    ])[0]!;
+    // Strip modelBuckets to simulate a pre-enrichment legacy sealed day.
+    legacyDay.projects.alpha.modelBuckets = {};
+    const legacyMap = new Map([[legacyDay.date, legacyDay]]);
+
+    const rows = computeModelCostsFromState(legacyMap, null);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(Number.isInteger(row.inputTokens)).toBe(true);
+      expect(Number.isInteger(row.outputTokens)).toBe(true);
+      expect(Number.isInteger(row.cacheReadTokens)).toBe(true);
+      expect(Number.isInteger(row.cacheWriteTokens)).toBe(true);
+      expect(Number.isInteger(row.reasoningTokens)).toBe(true);
+      expect(Number.isInteger(row.totalTokens)).toBe(true);
+    }
+    expect(rows.reduce((s, m) => s + m.inputTokens, 0)).toBe(101);
+    expect(rows.reduce((s, m) => s + m.outputTokens, 0)).toBe(11);
+    expect(rows.reduce((s, m) => s + m.cacheReadTokens, 0)).toBe(7);
+    expect(rows.reduce((s, m) => s + m.cacheWriteTokens, 0)).toBe(3);
+    expect(rows.reduce((s, m) => s + m.reasoningTokens, 0)).toBe(5);
+    expect(rows.reduce((s, m) => s + m.totalTokens, 0)).toBe(127);
+    expect(rows.reduce((s, m) => s + m.cost, 0)).toBeCloseTo(3, 10);
+  });
+
+  test("computeDailyBreakdownFromState supports provider-only filter on legacy sealed day without modelBuckets", () => {
+    const legacyDay = aggregateRecordsByDay([
+      r({
+        timestamp: now,
+        provider: "codex",
+        model: "gpt-5",
+        project: "alpha",
+        inputTokens: 200,
+        outputTokens: 50,
+        cost: 2,
+      }),
+      r({
+        timestamp: now + 1,
+        provider: "claude-code",
+        model: "claude-sonnet-4-5",
+        project: "alpha",
+        inputTokens: 400,
+        outputTokens: 100,
+        cost: 4,
+      }),
+    ])[0]!;
+    legacyDay.projects.alpha.modelBuckets = {};
+    const legacyMap = new Map([[legacyDay.date, legacyDay]]);
+
+    const daily = computeDailyBreakdownFromState(legacyMap, null, { providers: ["codex"] });
+    expect(daily).toHaveLength(1);
+    expect(daily[0]?.totalTokens).toBe(250);
+    expect(daily[0]?.cost).toBeCloseTo(2, 10);
+  });
 });

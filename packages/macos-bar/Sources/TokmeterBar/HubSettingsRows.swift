@@ -260,6 +260,7 @@ struct HubThresholdRow: View {
     let theme: AppTheme
 
     @State private var text: String = ""
+    @FocusState private var focused: Bool
 
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
@@ -288,11 +289,23 @@ struct HubThresholdRow: View {
                     .modifier(HubFieldStyle(theme: theme))
                     .frame(width: 80)
                     .font(.system(size: 12, design: theme.fonts.valueDesign))
+                    .focused($focused)
                     .onAppear {
                         text = value.map { String(format: "%.2f", $0) } ?? ""
                     }
+                    .onChange(of: value) { _, newValue in
+                        if !focused {
+                            text = newValue.map { String(format: "%.2f", $0) } ?? ""
+                        }
+                    }
+                    .onChange(of: focused) { _, isFocused in
+                        if !isFocused { commit() }
+                    }
                     .onSubmit { commit() }
-                    .onExitCommand { commit() }
+                    .onExitCommand {
+                        text = value.map { String(format: "%.2f", $0) } ?? ""
+                        focused = false
+                    }
             }
         }
     }

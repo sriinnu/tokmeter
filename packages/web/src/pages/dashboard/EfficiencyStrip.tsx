@@ -9,10 +9,10 @@ export function EfficiencyStrip({ insights }: { insights: DashboardInsights }) {
     (kpi) => kpi !== undefined
   );
   return (
-    <Card>
-      <dl className="grid grid-cols-2 divide-y sm:grid-cols-3 sm:divide-y-0 lg:grid-cols-5 lg:divide-x">
+    <Card className="overflow-hidden">
+      <dl className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:grid-cols-5">
         {kpis.map((kpi) => (
-          <div key={kpi.label} className="min-w-0 px-4 py-3">
+          <div key={kpi.label} className="min-w-0 bg-card px-4 py-3">
             <dt className="text-xs text-muted-foreground">
               {kpi.label === "Cost / 1M tokens" ? "Est. cost / 1M tokens" : kpi.label}
             </dt>

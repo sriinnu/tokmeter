@@ -20,8 +20,19 @@ export function AmbientBand({ tempo, children }: { tempo: SpendTempo; children: 
   const [ready, setReady] = useState(false);
   const { enabled: animate } = useMotion();
   const { resolved: theme } = useTheme();
+  const latestRef = useRef({
+    animate,
+    tempo: tempo.tempo,
+    brightness: tempo.brightness,
+    theme,
+  });
+  latestRef.current = {
+    animate,
+    tempo: tempo.tempo,
+    brightness: tempo.brightness,
+    theme,
+  };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: built once; later changes go through update()
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -34,12 +45,13 @@ export function AmbientBand({ tempo, children }: { tempo: SpendTempo; children: 
     import("./flowRenderer.js")
       .then(({ startFlow }) => {
         if (disposed) return;
+        const latest = latestRef.current;
         rendererRef.current = startFlow(canvas, {
-          animate,
-          tempo: tempo.tempo,
-          brightness: tempo.brightness,
+          animate: latest.animate,
+          tempo: latest.tempo,
+          brightness: latest.brightness,
           background: readBackground(),
-          dark: theme === "dark",
+          dark: latest.theme === "dark",
           onFirstFrame: () => !disposed && setReady(true),
         });
       })

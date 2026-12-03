@@ -45,6 +45,18 @@ import {
   sessionLedgerForTranscript,
 } from "./snapshots.js";
 
+function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
+  const origin = req.headers.origin ?? "";
+  const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+  res.setHeader("Access-Control-Allow-Origin", isLocalhost ? origin : "http://localhost");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader(
+    "Access-Control-Expose-Headers",
+    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}`
+  );
+}
+
 export const HTTP_PORT = DAEMON_PORT + 1;
 const API_VERSION = 1;
 const TODAY_REFRESH_TTL = 12_000;
@@ -283,15 +295,7 @@ export interface HttpApiHandlers {
 export function startHttpApi(handlers: HttpApiHandlers): void {
   _onCoreEvent = handlers.onCoreEvent ?? null;
   httpServer = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const origin = req.headers.origin ?? "";
-    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
-    res.setHeader("Access-Control-Allow-Origin", isLocalhost ? origin : "http://localhost");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.setHeader(
-      "Access-Control-Expose-Headers",
-      `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}`
-    );
+    setCorsHeaders(req, res);
     res.setHeader("Content-Type", "application/json");
     for (const [name, value] of apiVersionHeaders(API_VERSION)) res.setHeader(name, value);
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -303,18 +307,18 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
       return;
     }
 
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
 
     if (!(req.method === "GET" && pathname === "/api/ready") && !checkAuth(req)) {
       res.writeHead(401);
       json(res, { error: "Unauthorized" });
-      return;
-    }
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
       return;
     }
 
@@ -439,6 +443,29 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           return;
         }
 
+        if (pathname === "/api/quota") {
+          json(res, { windows: await getCachedQuota(homedir()) });
+          return;
+        }
+
+        if (pathname === "/api/hub-activity") {
+          const warm = await getHttpCoreNoWait();
+          const scoped = executeScopedRoute(
+            pathname,
+            url,
+            warm,
+            _httpCore?.lastScanDurationMs ?? 0
+          );
+          if (scoped) {
+            if (scoped.headers) {
+              for (const [k, v] of Object.entries(scoped.headers)) res.setHeader(k, v);
+            }
+            if (scoped.status !== 200) res.writeHead(scoped.status);
+            json(res, scoped.body);
+            return;
+          }
+        }
+
         const core = await getHttpCore();
         const scoped = executeScopedRoute(pathname, url, core, _httpCore?.lastScanDurationMs ?? 0);
         if (scoped) {
@@ -456,8 +483,21 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           const today = new URL(url, "http://localhost").searchParams.get("today") === "true";
           json(res, readSessionsPayload(core, today, today ? localDateKey() : undefined));
         } else if (pathname.startsWith("/api/projects/")) {
-          const name = decodeURIComponent(pathname.slice("/api/projects/".length));
-          json(res, core.getProjectSummary(name) ?? { error: "Not found" });
+          let name: string;
+          try {
+            name = decodeURIComponent(pathname.slice("/api/projects/".length));
+          } catch {
+            res.writeHead(400);
+            json(res, { error: "Invalid project name encoding" });
+            return;
+          }
+          const projectSummary = core.getProjectSummary(name);
+          if (!projectSummary) {
+            res.writeHead(404);
+            json(res, { error: "Not found" });
+            return;
+          }
+          json(res, projectSummary);
         } else if (pathname === "/api/stats") {
           json(res, applyStatsFloor(core.getStats()));
         } else if (pathname === "/api/statbar-signals") {
@@ -467,7 +507,12 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           const ledger = _httpCore
             ? sessionLedgerForTranscript(transcript, _httpCore.core.getHomeDir?.())
             : null;
-          json(res, ledger ?? { error: "Not found" });
+          if (!ledger) {
+            res.writeHead(404);
+            json(res, { error: "Not found" });
+            return;
+          }
+          json(res, ledger);
         } else if (pathname === "/api/models") {
           json(res, core.getModelCosts());
         } else if (pathname === "/api/health") {
@@ -487,11 +532,6 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
         } else if (pathname === "/api/coverage") {
           const { readCoverageReports } = await import("@sriinnu/tokmeter");
           json(res, { reports: await readCoverageReports(homedir(), 7) });
-        } else if (pathname === "/api/quota") {
-          const { getQuota } = await import("@sriinnu/tokmeter");
-          json(res, {
-            windows: await getQuota(homedir(), Date.now(), (msg) => console.warn(`[quota] ${msg}`)),
-          });
         } else if (pathname === "/api/cron-status") {
           json(res, readCronStatusPayload(homedir()));
         } else if (pathname === "/api/daily") {
@@ -590,14 +630,8 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               void core
                 .rebuildRecentDays(DEEP_RESCAN_WINDOW_DAYS, Date.now(), force)
                 .then(() => {
-                  const finishedAt = Date.now();
-                  _httpCore = {
-                    core,
-                    ts: finishedAt,
-                    lastScanDurationMs: _httpCore?.lastScanDurationMs ?? 0,
-                    hydratedOnly: false,
-                  };
-                  emitCoreEvent("refresh_completed", finishedAt);
+                  emitCoreEvent("refresh_completed", Date.now());
+                  void coreRefresh.run(false).catch(() => {});
                 })
                 .catch((e: unknown) => {
                   console.error(`deep rescan failed: ${e instanceof Error ? e.message : e}`);
@@ -671,8 +705,19 @@ export function createDaemonTestHttpServer(
   opts?: { sessions?: Session[]; homeDir?: string; quotas?: QuotaWindow[] }
 ) {
   return createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
+    setCorsHeaders(req, res);
     res.setHeader("Content-Type", "application/json");
     for (const [name, value] of apiVersionHeaders(API_VERSION)) res.setHeader(name, value);
+    if (!isAllowedHttpHost(req.headers.host)) {
+      res.writeHead(403);
+      json(res, { error: "Forbidden host" });
+      return;
+    }
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     const url = req.url ?? "/";
     const pathname = url.split("?")[0];
     if (req.method === "GET" && pathname === "/api/ready") {
@@ -726,8 +771,21 @@ export function createDaemonTestHttpServer(
       return;
     }
     if (pathname.startsWith("/api/projects/")) {
-      const name = decodeURIComponent(pathname.slice("/api/projects/".length));
-      json(res, core.getProjectSummary(name) ?? { error: "Not found" });
+      let name: string;
+      try {
+        name = decodeURIComponent(pathname.slice("/api/projects/".length));
+      } catch {
+        res.writeHead(400);
+        json(res, { error: "Invalid project name encoding" });
+        return;
+      }
+      const projectSummary = core.getProjectSummary(name);
+      if (!projectSummary) {
+        res.writeHead(404);
+        json(res, { error: "Not found" });
+        return;
+      }
+      json(res, projectSummary);
       return;
     }
     if (pathname === "/api/providers") {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { unpricedOf } from "../scoped-view.js";
 import {
   computeStatsFloor,
   computeTodayFloor,
@@ -75,6 +76,7 @@ describe("computeTodayFloor — today's totals are monotonic upward within a day
     cost: 2.5,
     in: 1000,
     out: 500,
+    totalTokens: 1500,
     day: "2026-07-01",
     projects: { alpha: { cost: 2.5, in: 1000, out: 500 } },
   };
@@ -89,6 +91,7 @@ describe("computeTodayFloor — today's totals are monotonic upward within a day
       cost: 2.0, // dropped from 2.5 — parser flux, not a real refund
       in: 1000,
       out: 500,
+      totalTokens: 1500,
       day: "2026-07-01",
       projects: { alpha: { cost: 2.0, in: 1000, out: 500 } },
     };
@@ -102,6 +105,7 @@ describe("computeTodayFloor — today's totals are monotonic upward within a day
       cost: 3.0,
       in: 1200,
       out: 600,
+      totalTokens: 1800,
       day: "2026-07-01",
       projects: { alpha: { cost: 3.0, in: 1200, out: 600 } },
     };
@@ -114,6 +118,7 @@ describe("computeTodayFloor — today's totals are monotonic upward within a day
       cost: 3.5,
       in: 1400,
       out: 700,
+      totalTokens: 2100,
       day: "2026-07-01",
       projects: {
         alpha: { cost: 2.5, in: 1000, out: 500 },
@@ -129,12 +134,34 @@ describe("computeTodayFloor — today's totals are monotonic upward within a day
       cost: 0.1,
       in: 50,
       out: 20,
+      totalTokens: 70,
       day: "2026-07-02",
       projects: {},
     };
     const floor = computeTodayFloor(nextDay, base);
     expect(floor.cost).toBe(0.1); // fresh floor for the new day, not held at 2.5
     expect(floor.day).toBe("2026-07-02");
+  });
+
+  test("preserves and monotonically floors 5-bucket totalTokens", () => {
+    const big = todayTotalsFrom(
+      {
+        date: "2026-07-01",
+        cost: 4.0,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 20_000,
+        cacheWriteTokens: 1_000,
+        reasoningTokens: 500,
+        projects: { alpha: { cost: 4.0, inputTokens: 100, outputTokens: 50 } },
+      },
+      "2026-07-01"
+    );
+    expect(big.totalTokens).toBe(21_650);
+    const first = computeTodayFloor(big, null);
+    const smaller = { ...big, cost: 3.0, totalTokens: 10_000 };
+    const floored = computeTodayFloor(smaller, first);
+    expect(floored.totalTokens).toBe(21_650);
   });
 });
 
@@ -201,7 +228,7 @@ describe("todayTotalsFrom — a stale core's accumulator is not today", () => {
 
   test("just after midnight, yesterday's accumulator counts as nothing yet", () => {
     const t = todayTotalsFrom(agg("2026-10-20", 290.85), "2026-10-21");
-    expect(t).toEqual({ cost: 0, in: 0, out: 0, projects: {}, day: "2026-10-21" });
+    expect(t).toEqual({ cost: 0, in: 0, out: 0, totalTokens: 0, projects: {}, day: "2026-10-21" });
   });
 
   test("so the new day's floor isn't seeded with yesterday's whole total", () => {
@@ -406,5 +433,59 @@ describe("daemon /api/bar-snapshot contract", () => {
     expect(seenCrossToolDates).toEqual(["2099-01-01"]);
     expect(snap.crossTool).toBeNull();
     expect(snap.partialErrors).toEqual(["refresh", "crossTool"]);
+  });
+
+  test("todayTotalsFrom resolves project aliases and excludes hidden projects", () => {
+    const today = todayTotalsFrom(
+      {
+        date: "2026-10-21",
+        cost: 10,
+        inputTokens: 300,
+        outputTokens: 60,
+        projects: {
+          "raw-1": { cost: 3, inputTokens: 100, outputTokens: 20 },
+          "raw-2": { cost: 2, inputTokens: 50, outputTokens: 10 },
+          "hidden-one": { cost: 5, inputTokens: 150, outputTokens: 30 },
+        },
+      },
+      "2026-10-21",
+      {
+        "raw-1": { display: "Unified", modifiedBy: "user", modifiedAt: "2026-01-01" },
+        "raw-2": { display: "Unified", modifiedBy: "user", modifiedAt: "2026-01-01" },
+        "hidden-one": {
+          display: "hidden-one",
+          hidden: true,
+          modifiedBy: "user",
+          modifiedAt: "2026-01-01",
+        },
+      }
+    );
+    expect(today.cost).toBe(10);
+    expect(Object.keys(today.projects)).toEqual(["Unified"]);
+    expect(today.projects.Unified).toEqual({ cost: 5, in: 150, out: 30 });
+  });
+
+  test("unpricedOf excludes non-eligible/direct/skipped/opaque records and includes all 5 token buckets", () => {
+    const base = {
+      timestamp: 1000,
+      project: "p",
+      provider: "codex" as const,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+    };
+    const res = unpricedOf([
+      { ...base, model: "m-ineligible", inputTokens: 100, costEligible: false },
+      { ...base, model: "m-direct", inputTokens: 100, usage: { cost: "direct" } as never },
+      { ...base, model: "m-skipped", inputTokens: 100, usage: { cost: "skipped" } as never },
+      { ...base, model: "codex-auto-review", inputTokens: 100 },
+      { ...base, model: "m-cache-only", cacheReadTokens: 500 },
+      { ...base, model: "m-reasoning-only", reasoningTokens: 200 },
+    ]);
+    expect(res.unpricedRecords).toBe(2);
+    expect(res.unpricedModels.sort()).toEqual(["m-cache-only", "m-reasoning-only"]);
   });
 });

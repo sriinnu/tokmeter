@@ -13,14 +13,14 @@ enum DeckFooter: SkinFooterSpec {
             Image(systemName: symbol)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundColor(disabled ? DeckSkin.legend.opacity(0.45) : (hovered ? DeckSkin.cyan : DeckSkin.face))
-                .frame(width: 28, height: 20)
+                .frame(width: 24, height: 20)
                 .background(Keycap(pressed: false, hovered: hovered && !disabled))
         )
     }
 
     @MainActor static func refreshKey(label: String, angle: Double, busy: Bool) -> AnyView {
         AnyView(
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(busy ? DeckSkin.cyan : DeckSkin.cyan.opacity(0.35))
                     .frame(width: 5, height: 5)
@@ -28,14 +28,14 @@ enum DeckFooter: SkinFooterSpec {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 9.5, weight: .bold))
                     .rotationEffect(.degrees(angle))
-                Text(label.uppercased())
+                Text((busy ? "SYNC…" : label).uppercased())
                     .font(DeckSkin.legendFont(7.5))
-                    .tracking(1.2)
+                    .tracking(1.1)
                     .lineLimit(1)
                     .fixedSize()
             }
             .foregroundColor(DeckSkin.face)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .frame(height: 20)
             .background(Keycap(pressed: busy, hovered: false))
         )

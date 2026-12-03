@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import type { TokmeterData } from "../hooks/useTokmeterData.js";
-import { useDashboardData } from "../lib/data-context.js";
+import { useSummaryData } from "../lib/data-context.js";
 import { EmptyState, ErrorState, PageSkeleton } from "./states.js";
+import { Button } from "./ui/button.js";
 
 /**
  * Loading / error / empty handling shared by every route. Once a payload has
@@ -15,7 +16,7 @@ export function DataGate({
   children: (data: TokmeterData) => ReactNode;
   skeleton?: ReactNode;
 }) {
-  const { data, loading, error } = useDashboardData();
+  const { data, loading, error, retry } = useSummaryData();
   if (data) return <>{children(data)}</>;
   if (loading) return <>{skeleton ?? <PageSkeleton />}</>;
   if (error) {
@@ -26,8 +27,13 @@ export function DataGate({
         message={
           <>
             Tokmeter could not load a summary yet. Make sure the Tokmeter app or daemon is running,
-            then reload. <span className="mt-1 block font-mono text-xs">{error}</span>
+            then retry. <span className="mt-1 block font-mono text-xs">{error}</span>
           </>
+        }
+        action={
+          <Button variant="outline" size="sm" onClick={retry}>
+            Retry
+          </Button>
         }
       />
     );

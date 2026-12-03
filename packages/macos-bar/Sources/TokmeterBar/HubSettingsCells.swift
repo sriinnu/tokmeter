@@ -32,6 +32,10 @@ struct HubThemePickerCell: View {
         return Button(action: onTap) {
             HStack(spacing: 10) {
                 ZStack {
+                    if candidate.backgroundMode.usesMaterial {
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color(red: 0.90, green: 0.94, blue: 0.97))
+                    }
                     RoundedRectangle(cornerRadius: 5)
                         .fill(candidate.backgroundMode.surfaceColor)
                     RoundedRectangle(cornerRadius: 5)
@@ -45,6 +49,7 @@ struct HubThemePickerCell: View {
                     Text(candidate.displayName)
                         .font(currentTheme.fonts.label(size: 13, weight: .bold))
                         .foregroundColor(host.primaryTextColor)
+                        .lineLimit(1)
                     Text(candidate.tagline)
                         .font(currentTheme.fonts.body(size: 10))
                         .foregroundColor(host.secondaryTextColor)
@@ -55,6 +60,8 @@ struct HubThemePickerCell: View {
                     Text("IN USE")
                         .font(currentTheme.fonts.label(size: 9, weight: .heavy))
                         .tracking(1.2)
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .hubSkinKey(currentTheme, filled: true)
@@ -184,7 +191,7 @@ struct HubSettingsActionButton: View {
     private var tintColor: Color {
         switch tint {
         case .accent:  return c.accent
-        case .warning: return .orange
+        case .warning: return theme.statusWarning
         }
     }
 

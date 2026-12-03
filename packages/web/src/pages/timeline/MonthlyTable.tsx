@@ -45,10 +45,11 @@ export function MonthlyTable({
   }
   const rows = [...months.values()].sort((a, b) => b.month.localeCompare(a.month));
   const current = todayKey.slice(0, 7);
-  const label = (month: string) =>
-    new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" }).format(
-      parseDateKey(`${month}-01`)
-    );
+  const formatter = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+  const label = (month: string) => {
+    const d = parseDateKey(`${month}-01`);
+    return Number.isNaN(d.getTime()) ? month : formatter.format(d);
+  };
 
   return (
     <Table>

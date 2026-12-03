@@ -295,12 +295,16 @@ private struct ProjectContextRow: View {
             Text(label)
                 .font(.system(size: 8, weight: .bold, design: theme.fonts.labelDesign))
                 .foregroundColor(bg.secondaryTextColor)
+                .lineLimit(1)
+                .fixedSize()
             Text("\(pct(value))%")
                 .font(.system(size: 9, weight: .semibold, design: theme.fonts.valueDesign))
                 .foregroundColor(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .contentTransition(.numericText())
         }
-        .frame(width: 38, alignment: .trailing)
+        .frame(width: 42, alignment: .trailing)
     }
 
     private func pct(_ value: Double) -> Int {

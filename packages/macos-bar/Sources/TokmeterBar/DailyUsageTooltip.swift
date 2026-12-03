@@ -17,7 +17,7 @@ struct DailyUsageTooltip: View {
         .font(.system(size: 10, weight: .medium, design: theme.fonts.bodyDesign))
         .monospacedDigit()
         .padding(8)
-        .background(RoundedRectangle(cornerRadius: 7).fill(theme.backgroundMode.surfaceColor))
+        .background(RoundedRectangle(cornerRadius: 7).fill(theme.backgroundMode.tooltipSurfaceColor))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.costInk.opacity(0.4)))
         .shadow(color: .black.opacity(0.2), radius: 5, y: 2)
         .fixedSize()
@@ -28,6 +28,7 @@ struct DailyUsageTooltip: View {
 struct SparklineUsageHover: ViewModifier {
     let days: [DailyUsage]
     let theme: AppTheme
+    var alignment: Alignment = .bottom
     @State private var selected: DailyUsage?
 
     func body(content: Content) -> some View {
@@ -46,7 +47,7 @@ struct SparklineUsageHover: ViewModifier {
                     }
             }
         }
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: alignment) {
             if let selected {
                 DailyUsageTooltip(day: selected, theme: theme).offset(y: -24)
             }

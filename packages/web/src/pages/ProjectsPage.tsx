@@ -1,6 +1,5 @@
-import { computeMatchedModelTotals } from "@sriinnu/tokmeter-core/project-models";
 import { Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { DataGate } from "../components/DataGate.js";
 import { EstimateNote } from "../components/EstimateNote.js";
@@ -20,9 +19,10 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table.js";
+import { useLocalDateKey } from "../hooks/useNow.js";
 import { useSort } from "../hooks/useSort.js";
-import type { TokmeterData, TokmeterProjectSummary } from "../hooks/useTokmeterData.js";
-import { dateRange, localDateKey } from "../lib/dates.js";
+import type { TokmeterData } from "../hooks/useTokmeterData.js";
+import { dateRange } from "../lib/dates.js";
 import {
   formatCompact,
   formatCurrency,
@@ -32,16 +32,22 @@ import {
   plural,
 } from "../lib/format.js";
 import { projectHref } from "./projects/project-href.js";
+import {
+  ALL_FILTER,
+  filterAndSliceProjects,
+  getScopedModels,
+  isEmptySyntheticModel,
+  type ProjectRow,
+} from "./projects/projects-filter.js";
 
-const ALL = "__all__";
 type Column = "project" | "cost" | "tokens" | "days" | "models" | "lastUsed";
-const ACCESSORS: Record<Column, (p: TokmeterProjectSummary) => number | string> = {
-  project: (p) => p.project.toLowerCase(),
-  cost: (p) => p.totalCost,
-  tokens: (p) => p.totalTokens,
-  days: (p) => p.activeDays,
-  models: (p) => p.models.length,
-  lastUsed: (p) => p.lastUsed,
+const ACCESSORS: Record<Column, (row: ProjectRow) => number | string> = {
+  project: (r) => r.project.project.toLowerCase(),
+  cost: (r) => (r.slice ? r.slice.cost : r.project.totalCost),
+  tokens: (r) => (r.slice ? r.slice.totalTokens : r.project.totalTokens),
+  days: (r) => r.project.activeDays,
+  models: (r) => r.modelCount,
+  lastUsed: (r) => r.project.lastUsed,
 };
 
 export function ProjectsPage() {
@@ -50,37 +56,49 @@ export function ProjectsPage() {
 
 function ProjectsView({ data }: { data: TokmeterData }) {
   const [query, setQuery] = useState("");
-  const [provider, setProvider] = useState(ALL);
-  const [model, setModel] = useState(ALL);
+  const [provider, setProvider] = useState(ALL_FILTER);
+  const [model, setModel] = useState(ALL_FILTER);
+  const todayKey = useLocalDateKey();
+
   const providers = useMemo(
-    () => [...new Set(data.projects.flatMap((p) => p.providers.map((x) => x.provider)))].sort(),
-    [data.projects]
-  );
-  const models = useMemo(
     () =>
       [
         ...new Set(
           data.projects.flatMap((p) =>
-            p.models
-              .filter((m) => !(m.model === "<synthetic>" && m.cost === 0 && m.totalTokens === 0))
-              .map((m) => m.model)
+            p.models.filter((m) => !isEmptySyntheticModel(m)).map((m) => m.provider)
           )
         ),
       ].sort(),
     [data.projects]
   );
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return data.projects.filter(
-      (p) =>
-        (!needle || p.project.toLowerCase().includes(needle)) &&
-        (provider === ALL || p.providers.some((x) => x.provider === provider)) &&
-        (model === ALL || p.models.some((x) => x.model === model))
-    );
-  }, [data.projects, query, provider, model]);
-  const { sorted, sort, toggle } = useSort(filtered, ACCESSORS, { key: "cost", direction: "desc" });
+
+  const models = useMemo(() => getScopedModels(data.projects, provider), [data.projects, provider]);
+
+  useEffect(() => {
+    if (model !== ALL_FILTER && !models.includes(model)) {
+      setModel(ALL_FILTER);
+    }
+  }, [model, models]);
+
+  const handleProviderChange = (nextProvider: string) => {
+    setProvider(nextProvider);
+    if (model !== ALL_FILTER && !getScopedModels(data.projects, nextProvider).includes(model)) {
+      setModel(ALL_FILTER);
+    }
+  };
+
+  const rows = useMemo(
+    () => filterAndSliceProjects(data.projects, { query, provider, model }),
+    [data.projects, query, provider, model]
+  );
+
+  const { sorted, sort, toggle } = useSort(rows, ACCESSORS, { key: "cost", direction: "desc" });
   const totalCost = data.stats.totalCost;
-  const last30 = useMemo(() => dateRange(localDateKey(Date.now()), 30), []);
+  const unpricedModels = useMemo(
+    () => (data.meta.unpricedModels ? new Set(data.meta.unpricedModels) : undefined),
+    [data.meta.unpricedModels]
+  );
+  const last30 = useMemo(() => dateRange(todayKey, 30), [todayKey]);
 
   return (
     <>
@@ -88,7 +106,7 @@ function ProjectsView({ data }: { data: TokmeterData }) {
         title="Projects"
         description={`${plural(data.projects.length, "project")} · costs are all-time estimates`}
       />
-      <Card>
+      <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3 sm:px-5">
           <div className="relative min-w-0 flex-1 basis-56">
             <Search
@@ -106,11 +124,11 @@ function ProjectsView({ data }: { data: TokmeterData }) {
           </div>
           <NativeSelect
             value={provider}
-            onChange={(event) => setProvider(event.target.value)}
+            onChange={(event) => handleProviderChange(event.target.value)}
             aria-label="Filter by provider"
             className="w-full sm:w-44"
           >
-            <option value={ALL}>All providers</option>
+            <option value={ALL_FILTER}>All providers</option>
             {providers.map((p) => (
               <option key={p} value={p}>
                 {p}
@@ -123,7 +141,7 @@ function ProjectsView({ data }: { data: TokmeterData }) {
             aria-label="Filter by model"
             className="w-full sm:w-52"
           >
-            <option value={ALL}>All models</option>
+            <option value={ALL_FILTER}>All models</option>
             {models.map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -131,9 +149,9 @@ function ProjectsView({ data }: { data: TokmeterData }) {
             ))}
           </NativeSelect>
           <span className="text-xs text-muted-foreground" aria-live="polite">
-            {filtered.length === data.projects.length
-              ? `${formatInteger(filtered.length)} shown`
-              : `${formatInteger(filtered.length)} of ${formatInteger(data.projects.length)}`}
+            {rows.length === data.projects.length
+              ? `${formatInteger(rows.length)} shown`
+              : `${formatInteger(rows.length)} of ${formatInteger(data.projects.length)}`}
           </span>
         </div>
         <CardContent className="px-0 pt-0 pb-0 sm:px-0">
@@ -192,18 +210,12 @@ function ProjectsView({ data }: { data: TokmeterData }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sorted.map((p) => {
+                {sorted.map(({ project: p, slice, modelCount }) => {
                   const byDate = new Map(p.dailyBreakdown.map((d) => [d.date, d.cost]));
-                  const matchedSlice =
-                    model !== ALL
-                      ? computeMatchedModelTotals(
-                          { models: p.models.filter((m) => m.model === model) },
-                          ""
-                        )
-                      : null;
+                  const displayTokens = slice ? slice.totalTokens : p.totalTokens;
                   return (
                     <TableRow key={p.project}>
-                      <TableCell className="max-w-56 sm:max-w-96">
+                      <TableCell className="max-w-56 overflow-hidden align-top sm:max-w-96">
                         <Link
                           to={projectHref(p.project)}
                           className="block truncate font-medium underline-offset-2 hover:underline"
@@ -213,14 +225,15 @@ function ProjectsView({ data }: { data: TokmeterData }) {
                         </Link>
                         <ProjectModelMix
                           project={p}
-                          activeModel={model === ALL ? undefined : model}
+                          activeModel={model === ALL_FILTER ? undefined : model}
+                          unpricedModels={unpricedModels}
                           showProviders
                         />
                       </TableCell>
                       <TableCell className="num text-right font-medium align-top">
-                        {matchedSlice ? (
+                        {slice ? (
                           <div>
-                            <div>{formatCurrency(matchedSlice.cost)}</div>
+                            <div>{formatCurrency(slice.cost)}</div>
                             <div className="text-[11px] font-normal text-muted-foreground">
                               of {formatCurrency(p.totalCost)}
                             </div>
@@ -230,15 +243,26 @@ function ProjectsView({ data }: { data: TokmeterData }) {
                         )}
                       </TableCell>
                       <TableCell className="num hidden text-right text-muted-foreground align-top lg:table-cell">
-                        {totalCost > 0 ? formatPercent(p.totalCost / totalCost) : "—"}
+                        {slice ? (
+                          <div>
+                            <div>{totalCost > 0 ? formatPercent(slice.cost / totalCost) : "—"}</div>
+                            <div className="text-[11px] font-normal text-muted-foreground">
+                              of {totalCost > 0 ? formatPercent(p.totalCost / totalCost) : "—"}
+                            </div>
+                          </div>
+                        ) : totalCost > 0 ? (
+                          formatPercent(p.totalCost / totalCost)
+                        ) : (
+                          "—"
+                        )}
                       </TableCell>
                       <TableCell
                         className="num text-right align-top"
-                        title={formatInteger(p.totalTokens)}
+                        title={formatInteger(displayTokens)}
                       >
-                        {matchedSlice ? (
+                        {slice ? (
                           <div>
-                            <div>{formatCompact(matchedSlice.totalTokens)}</div>
+                            <div>{formatCompact(slice.totalTokens)}</div>
                             <div className="text-[11px] text-muted-foreground">
                               of {formatCompact(p.totalTokens)}
                             </div>
@@ -247,16 +271,16 @@ function ProjectsView({ data }: { data: TokmeterData }) {
                           formatCompact(p.totalTokens)
                         )}
                       </TableCell>
-                      <TableCell className="num hidden text-right sm:table-cell">
+                      <TableCell className="num hidden text-right align-top sm:table-cell">
                         {p.activeDays}
                       </TableCell>
-                      <TableCell className="num hidden text-right md:table-cell">
-                        {p.models.length}
+                      <TableCell className="num hidden text-right align-top md:table-cell">
+                        {modelCount}
                       </TableCell>
-                      <TableCell className="hidden text-muted-foreground md:table-cell">
+                      <TableCell className="hidden text-muted-foreground align-top md:table-cell">
                         {formatTimestamp(p.lastUsed)}
                       </TableCell>
-                      <TableCell className="hidden lg:table-cell">
+                      <TableCell className="hidden align-top lg:table-cell">
                         <Sparkline
                           values={last30.map((d) => byDate.get(d) ?? 0)}
                           width={96}

@@ -195,15 +195,13 @@ export function emptyCostByHour(): number[] {
 }
 
 /**
- * Add a record's cost into its LOCAL hour slot on the day curve. Shared by the
- * cold-rebuild fold ({@link aggregateRecordsByDay}) and the live fold
- * (`foldRecordIntoDay`) so both produce byte-identical curves. Lazily seeds the
- * array so an old sealed day (loaded without `costByHour`) that later takes a
- * straggler fold doesn't crash — the seed then only reflects folded records,
- * which is the desired behavior for a re-derived day.
+ * Add a record's cost into its LOCAL hour slot on the day curve when that
+ * curve already exists. A legacy sealed day loaded with `costByHour === undefined`
+ * keeps `undefined` so a partial straggler/backfill fold never materializes a
+ * curve containing only those added records.
  */
 export function foldCostByHour(day: DailyAggregate, r: TokenRecord): void {
-  if (!day.costByHour) day.costByHour = emptyCostByHour();
+  if (!day.costByHour) return;
   day.costByHour[new Date(r.timestamp).getHours()] += r.cost;
 }
 
@@ -591,7 +589,7 @@ function addBucketTotals(
   target.totalTokens = tokensTotal(target);
 }
 
-function cloneDay(src: DailyAggregate): DailyAggregate {
+export function cloneDay(src: DailyAggregate): DailyAggregate {
   const models = nullMap<ModelDayBucket>();
   for (const [k, m] of Object.entries(src.models)) {
     models[k] = { ...m, providers: [...m.providers] };
@@ -724,8 +722,7 @@ export function mergeDailyAggregate(
     out.lastUsed = addition.lastUsed;
   }
 
-  if (addition.costByHour) {
-    if (!out.costByHour) out.costByHour = emptyCostByHour();
+  if (out.costByHour && addition.costByHour) {
     for (let h = 0; h < 24; h++) {
       out.costByHour[h] = (out.costByHour[h] ?? 0) + (addition.costByHour[h] ?? 0);
     }

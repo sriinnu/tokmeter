@@ -13,8 +13,8 @@ import {
   CardTitle,
 } from "../components/ui/card.js";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group.js";
+import { useLocalDateKey } from "../hooks/useNow.js";
 import type { TokmeterData } from "../hooks/useTokmeterData.js";
-import { localDateKey } from "../lib/dates.js";
 import { formatCurrency, formatInteger, formatLongDate, formatShortDate } from "../lib/format.js";
 import type { Metric } from "../lib/series.js";
 import { DailySpendCard } from "./dashboard/DailySpendCard.js";
@@ -26,7 +26,7 @@ export function TimelinePage() {
 }
 
 function TimelineView({ data }: { data: TokmeterData }) {
-  const todayKey = localDateKey(Date.now());
+  const todayKey = useLocalDateKey();
   const [heatMetric, setHeatMetric] = useState<Metric>("cost");
   const { daily, stats, meta } = data;
   const peak = daily.reduce<(typeof daily)[number] | null>(

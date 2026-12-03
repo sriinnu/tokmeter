@@ -202,6 +202,7 @@ struct ModelsSection: View {
     /// hairline track, the figure in ink. The token mix stays in the tooltip.
     private func paperModelRow(_ model: ModelUsage, maxCost: Double, showProvider: Bool) -> some View {
         let activityOnly = isActivityOnly(model)
+        let isFree = Fmt.isFreeModel(model.model)
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Fmt.rowModelName(model.model))
@@ -230,14 +231,21 @@ struct ModelsSection: View {
             }
             .frame(height: 8)
             .help(modelHelp(model, activityOnly: activityOnly))
-            Text(activityOnly ? (Fmt.isFreeModel(model.model) ? "free" : "n/a") : Fmt.money(model.cost))
+            Text(activityOnly ? (isFree ? "free" : "n/a") : Fmt.money(model.cost))
                 .font(activityOnly
                       ? .system(size: 10, design: .serif).italic()
                       : Broadsheet.display(12.5, weight: .bold).monospacedDigit())
                 .foregroundColor(activityOnly ? Broadsheet.muted : Broadsheet.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 56, alignment: .trailing)
+                .help(activityOnly ? (isFree ? "Free model: \(model.tokens.formatted()) tokens" : "Price unavailable") : "")
         }
         .padding(.vertical, 1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(activityOnly
+            ? "\(Fmt.rowModelName(model.model)): \(isFree ? "free" : "price unavailable")"
+            : "\(Fmt.rowModelName(model.model)): \(Fmt.money(model.cost))")
     }
 
     /// The line under a row's name: which route served it, and what a free
@@ -442,7 +450,11 @@ struct WeekSection: View {
                         )
                         .foregroundStyle(theme == .paper ? Broadsheet.ink : c.warm)
                         .symbolSize(style == .bars ? 0 : 28)
-                        .annotation(position: .top, spacing: 3) {
+                        .annotation(
+                            position: .top,
+                            spacing: 3,
+                            overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))
+                        ) {
                             Text(Fmt.cost(day.cost))
                                 .font(theme == .paper
                                       ? Broadsheet.display(10, weight: .bold).monospacedDigit()
@@ -527,14 +539,14 @@ struct SessionsSection: View {
                 ForEach(visible) { session in
                     row(session)
                 }
-                if loader.todayProjects.count > 8 && !showAll {
+                if loader.todayProjects.count > 8 {
                     Button {
-                        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { showAll = true }
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { showAll.toggle() }
                     } label: {
                         HStack(spacing: 4) {
-                            Text("Show all \(loader.todayProjects.count)")
+                            Text(showAll ? "Show fewer" : "Show all \(loader.todayProjects.count)")
                                 .font(.system(size: 11, weight: .medium, design: theme.fonts.bodyDesign))
-                            Image(systemName: "chevron.down").font(.system(size: 9))
+                            Image(systemName: showAll ? "chevron.up" : "chevron.down").font(.system(size: 9))
                         }
                         .foregroundColor(c.accent)
                     }
@@ -768,12 +780,38 @@ struct SessionsSection: View {
             .accessibilityElement(children: .combine)
         }
 
+        @ViewBuilder
+        private var headerRow: some View {
+            if let skin = theme.skin {
+                SkinProjectRow(
+                    skin: skin,
+                    project: session,
+                    theme: theme,
+                    showDivider: !hasSubrows,
+                    canExpand: !session.agentModels.isEmpty,
+                    expanded: expanded
+                )
+            } else if theme == .paper {
+                broadsheetRow
+            } else {
+                standardRow
+            }
+        }
+
         var body: some View {
             VStack(alignment: .leading, spacing: 5) {
-                Group {
-                    if let skin = theme.skin {
-                        SkinProjectRow(skin: skin, project: session, theme: theme, showDivider: !hasSubrows)
-                    } else if theme == .paper { broadsheetRow } else { standardRow }
+                if !session.agentModels.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+                    } label: {
+                        headerRow
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows which agent used which model")
+                } else {
+                    headerRow
                 }
                 if showModelSplit { modelSplit } else if showAgentSplit { agentSplit }
                 if expanded { expandedModels }
@@ -781,13 +819,6 @@ struct SessionsSection: View {
                     SkinProjectDivider(skin: skin)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard !session.agentModels.isEmpty else { return }
-                withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
-            }
-            .accessibilityAddTraits(session.agentModels.isEmpty ? [] : .isButton)
-            .accessibilityHint(session.agentModels.isEmpty ? "" : "Shows which agent used which model")
             .padding(.horizontal, theme == .paper || theme.skin != nil ? 0 : 10)
             .padding(.vertical, 6)
             .background(
@@ -796,7 +827,7 @@ struct SessionsSection: View {
                 // chrome stays consistent across themes.
                 rowBackground
                     .overlay(alignment: .leading) {
-                        if hovered {
+                        if hovered && theme != .paper && theme.skin == nil {
                             Rectangle()
                                 .fill(c.accent)
                                 .frame(width: 1.5)

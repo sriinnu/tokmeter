@@ -221,6 +221,7 @@ export class SessionManager {
     // Worst-session-wins: highest live context fill across sessions that
     // report one. Stays undefined if none do (universal cost/budget fallback).
     let maxContextFillPct: number | undefined;
+    let includedCount = 0;
 
     for (const session of sessions) {
       // Skip excluded session (the one asking)
@@ -231,6 +232,7 @@ export class SessionManager {
       ) {
         continue;
       }
+      includedCount++;
 
       if (session.contextWindow && session.contextWindow.maxTokens > 0) {
         const pct = (session.contextWindow.usedTokens / session.contextWindow.maxTokens) * 100;
@@ -265,7 +267,7 @@ export class SessionManager {
       totalInputTokens,
       totalOutputTokens,
       totalCacheTokens,
-      sessions: sessions.length,
+      sessions: includedCount,
       providers: [...providers],
       byModel: [...byModel.entries()]
         .map(([model, data]) => ({ model, ...data }))

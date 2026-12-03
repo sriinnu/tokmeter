@@ -1,7 +1,15 @@
 import { BarChart3, Table2 } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { cn } from "../lib/utils.js";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "./ui/table.js";
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "./ui/table.js";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.js";
 
 export interface FigureTable {
@@ -30,13 +38,9 @@ export function ChartFigure({
   className?: string;
 }) {
   const [view, setView] = useState<"chart" | "table">("chart");
-  const captionId = useId();
 
   return (
-    <figure className={cn("grid min-w-0 gap-3", className)} aria-labelledby={captionId}>
-      <figcaption id={captionId} className="sr-only">
-        {label}. {summary}
-      </figcaption>
+    <figure className={cn("grid min-w-0 gap-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">{toolbar}</div>
         <ToggleGroup
@@ -60,37 +64,38 @@ export function ChartFigure({
           {children}
         </div>
       ) : (
-        <div className="max-h-96 overflow-y-auto rounded-lg border">
-          <Table>
-            <TableHeader className="sticky top-0 bg-card">
-              <TableRow>
-                {table.columns.map((column) => (
-                  <TableHead
-                    key={column.label}
-                    className={cn(column.align === "right" && "text-right")}
+        <Table containerClassName="max-h-96 overflow-auto rounded-lg border">
+          <TableCaption className="sr-only">
+            {label}. {summary}
+          </TableCaption>
+          <TableHeader className="sticky top-0 z-10 bg-card">
+            <TableRow>
+              {table.columns.map((column) => (
+                <TableHead
+                  key={column.label}
+                  className={cn(column.align === "right" && "text-right")}
+                >
+                  {column.label}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {table.rows.map((row) => (
+              <TableRow key={row.key}>
+                {row.cells.map((cell, index) => (
+                  <TableCell
+                    // biome-ignore lint/suspicious/noArrayIndexKey: cells are positional
+                    key={index}
+                    className={cn("num", table.columns[index]?.align === "right" && "text-right")}
                   >
-                    {column.label}
-                  </TableHead>
+                    {cell}
+                  </TableCell>
                 ))}
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {table.rows.map((row) => (
-                <TableRow key={row.key}>
-                  {row.cells.map((cell, index) => (
-                    <TableCell
-                      // biome-ignore lint/suspicious/noArrayIndexKey: cells are positional
-                      key={index}
-                      className={cn("num", table.columns[index]?.align === "right" && "text-right")}
-                    >
-                      {cell}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       )}
     </figure>
   );

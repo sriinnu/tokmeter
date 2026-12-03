@@ -7,47 +7,54 @@ struct UsageOverview: View {
     @State private var showAllSessions = false
     @Binding var showUsageDetails: Bool
     var showRates: Binding<Bool>? = nil
+    var isVisible: Bool = true
 
     init(loader: TokmeterLoader, theme: AppTheme, showUsageDetails: Binding<Bool> = .constant(false),
-         showRates: Binding<Bool>? = nil) {
+         showRates: Binding<Bool>? = nil, isVisible: Bool = true) {
         self.loader = loader
         self.theme = theme
         _showUsageDetails = showUsageDetails
         self.showRates = showRates
+        self.isVisible = isVisible
     }
 
     var body: some View {
         // Built once per render: the label is both the disclosure's content
         // and the signal that the style should omit its own chevron.
         let customDisclosure = theme.skin?.spec.disclosureLabel(expanded: showUsageDetails, theme: theme)
+        let warming = loader.daemonPhase == .warming
+        let hasModelRows = !loader.topModels.isEmpty || !loader.todayModels.isEmpty
+        let hasProjectRows = !loader.todayProjects.isEmpty
         VStack(alignment: .leading, spacing: 16) {
-            QuotaSection(windows: loader.quotaWindows, theme: theme)
+            QuotaSection(windows: loader.quotaWindows, theme: theme, isVisible: isVisible)
             // "Busiest 15–18 · 25% of 30-day cost"; nothing when the daemon
             // is older or there aren't 7 days with an hourly curve yet.
             if loader.statbarSignals?.timeOfDay?.busiestLine != nil {
                 BusiestHoursLine(profile: loader.statbarSignals?.timeOfDay, theme: theme)
             }
-            if !loader.topModels.isEmpty || !loader.todayModels.isEmpty || loader.isWarming {
+            if hasModelRows || warming {
                 ModelsSection(loader: loader, theme: theme, showRates: showRates)
             }
-            if !loader.todayProjects.isEmpty || loader.isWarming {
+            if hasProjectRows || warming {
                 SessionsSection(loader: loader, theme: theme, showAll: $showAllSessions)
             }
-            if let custom = theme.skin?.spec.footnote(
-                "Model and project costs may combine estimates and tool reports.", theme: theme) {
-                custom
-            } else {
-                Text("Model and project costs may combine estimates and tool reports.")
-                    .font(theme == .paper
-                          ? .system(size: 10, design: .serif).italic()
-                          : .system(size: 9, design: theme.fonts.bodyDesign))
-                    .foregroundColor(theme.backgroundMode.secondaryTextColor)
+            if hasModelRows || hasProjectRows {
+                if let custom = theme.skin?.spec.footnote(
+                    "Model and project costs may combine estimates and tool reports.", theme: theme) {
+                    custom
+                } else {
+                    Text("Model and project costs may combine estimates and tool reports.")
+                        .font(theme == .paper
+                              ? .system(size: 10, design: .serif).italic()
+                              : .system(size: 9, design: theme.fonts.bodyDesign))
+                        .foregroundColor(theme.backgroundMode.secondaryTextColor)
+                }
             }
             DisclosureGroup(isExpanded: $showUsageDetails) {
                 VStack(spacing: 14) {
                     SignalsRibbon(loader: loader, theme: theme)
                     StatsGrid(loader: loader, theme: theme)
-                    if loader.recentDaily.count > 1 || loader.isWarming {
+                    if loader.recentDaily.count > 1 || warming {
                         WeekSection(loader: loader, theme: theme)
                     }
                 }

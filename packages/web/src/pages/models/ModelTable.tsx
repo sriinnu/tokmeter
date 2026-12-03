@@ -10,6 +10,7 @@ import {
   formatInteger,
   formatPercent,
 } from "../../lib/format.js";
+import { classifyCostStatus } from "../../lib/pricing-status.js";
 
 type Column =
   | "model"
@@ -46,9 +47,11 @@ const ACCESSORS: Record<Column, (m: TokmeterModelSummary) => number | string> = 
 export function ModelTable({
   models,
   shareBase,
+  unpricedModels,
 }: {
   models: TokmeterModelSummary[];
   shareBase?: number;
+  unpricedModels?: ReadonlySet<string>;
 }) {
   const { sorted, sort, toggle } = useSort(models, ACCESSORS, { key: "cost", direction: "desc" });
   if (models.length === 0) {
@@ -89,62 +92,71 @@ export function ModelTable({
         </TableRow>
       </TableHeader>
       <TableBody>
-        {sorted.map((m) => (
-          <TableRow key={`${m.provider}:${m.model}`}>
-            <TableCell className="max-w-44 truncate font-medium sm:max-w-72" title={m.model}>
-              {m.model}
-              <div className="text-xs font-normal text-muted-foreground md:hidden">
+        {sorted.map((m) => {
+          const status = classifyCostStatus(m.model, m.cost, m.totalTokens, unpricedModels);
+          return (
+            <TableRow key={`${m.provider}:${m.model}`}>
+              <TableCell className="max-w-44 truncate font-medium sm:max-w-72" title={m.model}>
+                {m.model}
+                <div className="text-xs font-normal text-muted-foreground md:hidden">
+                  {m.provider}
+                </div>
+              </TableCell>
+              <TableCell className="hidden text-muted-foreground md:table-cell">
                 {m.provider}
-              </div>
-            </TableCell>
-            <TableCell className="hidden text-muted-foreground md:table-cell">
-              {m.provider}
-            </TableCell>
-            <TableCell className="num text-right font-medium">
-              {m.cost === 0 && m.totalTokens > 0 ? (
-                <span
-                  className="text-muted-foreground"
-                  title="No known price; counted as $0 in totals"
+              </TableCell>
+              <TableCell className="num text-right font-medium">
+                {status === "free" ? (
+                  <span className="text-muted-foreground" title="Free-tier model; $0 cost">
+                    free
+                  </span>
+                ) : status === "unpriced" ? (
+                  <span
+                    className="text-muted-foreground"
+                    title="No known price; counted as $0 in totals"
+                  >
+                    unpriced
+                  </span>
+                ) : (
+                  formatCurrency(m.cost)
+                )}
+              </TableCell>
+              <TableCell className="num hidden text-right text-muted-foreground sm:table-cell">
+                {formatPercent(share(m))}
+              </TableCell>
+              {[m.inputTokens, m.outputTokens].map((v, i) => (
+                <TableCell
+                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed column order
+                  key={i}
+                  className="num hidden text-right lg:table-cell"
+                  title={formatInteger(v)}
                 >
-                  unpriced
-                </span>
-              ) : (
-                formatCurrency(m.cost)
-              )}
-            </TableCell>
-            <TableCell className="num hidden text-right text-muted-foreground sm:table-cell">
-              {formatPercent(share(m))}
-            </TableCell>
-            {[m.inputTokens, m.outputTokens].map((v, i) => (
-              <TableCell
-                // biome-ignore lint/suspicious/noArrayIndexKey: fixed column order
-                key={i}
-                className="num hidden text-right lg:table-cell"
-                title={formatInteger(v)}
-              >
-                {formatCompact(v)}
+                  {formatCompact(v)}
+                </TableCell>
+              ))}
+              {[m.cacheReadTokens, m.cacheWriteTokens, m.reasoningTokens].map((v, i) => (
+                <TableCell
+                  // biome-ignore lint/suspicious/noArrayIndexKey: fixed column order
+                  key={i}
+                  className="num hidden text-right xl:table-cell"
+                  title={formatInteger(v)}
+                >
+                  {formatCompact(v)}
+                </TableCell>
+              ))}
+              <TableCell className="num text-right" title={formatInteger(m.totalTokens)}>
+                {formatCompact(m.totalTokens)}
               </TableCell>
-            ))}
-            {[m.cacheReadTokens, m.cacheWriteTokens, m.reasoningTokens].map((v, i) => (
-              <TableCell
-                // biome-ignore lint/suspicious/noArrayIndexKey: fixed column order
-                key={i}
-                className="num hidden text-right xl:table-cell"
-                title={formatInteger(v)}
-              >
-                {formatCompact(v)}
+              <TableCell className="num hidden text-right text-muted-foreground md:table-cell">
+                {status === "unpriced"
+                  ? "—"
+                  : formatCostPerMillion(
+                      m.totalTokens > 0 ? (m.cost / m.totalTokens) * 1_000_000 : null
+                    )}
               </TableCell>
-            ))}
-            <TableCell className="num text-right" title={formatInteger(m.totalTokens)}>
-              {formatCompact(m.totalTokens)}
-            </TableCell>
-            <TableCell className="num hidden text-right text-muted-foreground md:table-cell">
-              {formatCostPerMillion(
-                m.totalTokens > 0 ? (m.cost / m.totalTokens) * 1_000_000 : null
-              )}
-            </TableCell>
-          </TableRow>
-        ))}
+            </TableRow>
+          );
+        })}
       </TableBody>
     </Table>
   );

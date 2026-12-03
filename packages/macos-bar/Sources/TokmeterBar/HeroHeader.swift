@@ -29,8 +29,10 @@ struct HeroHeader: View {
     /// The header only renders the toggle; the drawer itself lives as an
     /// overlay on the top-level VStack so it floats above the scroll content.
     @Binding var showCachePanel: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var c: ThemeColors { theme.colors }
+    private var shouldAnimate: Bool { isVisible && !reduceMotion }
 
     var body: some View {
         if let skin = theme.skin {
@@ -74,13 +76,15 @@ struct HeroHeader: View {
     /// when data is fresh and the daemon is alive.
     private var topRow: some View {
         HStack(alignment: .center, spacing: 8) {
-            TokFace(theme: theme, size: 24)
-                .scaleEffect(breathToggle ? 1.06 : 1.0)
-                .animation(.easeInOut(duration: 4).repeatForever(autoreverses: true), value: breathToggle)
+            TokFace(theme: theme, size: 24, isVisible: isVisible)
+                .scaleEffect(shouldAnimate && breathToggle ? 1.06 : 1.0)
+                .animation(shouldAnimate ? .easeInOut(duration: 4).repeatForever(autoreverses: true) : nil, value: breathToggle)
             Text("TOKMETER")
                 .font(.system(size: 10, weight: .heavy, design: theme.fonts.labelDesign))
                 .tracking(2.5)
                 .foregroundColor(foreground.opacity(0.88))
+                .lineLimit(1)
+                .fixedSize()
             Spacer()
             cacheWalletToggle
             statusIndicator
@@ -93,15 +97,24 @@ struct HeroHeader: View {
     /// breathes a touch so the user feels the pressure without opening it.
     @ViewBuilder
     var cacheWalletToggle: some View {
+        cacheWalletButton()
+    }
+
+    @ViewBuilder
+    func cacheWalletButton(
+        defaultTint: Color? = nil,
+        warningTint: Color? = nil,
+        dangerTint: Color? = nil
+    ) -> some View {
         if let signals = loader.statbarSignals,
            ContextTelemetryPanel.hasContent(signals) {
             let status = signals.contextPressure?.status
             let pressured = status == "critical" || status == "high"
             let tint: Color = {
                 switch status {
-                case "critical": return theme.statusDanger
-                case "high":     return theme.statusWarning
-                default:         return foreground.opacity(0.7)
+                case "critical": return dangerTint ?? theme.statusDanger
+                case "high":     return warningTint ?? theme.statusWarning
+                default:         return defaultTint ?? foreground.opacity(0.7)
                 }
             }()
             Button {
@@ -112,11 +125,11 @@ struct HeroHeader: View {
                 Image(systemName: "tray.full.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(tint)
-                    .scaleEffect(pressured && breathToggle ? 1.12 : 1.0)
+                    .scaleEffect(pressured && shouldAnimate && breathToggle ? 1.12 : 1.0)
                     .animation(
-                        pressured
+                        pressured && shouldAnimate
                             ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
-                            : .default,
+                            : nil,
                         value: breathToggle
                     )
             }
@@ -202,7 +215,7 @@ struct HeroHeader: View {
                     // The basis hasn't arrived but the rows may already carry
                     // cost; never claim the breakdown doesn't exist.
                     Text(loader.todayCost > 0
-                         ? "Estimate pending · \(Fmt.cost(loader.todayCost)) recorded today"
+                         ? "Estimate pending · \(Fmt.money(loader.todayCost)) recorded today"
                          : "Estimate pending")
                 }
             }
@@ -224,15 +237,39 @@ struct HeroHeader: View {
         }
     }
 
+    enum StatusKind: Equatable {
+        case warming, offline, needsNode, stale, liveSession, liveHud, liveTerminal, liveIdle, hidden
+    }
+
+    var resolvedStatusKind: StatusKind {
+        switch loader.daemonPhase {
+        case .warming:
+            return .warming
+        case .offline:
+            return .offline
+        case .needsNode:
+            return .needsNode
+        case .live:
+            if loader.lastError != nil && loader.hasFreshData {
+                return .stale
+            }
+            if loader.liveSession != nil {
+                return .liveSession
+            }
+            if loader.isDaemonAlive {
+                switch theme {
+                case .hud: return .liveHud
+                case .terminal: return .liveTerminal
+                default: return .liveIdle
+                }
+            }
+            return .hidden
+        }
+    }
+
     @ViewBuilder
     var statusIndicator: some View {
-        switch theme {
-        case .hud:       operationalPill
-        case .terminal:  terminalCursor
-        default:         EmptyView()
-        }
-
-        switch loader.daemonPhase {
+        switch resolvedStatusKind {
         case .warming:
             warmingPill
         case .offline, .needsNode:
@@ -240,22 +277,29 @@ struct HeroHeader: View {
             // "WARMING" shimmer — a clear OFFLINE badge, with the footer's ▶
             // Start control as the fix.
             offlinePill
-        case .live:
-            if loader.lastError != nil && loader.hasFreshData {
-                stalePill
-            } else if let live = loader.liveSession {
+        case .stale:
+            stalePill
+        case .liveSession:
+            if let live = loader.liveSession {
                 // Something is actively running RIGHT NOW. Replace the generic
                 // ECG with a concrete pointer — "claude-code · tokmeter · 4m" —
                 // so the bar tells you what's live, not just that "data exists."
                 liveSessionPill(live)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
-            } else if loader.isDaemonAlive {
-                // No live session right now, but the daemon is alive — show the
-                // scrolling ECG as a passive "data is fresh" heartbeat.
-                EcgView(color: ecgColor, isVisible: isVisible)
-                    .frame(width: 78, height: 14)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
+        case .liveHud, .liveTerminal, .liveIdle:
+            switch resolvedStatusKind {
+            case .liveHud:       operationalPill
+            case .liveTerminal:  terminalCursor
+            default:             EmptyView()
+            }
+            // No live session right now, but the daemon is alive — show the
+            // scrolling ECG as a passive "data is fresh" heartbeat.
+            EcgView(color: ecgColor, isVisible: isVisible)
+                .frame(width: 78, height: 14)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+        case .hidden:
+            EmptyView()
         }
     }
 
@@ -282,13 +326,18 @@ struct HeroHeader: View {
         if theme == .paper {
             HStack(spacing: 4) {
                 Text("●").foregroundColor(theme.statusSuccess)
-                Text("\(Fmt.projectBasename(live.project)) · \(Fmt.liveAge(live.ageSeconds))".uppercased())
-                    .foregroundColor(Broadsheet.ink)
-                    .lineLimit(1)
+                HStack(spacing: 0) {
+                    Text(Fmt.projectBasename(live.project).uppercased())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(" · \(Fmt.liveAge(live.ageSeconds))".uppercased())
+                        .fixedSize()
+                }
+                .foregroundColor(Broadsheet.ink)
             }
             .font(Broadsheet.kickerFont)
             .tracking(1)
-            .help("Live: \(live.provider) · \(Fmt.shortModel(live.model)) · last call \(Fmt.cost(live.lastRecordCost))")
+            .help("Live: \(live.provider) · \(Fmt.shortModel(live.model)) · last call \(Fmt.money(live.lastRecordCost))")
         } else {
             standardLivePill(live)
         }
@@ -302,16 +351,21 @@ struct HeroHeader: View {
                 .fill(dotColor)
                 .frame(width: 6, height: 6)
                 .shadow(color: dotColor.opacity(0.7), radius: 3)
-                .scaleEffect(breathToggle ? 1.0 : 0.75)
+                .scaleEffect(shouldAnimate && breathToggle ? 1.0 : 0.75)
                 .animation(
-                    .easeInOut(duration: 1.2).repeatForever(autoreverses: true),
+                    shouldAnimate ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : nil,
                     value: breathToggle
                 )
-            Text("\(project) · \(Fmt.liveAge(live.ageSeconds))")
-                .font(.system(size: 9, weight: .semibold, design: .rounded))
-                .tracking(0.3)
-                .foregroundColor(foreground.opacity(0.92))
-                .lineLimit(1)
+            HStack(spacing: 0) {
+                Text(project)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(" · \(Fmt.liveAge(live.ageSeconds))")
+                    .fixedSize()
+            }
+            .font(.system(size: 9, weight: .semibold, design: .rounded))
+            .tracking(0.3)
+            .foregroundColor(foreground.opacity(0.92))
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -319,7 +373,7 @@ struct HeroHeader: View {
         .overlay(Capsule().strokeBorder(dotColor.opacity(0.35), lineWidth: 0.6))
         .help(
             "Live: \(live.provider) · \(Fmt.shortModel(live.model)) · "
-            + "last call \(Fmt.cost(live.lastRecordCost))"
+            + "last call \(Fmt.money(live.lastRecordCost))"
         )
     }
 
@@ -342,8 +396,8 @@ struct HeroHeader: View {
             Circle()
                 .fill(foreground)
                 .frame(width: 6, height: 6)
-                .opacity(breathToggle ? 1 : 0.5)
-                .animation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true), value: breathToggle)
+                .opacity(shouldAnimate && breathToggle ? 1 : 0.5)
+                .animation(shouldAnimate ? .easeInOut(duration: 1.5).repeatForever(autoreverses: true) : nil, value: breathToggle)
             Text("WARMING")
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .tracking(1)
@@ -358,10 +412,10 @@ struct HeroHeader: View {
         Text("STALE")
             .font(.system(size: 9, weight: .heavy, design: .rounded))
             .tracking(1)
-            .foregroundColor(.white)
+            .foregroundColor(theme.statusWarning)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(Color.orange.opacity(0.4)))
+            .background(Capsule().fill(theme.statusWarning.opacity(0.18)))
     }
 
     private var operationalPill: some View {
@@ -380,8 +434,8 @@ struct HeroHeader: View {
         Text("READY_")
             .font(.system(size: 9, weight: .regular, design: .monospaced))
             .foregroundColor(c.secondary)
-            .opacity(breathToggle ? 1.0 : 0.4)
-            .animation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true), value: breathToggle)
+            .opacity(shouldAnimate && breathToggle ? 1.0 : (shouldAnimate ? 0.4 : 1.0))
+            .animation(shouldAnimate ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true) : nil, value: breathToggle)
     }
 
     var skeletonHero: some View {

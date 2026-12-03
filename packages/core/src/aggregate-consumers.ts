@@ -280,6 +280,26 @@ export function computeDailyBreakdownFromState(
       out.push(dayToEntry(day));
       continue;
     }
+    if (!projectMatch && filter) {
+      const sum: CostedTokens & { records: number } = {
+        ...zeroTokens(),
+        cost: 0,
+        records: 0,
+      };
+      for (const [pid, pb] of Object.entries(day.providers)) {
+        if (!filter.has(pid as ProviderId)) continue;
+        addTokens(sum, pb);
+        sum.cost += pb.cost;
+        sum.records += pb.recordCount;
+      }
+      if (sum.records === 0) continue;
+      out.push({
+        date: day.date,
+        totalTokens: sumTokens(sum),
+        ...sum,
+      });
+      continue;
+    }
     const sum: CostedTokens & { records: number } = {
       ...zeroTokens(),
       cost: 0,
@@ -342,6 +362,14 @@ function emptyModelTotal(provider: ProviderId, model: string): ModelTotal {
   };
 }
 
+function apportionInt(total: number, parts: number, index: number): number {
+  const intTotal = Math.round(total);
+  if (parts <= 1) return intTotal;
+  const base = Math.floor(intTotal / parts);
+  const rem = intTotal - base * parts;
+  return index < rem ? base + 1 : base;
+}
+
 function modelTotalsToSummaries(
   totals: Iterable<ModelTotal>,
   grandTotalCost: number
@@ -349,6 +377,12 @@ function modelTotalsToSummaries(
   return [...totals]
     .map((row) => ({
       ...row,
+      inputTokens: Math.round(row.inputTokens),
+      outputTokens: Math.round(row.outputTokens),
+      cacheReadTokens: Math.round(row.cacheReadTokens),
+      cacheWriteTokens: Math.round(row.cacheWriteTokens),
+      reasoningTokens: Math.round(row.reasoningTokens),
+      totalTokens: Math.round(row.totalTokens),
       percentageOfTotal: grandTotalCost > 0 ? (row.cost / grandTotalCost) * 100 : 0,
     }))
     .sort((a, b) => b.cost - a.cost);
@@ -434,7 +468,8 @@ export function computeModelCostsFromState(
     }
     for (const model of Object.values(day.models)) {
       const n = model.providers.length;
-      for (const provider of model.providers) {
+      for (let i = 0; i < n; i++) {
+        const provider = model.providers[i]!;
         const safeModel = sanitizeDataLabel(model.model) || "unknown";
         const key = `${provider} ${safeModel}`;
         let row = totals.get(key);
@@ -444,12 +479,12 @@ export function computeModelCostsFromState(
         }
         const share = n === 1 ? 1 : 1 / n;
         row.cost += model.cost * share;
-        row.inputTokens += model.inputTokens * share;
-        row.outputTokens += model.outputTokens * share;
-        row.cacheReadTokens += model.cacheReadTokens * share;
-        row.cacheWriteTokens += model.cacheWriteTokens * share;
-        row.reasoningTokens += model.reasoningTokens * share;
-        row.totalTokens += model.totalTokens * share;
+        row.inputTokens += apportionInt(model.inputTokens, n, i);
+        row.outputTokens += apportionInt(model.outputTokens, n, i);
+        row.cacheReadTokens += apportionInt(model.cacheReadTokens, n, i);
+        row.cacheWriteTokens += apportionInt(model.cacheWriteTokens, n, i);
+        row.reasoningTokens += apportionInt(model.reasoningTokens, n, i);
+        row.totalTokens += apportionInt(model.totalTokens, n, i);
       }
     }
   }
