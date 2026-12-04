@@ -152,6 +152,7 @@ interface Generation {
   modelId: string;
   display: string;
   modelEnum: string;
+  isSubagent: boolean;
   calls: Field[][];
 }
 
@@ -181,6 +182,13 @@ function decodeGeneration(row: number, data: Uint8Array, stepTime: Map<number, n
   if (calls.length === 0 && total) calls.push(fields(total));
   const lastStep = meta.get("last_step_index");
   const stepIndex = lastStep !== undefined && /^\d+$/.test(lastStep) ? Number(lastStep) : undefined;
+  const cascadeId = meta.get("cascade_id") ?? "";
+  const rootCascadeId = meta.get("root_cascade_id") ?? "";
+  const isSubagent = Boolean(
+    meta.get("parent_cascade_id") ||
+      meta.get("subagent_type") ||
+      (rootCascadeId && cascadeId && rootCascadeId !== cascadeId)
+  );
   return {
     row,
     timestamp:
@@ -189,6 +197,7 @@ function decodeGeneration(row: number, data: Uint8Array, stepTime: Map<number, n
     modelId: text(one(g, 19)),
     display: text(one(g, 21)),
     modelEnum: meta.get("model_enum") ?? "",
+    isSubagent,
     calls,
   } satisfies Generation;
 }
@@ -312,8 +321,9 @@ async function decodeDb(dbPath: string): Promise<DecodedDb> {
 // and its -wal sidecar. A persisted per-home enumNamesCache avoids decoding
 // unchanged historical DBs across daemon restarts simply to build the enum -> model map.
 const MAX_DECODED_CACHE_ENTRIES = 256;
-const ENUM_CACHE_VERSION = 1;
+const ENUM_CACHE_VERSION = 2;
 const ENUM_CACHE_STAT_CONCURRENCY = 32;
+const DECODE_CONCURRENCY = 16;
 const MAX_ENUM_CACHE_BYTES = 10 * 1024 * 1024;
 const decodedCache = new Map<string, { key: string; decoded: DecodedDb }>();
 
@@ -450,7 +460,8 @@ function recordEnumMappingsToCache(
   const displays = new Map<string, string>();
   for (const g of decoded.gens) {
     if (!g.modelEnum) continue;
-    if (isRealId(g.modelId) && !ids.has(g.modelEnum)) ids.set(g.modelEnum, g.modelId);
+    const canonical = canonicalEnumId(g.modelId, g.display);
+    if (canonical && !ids.has(g.modelEnum)) ids.set(g.modelEnum, canonical);
     if (g.display && !displays.has(g.modelEnum)) displays.set(g.modelEnum, g.display);
   }
   cache.set(dbPath, { key, ids, displays });
@@ -489,7 +500,8 @@ async function readEnumNamesOnly(dbPath: string): Promise<{
         if (!modelEnum) continue;
         const modelId = text(one(g, 19));
         const display = text(one(g, 21));
-        if (isRealId(modelId) && !ids.has(modelEnum)) ids.set(modelEnum, modelId);
+        const canonical = canonicalEnumId(modelId, display);
+        if (canonical && !ids.has(modelEnum)) ids.set(modelEnum, canonical);
         if (display && !displays.has(modelEnum)) displays.set(modelEnum, display);
       }
     } finally {
@@ -539,7 +551,39 @@ function slugFromDisplay(display: string): string {
     .replace(/\s+/g, "-");
 }
 
-const isRealId = (id: string) => id !== "" && !id.endsWith("-default");
+const INTERNAL_ROUTING_ID_RE = /(?:-default|-worker-agy)$/i;
+const ORCHESTRATOR_CODENAME_RE =
+  /^gemini-(?:pro|flash)-orchestrator-(hydrogen|neon|argon|carbon)$/i;
+const EFFORT_TIER_SUFFIX_RE =
+  /(?:-tiered-(?:minimal|low|medium|high|xhigh)|-(?:minimal|low|medium|high|xhigh)|-thinking)$/i;
+const VENDOR_DISPLAY_RE = /^(?:gemini\s+\d|claude\s+)/i;
+
+const isRealId = (id: string) =>
+  id !== "" && !INTERNAL_ROUTING_ID_RE.test(id) && !ORCHESTRATOR_CODENAME_RE.test(id);
+
+/**
+ * Normalize Antigravity routing aliases and effort/tier suffixes to their
+ * canonical model id for unified reporting and Kosha pricing lookup. Distinct
+ * pricing tiers (`-fast`, `-lite`, `-mini`, `-nano`, `-pro`, `-flash`, `-batch`)
+ * are preserved intact.
+ */
+export function canonicalizeAntigravityModel(modelId: string, display: string): string {
+  const orchMatch = ORCHESTRATOR_CODENAME_RE.exec(modelId);
+  if (orchMatch) {
+    return `gemini-4-${orchMatch[1]!.toLowerCase()}`;
+  }
+  if (!modelId || INTERNAL_ROUTING_ID_RE.test(modelId)) {
+    return display && VENDOR_DISPLAY_RE.test(display) ? slugFromDisplay(display) : "";
+  }
+  return modelId.replace(EFFORT_TIER_SUFFIX_RE, "");
+}
+
+function canonicalEnumId(modelId: string, display: string): string {
+  if (ORCHESTRATOR_CODENAME_RE.test(modelId) || isRealId(modelId)) {
+    return canonicalizeAntigravityModel(modelId, display);
+  }
+  return "";
+}
 
 interface ModelNames {
   /** model_enum → the model id another row gave it. */
@@ -608,16 +652,23 @@ async function modelNames(homeDir: string): Promise<ModelNames> {
 }
 
 /**
- * The row's own id, then the id its enum has elsewhere (so a row can't come
- * out as "claude-sonnet-4.6" beside "claude-sonnet-4-6"), then a display
- * name (own, then its enum's), then the raw alias.
+ * The row's own canonicalized id, then the Canonical id its enum has elsewhere
+ * (so a row can't come out as "claude-sonnet-4.6" beside "claude-sonnet-4-6"),
+ * then a display name (own, then its enum's), then the raw alias.
  */
 function modelOf(g: Generation, names: ModelNames): string {
-  if (isRealId(g.modelId)) return g.modelId;
+  if (ORCHESTRATOR_CODENAME_RE.test(g.modelId) || isRealId(g.modelId)) {
+    return canonicalizeAntigravityModel(g.modelId, g.display);
+  }
   const byEnum = g.modelEnum ? names.ids.get(g.modelEnum) : undefined;
-  if (byEnum) return byEnum;
+  if (byEnum) return canonicalizeAntigravityModel(byEnum, g.display) || byEnum;
   const display = g.display || (g.modelEnum ? names.displays.get(g.modelEnum) : undefined);
-  if (display) return slugFromDisplay(display);
+  if (display) {
+    if (g.modelId && INTERNAL_ROUTING_ID_RE.test(g.modelId)) {
+      return VENDOR_DISPLAY_RE.test(display) ? slugFromDisplay(display) : g.modelId;
+    }
+    return slugFromDisplay(display);
+  }
   return g.modelId || "unknown";
 }
 
@@ -660,6 +711,7 @@ function recordsOf(
           model,
           project: decoded.project,
           ...(decoded.cwd ? { cwd: decoded.cwd } : {}),
+          ...(g.isSubagent ? { isSubagent: true } : {}),
           sourceFile: dbPath,
           inputTokens,
           outputTokens,
@@ -710,9 +762,15 @@ export async function scanConversations(
   const cascades = new Set<string>();
   const byId = new Map<string, TokenRecord>();
   let names: ModelNames | null = null;
-  for (const dbPath of listConversationDbs(homeDir)) {
+  const dbs = listConversationDbs(homeDir);
+  for (const dbPath of dbs) {
     cascades.add(basename(dbPath, ".db"));
-    if (opts?.modifiedSinceMs !== undefined) {
+  }
+
+  let activeDbs = dbs;
+  if (opts?.modifiedSinceMs !== undefined) {
+    const threshold = opts.modifiedSinceMs;
+    const modified = await mapWithConcurrency(dbs, ENUM_CACHE_STAT_CONCURRENCY, async (dbPath) => {
       // An empty -wal holds no writes: macOS SQLite leaves one behind.
       let changed = 0;
       for (const f of [dbPath, `${dbPath}-wal`]) {
@@ -723,28 +781,51 @@ export async function scanConversations(
           /* no -wal */
         }
       }
-      if (changed < opts.modifiedSinceMs) continue;
+      return changed >= threshold ? dbPath : null;
+    });
+    activeDbs = modified.filter((p): p is string => p !== null);
+  }
+
+  const decodedResults = await mapWithConcurrency(
+    activeDbs,
+    DECODE_CONCURRENCY,
+    async (
+      dbPath
+    ): Promise<
+      | { dbPath: string; decoded: DecodedDb; error?: undefined }
+      | { dbPath: string; decoded?: undefined; error: unknown }
+    > => {
+      try {
+        return { dbPath, decoded: await decodeCached(dbPath, homeDir) };
+      } catch (error) {
+        return { dbPath, error };
+      }
     }
-    let decoded: DecodedDb;
-    try {
-      decoded = await decodeCached(dbPath, homeDir);
-    } catch (error) {
+  );
+
+  for (const item of decodedResults) {
+    if ("error" in item && item.error !== undefined) {
       opts?.onWarning?.(
-        `antigravity: skipped ${dbPath}: ${error instanceof Error ? error.message : error}`,
-        { file: dbPath }
+        `antigravity: skipped ${item.dbPath}: ${
+          item.error instanceof Error ? item.error.message : item.error
+        }`,
+        { file: item.dbPath }
       );
       continue;
     }
-    const needsEnumNames = decoded.gens.some((g) => !isRealId(g.modelId));
+    const decoded = item.decoded!;
+    const needsEnumNames = decoded.gens.some(
+      (g) => !isRealId(g.modelId) && !ORCHESTRATOR_CODENAME_RE.test(g.modelId)
+    );
     if (needsEnumNames) names ??= await modelNames(homeDir);
     const { records, undated } = recordsOf(
-      dbPath,
+      item.dbPath,
       decoded,
       names ?? { ids: new Map(), displays: new Map() }
     );
     if (undated > 0) {
       opts?.onNotice?.(
-        `antigravity: ${undated} call(s) in ${dbPath} have no time recorded and were not counted`
+        `antigravity: ${undated} call(s) in ${item.dbPath} have no time recorded and were not counted`
       );
     }
     for (const r of records) {
@@ -754,6 +835,7 @@ export async function scanConversations(
         byId.set(id, r);
         continue;
       }
+      if (!r.isSubagent) prev.isSubagent = undefined;
       prev.inputTokens = Math.max(prev.inputTokens, r.inputTokens);
       prev.outputTokens = Math.max(prev.outputTokens, r.outputTokens);
       prev.cacheReadTokens = Math.max(prev.cacheReadTokens, r.cacheReadTokens);

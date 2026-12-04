@@ -246,6 +246,10 @@ export interface ProjectSummary {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   reasoningTokens: number;
+  /** Subset of project usage driven by subagent turns (`isSubagent: true`). Only populated when > 0. */
+  subagentTokens?: number;
+  subagentCost?: number;
+  subagentRecords?: number;
   models: ModelSummary[];
   providers: ProviderSummary[];
   dailyBreakdown: DailyEntry[];
@@ -496,9 +500,11 @@ export interface StatbarSignals {
   subagentToday: {
     /** USD attributed to subagent records today. */
     cost: number;
+    /** Total tokens attributed to subagent records today. */
+    tokens?: number;
     /** Number of subagent records today. */
     records: number;
-    /** cost / totalCost today, 0..1. 0 when no spend today. */
+    /** cost / totalCost today (falls back to subagentTokens / totalTokens when unpriced), 0..1. */
     share: number;
   };
   /**

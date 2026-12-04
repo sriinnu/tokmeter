@@ -535,6 +535,9 @@ export function computeProviderBreakdownFromState(
 // ─── Projects ──────────────────────────────────────────────────────────────
 
 interface ProjectAccum extends CostedTokens {
+  subagentTokens: number;
+  subagentCost: number;
+  subagentRecords: number;
   rawProjects: Set<string>;
   firstUsed: number;
   lastUsed: number;
@@ -546,6 +549,9 @@ function newProjectAccum(): ProjectAccum {
   return {
     ...zeroTokens(),
     cost: 0,
+    subagentTokens: 0,
+    subagentCost: 0,
+    subagentRecords: 0,
     rawProjects: new Set(),
     firstUsed: Number.POSITIVE_INFINITY,
     lastUsed: Number.NEGATIVE_INFINITY,
@@ -565,6 +571,9 @@ function foldProjectDay(acc: ProjectAccum, date: string, buckets: ProjectDayBuck
     acc.rawProjects.add(pb.project);
     addTokens(acc, pb);
     acc.cost += pb.cost;
+    acc.subagentTokens += pb.subagentTokens ?? 0;
+    acc.subagentCost += pb.subagentCost ?? 0;
+    acc.subagentRecords += pb.subagentRecords ?? 0;
     if (pb.firstUsed > 0 && pb.firstUsed < acc.firstUsed) acc.firstUsed = pb.firstUsed;
     if (pb.lastUsed > acc.lastUsed) acc.lastUsed = pb.lastUsed;
     for (const mb of Object.values(pb.modelBuckets)) foldCrossCut(acc.modelTotals, mb);
@@ -618,6 +627,13 @@ function projectAccumToSummary(
     cacheReadTokens: acc.cacheReadTokens,
     cacheWriteTokens: acc.cacheWriteTokens,
     reasoningTokens: acc.reasoningTokens,
+    ...(acc.subagentRecords > 0 || acc.subagentTokens > 0
+      ? {
+          subagentTokens: acc.subagentTokens,
+          subagentCost: acc.subagentCost,
+          subagentRecords: acc.subagentRecords,
+        }
+      : {}),
     models,
     providers,
     dailyBreakdown,

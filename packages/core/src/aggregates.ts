@@ -92,6 +92,10 @@ export interface ProjectDayBucket extends TokenBuckets {
    * aggregateByModel grouping.
    */
   modelBuckets: Record<string, ProjectModelDayBucket>;
+  /** Subset of this project's usage driven by subagent records (`r.isSubagent`). */
+  subagentTokens?: number;
+  subagentCost?: number;
+  subagentRecords?: number;
 }
 
 /** Per-provider rollup within a single day. */
@@ -384,6 +388,11 @@ export function aggregateRecordsByDay(records: TokenRecord[]): DailyAggregate[] 
     project.cost += r.cost;
     addBuckets(project, r);
     project.recordCount++;
+    if (r.isSubagent) {
+      project.subagentTokens = (project.subagentTokens ?? 0) + tokensTotal(r);
+      project.subagentCost = (project.subagentCost ?? 0) + r.cost;
+      project.subagentRecords = (project.subagentRecords ?? 0) + 1;
+    }
     if (r.timestamp < project.firstUsed) project.firstUsed = r.timestamp;
     if (r.timestamp > project.lastUsed) project.lastUsed = r.timestamp;
     if (!project.models.includes(r.model)) project.models.push(r.model);
@@ -651,6 +660,15 @@ export function subtractDailyAggregate(
     const target = out.projects[k];
     if (!target) continue;
     addBucketTotals(target, dproj, -1);
+    const subTok = Math.max(0, (target.subagentTokens ?? 0) - (dproj.subagentTokens ?? 0));
+    if (subTok > 0) target.subagentTokens = subTok;
+    else delete target.subagentTokens;
+    const rawSubCost = (target.subagentCost ?? 0) - (dproj.subagentCost ?? 0);
+    if (rawSubCost > 0 && Math.abs(rawSubCost) >= 1e-12) target.subagentCost = rawSubCost;
+    else delete target.subagentCost;
+    const subRec = Math.max(0, (target.subagentRecords ?? 0) - (dproj.subagentRecords ?? 0));
+    if (subRec > 0) target.subagentRecords = subRec;
+    else delete target.subagentRecords;
     for (const [mk, dmb] of Object.entries(dproj.modelBuckets)) {
       const mb = target.modelBuckets[mk];
       if (!mb) continue;
@@ -748,6 +766,18 @@ export function mergeDailyAggregate(
       out.projects[k] = { ...addProj, models: [...addProj.models], modelBuckets };
     } else {
       addBucketTotals(existing, addProj, 1);
+      if (addProj.subagentTokens || existing.subagentTokens) {
+        const subTok = (existing.subagentTokens ?? 0) + (addProj.subagentTokens ?? 0);
+        if (subTok > 0) existing.subagentTokens = subTok;
+      }
+      if (addProj.subagentCost || existing.subagentCost) {
+        const subCost = (existing.subagentCost ?? 0) + (addProj.subagentCost ?? 0);
+        if (subCost > 0) existing.subagentCost = subCost;
+      }
+      if (addProj.subagentRecords || existing.subagentRecords) {
+        const subRec = (existing.subagentRecords ?? 0) + (addProj.subagentRecords ?? 0);
+        if (subRec > 0) existing.subagentRecords = subRec;
+      }
       if (
         addProj.firstUsed > 0 &&
         (existing.firstUsed === 0 || addProj.firstUsed < existing.firstUsed)

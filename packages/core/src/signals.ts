@@ -259,8 +259,10 @@ export function computeStatbarSignals(
 
   // ── Cache hit today ────────────────────────────────────────────────────
   let todayCost = 0;
+  let todayTokens = 0;
   for (const r of todayRecords) {
     todayCost += r.cost;
+    todayTokens += recordTotal(r);
   }
   const todayUsage = sumUsage(todayRecords);
   const cacheHitToday = {
@@ -335,19 +337,28 @@ export function computeStatbarSignals(
   };
 
   // ── Subagent share (today) ─────────────────────────────────────────────
-  // Claude Code's Task tool spawns subagents in a separate JSONL. Roll up
-  // their cost today so the user can spot runaway nested agent work.
+  // Claude Code, Codex, Antigravity, Kimi, and DeepSeek harness subagents tag
+  // child turns with `isSubagent: true`. Roll up their cost and tokens today
+  // so the user can spot runaway nested agent work or swarm fan-outs.
   let subagentCost = 0;
+  let subagentTokens = 0;
   let subagentRecordCount = 0;
   for (const r of todayRecords) {
     if (!r.isSubagent) continue;
     subagentCost += r.cost;
+    subagentTokens += recordTotal(r);
     subagentRecordCount++;
   }
   const subagentToday = {
     cost: subagentCost,
+    tokens: subagentTokens,
     records: subagentRecordCount,
-    share: todayCost > 0.0001 ? subagentCost / todayCost : 0,
+    share:
+      todayCost > 0.0001
+        ? subagentCost / todayCost
+        : todayTokens > 0
+          ? subagentTokens / todayTokens
+          : 0,
   };
 
   // ── Reasoning share (today) ────────────────────────────────────────────

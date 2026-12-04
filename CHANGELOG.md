@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Antigravity swarm model canonicalization & subagent visibility (`antigravity-conversations`, `record-cache`, `macOS Bar`)**:
+  - Canonicalizes Antigravity effort/tier model IDs (`-tiered-high`, `-tiered-xhigh`, `-low`/`-medium`/`-high`, `-thinking`) and internal orchestrator/worker routing aliases (`gemini-flash-worker-agy`, `gemini-pro-orchestrator-*`) to their canonical model IDs while preserving billed tier variants (`-fast`, `-lite`, `-mini`, `-nano`, `-batch`) and bumping `CACHE_VERSION` (`34` → `35`).
+  - Tags Antigravity subagent cascades (`parent_cascade_id`, `subagent_type`, `root_cascade_id !== cascade_id`) with `isSubagent: true` and parallelizes `scanConversations` decoding.
+  - Propagates per-project `subagentTokens`, `subagentCost`, and `subagentRecords` subsets across Core rollups and `ProjectSummary`, plus `subagentToday.tokens` and token-share fallback in `StatbarSignals`.
+  - Surfaces subagent share (`subagents XX%` ribbon chip + per-project subagent share in Standard, Paper, all 5 skins, and Hub Top Projects) and token volume subtitles/proportional muted bars on unpriced models.
+
 ## [1.28.1] - 2026-12-03
 
 ### Fixed

@@ -88,6 +88,10 @@ function generation(opts: {
   modelId?: string;
   display?: string;
   modelEnum?: string;
+  parentCascadeId?: string;
+  subagentType?: string;
+  cascadeId?: string;
+  rootCascadeId?: string;
   lastStep: number;
   noCalls?: boolean;
 }): Buffer {
@@ -121,6 +125,10 @@ function generation(opts: {
         )),
     ...(opts.modelId ? [bf(19, opts.modelId)] : []),
     ...(opts.modelEnum ? [kv("model_enum", opts.modelEnum)] : []),
+    ...(opts.parentCascadeId ? [kv("parent_cascade_id", opts.parentCascadeId)] : []),
+    ...(opts.subagentType ? [kv("subagent_type", opts.subagentType)] : []),
+    ...(opts.cascadeId ? [kv("cascade_id", opts.cascadeId)] : []),
+    ...(opts.rootCascadeId ? [kv("root_cascade_id", opts.rootCascadeId)] : []),
     kv("last_step_index", String(opts.lastStep)),
     ...(opts.display ? [bf(21, opts.display)] : [])
   );
@@ -554,5 +562,153 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
 
     const records = await new AntigravityParser().scan(home);
     expect(records.map((r) => r.model)).toEqual(["gemini-3.1-pro"]);
+  });
+
+  it("canonicalizes tiered/effort suffixes and orchestrator aliases while preserving distinct tiers", async () => {
+    seedConversation(
+      "cascade-canon",
+      [
+        generation({
+          startMs: T0,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen-tiered-high",
+          display: "Gemini 4 Hydrogen (High)",
+          modelEnum: "M530",
+          calls: [{ input: 10, thinking: 1, response: 2, id: "k-th" }],
+        }),
+        generation({
+          startMs: T0 + 1000,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen-tiered-xhigh",
+          display: "Gemini 4 Hydrogen (XHigh)",
+          modelEnum: "M531",
+          calls: [{ input: 11, thinking: 1, response: 2, id: "k-txh" }],
+        }),
+        generation({
+          startMs: T0 + 2000,
+          lastStep: 0,
+          modelId: "gemini-flash-worker-agy",
+          display: "Gemini 4 Hydrogen (Orchestrator)",
+          modelEnum: "M669",
+          calls: [{ input: 12, thinking: 1, response: 2, id: "k-worker" }],
+        }),
+        generation({
+          startMs: T0 + 3000,
+          lastStep: 0,
+          modelId: "gemini-pro-orchestrator-neon",
+          display: "Orchestrator (Neon)",
+          modelEnum: "M537",
+          calls: [{ input: 13, thinking: 1, response: 2, id: "k-orch" }],
+        }),
+        generation({
+          startMs: T0 + 4000,
+          lastStep: 0,
+          modelId: "claude-opus-5-5-high",
+          display: "Claude Opus 5.5 (High)",
+          modelEnum: "M402",
+          calls: [{ input: 14, thinking: 1, response: 2, id: "k-opus" }],
+        }),
+        generation({
+          startMs: T0 + 5000,
+          lastStep: 0,
+          modelId: "claude-opus-4-6-thinking",
+          display: "Claude Opus 4.6 (Thinking)",
+          modelEnum: "M26",
+          calls: [{ input: 15, thinking: 1, response: 2, id: "k-think" }],
+        }),
+        generation({
+          startMs: T0 + 6000,
+          lastStep: 0,
+          modelId: "gemini-4-neon-fast",
+          display: "Gemini 4 Neon Fast",
+          modelEnum: "M999",
+          calls: [{ input: 16, thinking: 1, response: 2, id: "k-fast" }],
+        }),
+        generation({
+          startMs: T0 + 7000,
+          lastStep: 0,
+          modelId: "gemini-3.5-flash-lite",
+          display: "Gemini 3.5 Flash Lite",
+          modelEnum: "M198",
+          calls: [{ input: 17, thinking: 1, response: 2, id: "k-lite" }],
+        }),
+      ],
+      [{ idx: 0, ms: T0 }],
+      { app: "antigravity-cli" }
+    );
+
+    const records = await new AntigravityParser().scan(home);
+    const byId = new Map(records.map((r) => [r.apiCallId, r.model]));
+    expect(byId.get("k-th")).toBe("gemini-4-hydrogen");
+    expect(byId.get("k-txh")).toBe("gemini-4-hydrogen");
+    expect(byId.get("k-worker")).toBe("gemini-4-hydrogen");
+    expect(byId.get("k-orch")).toBe("gemini-4-neon");
+    expect(byId.get("k-opus")).toBe("claude-opus-5-5");
+    expect(byId.get("k-think")).toBe("claude-opus-4-6");
+    expect(byId.get("k-fast")).toBe("gemini-4-neon-fast");
+    expect(byId.get("k-lite")).toBe("gemini-3.5-flash-lite");
+  });
+
+  it("tags subagent cascades via metadata and clears isSubagent if also seen on a root cascade", async () => {
+    seedConversation(
+      "cascade-root",
+      [
+        generation({
+          startMs: T0,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen",
+          cascadeId: "cascade-root",
+          rootCascadeId: "cascade-root",
+          calls: [
+            { input: 50, thinking: 5, response: 5, id: "root-only" },
+            { input: 60, thinking: 5, response: 5, id: "shared-root-wins" },
+          ],
+        }),
+      ],
+      [{ idx: 0, ms: T0 }],
+      { app: "antigravity-cli" }
+    );
+    seedConversation(
+      "cascade-child-1",
+      [
+        generation({
+          startMs: T0 + 1000,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen-tiered-high",
+          parentCascadeId: "cascade-root",
+          subagentType: "teamwork_worker",
+          cascadeId: "cascade-child-1",
+          rootCascadeId: "cascade-root",
+          calls: [
+            { input: 100, thinking: 10, response: 10, id: "sub-worker" },
+            { input: 60, thinking: 5, response: 5, id: "shared-root-wins" },
+          ],
+        }),
+      ],
+      [{ idx: 0, ms: T0 + 1000 }],
+      { app: "antigravity-cli" }
+    );
+    seedConversation(
+      "cascade-child-2",
+      [
+        generation({
+          startMs: T0 + 2000,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen-tiered-xhigh",
+          cascadeId: "cascade-child-2",
+          rootCascadeId: "cascade-root",
+          calls: [{ input: 200, thinking: 20, response: 20, id: "sub-root-diff" }],
+        }),
+      ],
+      [{ idx: 0, ms: T0 + 2000 }],
+      { app: "antigravity-cli" }
+    );
+
+    const records = await new AntigravityParser().scan(home);
+    const byId = new Map(records.map((r) => [r.apiCallId, r]));
+    expect(byId.get("root-only")?.isSubagent).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.isSubagent).toBeUndefined();
+    expect(byId.get("sub-worker")?.isSubagent).toBe(true);
+    expect(byId.get("sub-root-diff")?.isSubagent).toBe(true);
   });
 });

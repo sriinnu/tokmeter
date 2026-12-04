@@ -121,6 +121,7 @@ function fixtureRecords(now: number): TokenRecord[] {
       model: "opus",
       inputTokens: 200,
       outputTokens: 75,
+      isSubagent: true,
       cost: 2.5,
     }),
     // One day ago — codex/gpt-5 on project beta + claude-code/sonnet on alpha
@@ -356,6 +357,10 @@ describe("Phase 2 parity — getAllProjects", () => {
       .map(sortProjectSummary)
       .sort((a, b) => a.project.localeCompare(b.project));
     expect(fresh).toEqual(legacy);
+    expect(fresh.find((p) => p.project === "alpha")?.subagentTokens).toBe(275);
+    expect(fresh.find((p) => p.project === "alpha")?.subagentCost).toBeCloseTo(2.5, 10);
+    expect(fresh.find((p) => p.project === "alpha")?.subagentRecords).toBe(1);
+    expect(fresh.find((p) => p.project === "beta")?.subagentTokens).toBeUndefined();
   });
 
   test("with hidden alias: both paths drop the hidden display", () => {

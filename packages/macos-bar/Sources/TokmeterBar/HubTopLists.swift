@@ -91,9 +91,9 @@ struct HubTopProjectRow: View {
                     .frame(minWidth: 56, alignment: .trailing)
             }
             .padding(.top, 7)
-            .padding(.bottom, project.topModelsInlineSummary == nil ? 7 : 2)
+            .padding(.bottom, subtitleLine == nil ? 7 : 2)
             .background(hovered ? Broadsheet.ink.opacity(0.05) : Color.clear)
-            if let modelsLine = project.topModelsInlineSummary {
+            if let modelsLine = subtitleLine {
                 HStack {
                     Text(modelsLine)
                         .font(.system(size: 10, design: .monospaced))
@@ -123,7 +123,7 @@ struct HubTopProjectRow: View {
                     .foregroundColor(bg.primaryTextColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let modelsLine = project.topModelsInlineSummary {
+                if let modelsLine = subtitleLine {
                     Text(modelsLine)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(bg.secondaryTextColor)
@@ -156,17 +156,33 @@ struct HubTopProjectRow: View {
         .help(tooltip)
     }
 
+    private var subtitleLine: String? {
+        switch (project.topModelsInlineSummary, project.subagentSummaryLabel) {
+        case let (models?, sub?):
+            return "\(models) · \(sub)"
+        case let (models?, nil):
+            return models
+        case let (nil, sub?):
+            return sub
+        case (nil, nil):
+            return nil
+        }
+    }
+
     /// Hover summary: total cost, active days, and average $/active-day.
     private var tooltip: String {
         let days = max(1, project.activeDays)
         let perDay = project.totalCost / Double(days)
-        let base = String(
+        var base = String(
             format: "%@ — %@ across %d active day%@ (avg %@/day)",
             project.project, Fmt.money(project.totalCost), project.activeDays,
             project.activeDays == 1 ? "" : "s", Fmt.money(perDay)
         )
         if let modelsLine = project.topModelsInlineSummary {
-            return "\(base) · Models: \(modelsLine)"
+            base += " · Models: \(modelsLine)"
+        }
+        if let sub = project.subagentSummaryLabel {
+            base += " · \(sub)"
         }
         return base
     }

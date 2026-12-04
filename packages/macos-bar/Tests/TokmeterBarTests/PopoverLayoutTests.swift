@@ -175,17 +175,19 @@ final class PopoverLayoutTests: XCTestCase {
     @MainActor
     func testLongMultiModelProjectNeverOverflowsPopoverHorizontally() throws {
         let aurivaJson = #"""
-        {"project":"AUriva","totalCost":26.78,"totalTokens":489000000,"activeDays":1,"lastUsed":1,
-         "providers":[{"provider":"antigravity","totalTokens":489000000,"cost":26.78,"models":[],"percentageOfTotal":1}],
+        {"project":"AUriva","totalCost":26.78,"totalTokens":2890000000,"activeDays":1,"lastUsed":1,
+         "subagentTokens":2716000000,"subagentCost":25.17,"subagentRecords":13468,
+         "providers":[{"provider":"antigravity","totalTokens":2890000000,"cost":26.78,"models":[],"percentageOfTotal":1}],
          "models":[
-           {"provider":"antigravity","model":"gemini-4-hydrogen","totalTokens":210000000,"cost":9.77},
-           {"provider":"antigravity","model":"gemini-4-neon","totalTokens":150000000,"cost":2.09},
-           {"provider":"antigravity","model":"gemini-flash-worker-preview","totalTokens":90000000,"cost":0.85},
-           {"provider":"antigravity","model":"deepseek-flash-v3-experimental","totalTokens":39000000,"cost":0.0}
+           {"provider":"antigravity","model":"gemini-4-hydrogen","totalTokens":2700000000,"cost":19.77},
+           {"provider":"antigravity","model":"gemini-4-neon","totalTokens":150000000,"cost":6.09},
+           {"provider":"antigravity","model":"gemini-flash-worker-preview","totalTokens":30000000,"cost":0.92},
+           {"provider":"antigravity","model":"deepseek-flash-v3-experimental","totalTokens":10000000,"cost":0.0}
          ]}
         """#
         let swarmJson = #"""
         {"project":"swarm-omega-1000-ann-b28b1503-extra-long-project-name","totalCost":14.03,"totalTokens":198000000,"activeDays":1,"lastUsed":1,
+         "subagentTokens":74000000,"subagentCost":5.20,"subagentRecords":42,
          "providers":[{"provider":"claude-code","totalTokens":198000000,"cost":14.03,"models":[],"percentageOfTotal":1}],
          "models":[
            {"provider":"claude-code","model":"opus-5-5","totalTokens":198000000,"cost":14.03}
@@ -193,6 +195,8 @@ final class PopoverLayoutTests: XCTestCase {
         """#
         let auriva = try JSONDecoder().decode(ProjectData.self, from: Data(aurivaJson.utf8))
         let swarm = try JSONDecoder().decode(ProjectData.self, from: Data(swarmJson.utf8))
+        XCTAssertEqual(auriva.subagentSummaryLabel, "94% subagents")
+        XCTAssertEqual(swarm.subagentSummaryLabel, "37% subagents")
         let nowSec = Date().timeIntervalSince1970
         let preferences = try XCTUnwrap(UserDefaults(suiteName: "TokmeterPopoverLayoutTests"))
 
@@ -200,6 +204,19 @@ final class PopoverLayoutTests: XCTestCase {
             let loader = TokmeterLoader(startPolling: false)
             loader.isWarming = false
             loader.pricingMtime = (nowSec - 1200) * 1000
+            loader.statbarSignals = StatbarSignals(
+                burnRate: BurnRate(costPerHour: 12.40, tokensPerHour: 850_000_000, windowMinutes: 60, recordsInWindow: 312),
+                cacheHitToday: CacheHitToday(rate: 0.94, canonicalRate: 0.94, readShare: 0.94, missRate: 0.06, freshInputShare: 0.06, cacheWriteShare: 0, cacheReadTokens: 2_600_000_000, cacheWriteTokens: 0, inputTokens: 170_000_000, freshInputTokens: 170_000_000, totalInputTokens: 2_770_000_000),
+                contextPressure: nil,
+                projectContextToday: nil,
+                pace: PaceSignal(multiple: 1.4, typicalCostByNow: 22.0, actualCostByNow: 31.0, daysOfHistory: 7),
+                compactionToday: CompactionToday(cost: 0, tokens: 0, share: 0, events: 0),
+                subagentToday: SubagentToday(cost: 30.37, tokens: 2_790_000_000, records: 13510, share: 0.75),
+                reasoningToday: ReasoningToday(tokens: 6_500_000, outputTokens: 16_000_000, share: 0.41, records: 900),
+                toolCallsToday: ToolCallsToday(byTool: [], totalCost: 0, callCount: 0, turnsWithTools: 0),
+                billingWindow: nil,
+                liveSession: LiveSession(provider: "antigravity", model: "gemini-4-hydrogen", project: "AUriva", ageSeconds: 18, lastRecordCost: 0.04)
+            )
             loader.quotaWindows = [
                 QuotaWindow(
                     agent: "claude-code", window: "7d", windowMinutes: 10_080, usedPct: 14,
@@ -339,6 +356,33 @@ final class PopoverLayoutTests: XCTestCase {
         let controller = UpdaterController(startingUpdater: true, bundle: Bundle(for: Self.self))
         XCTAssertFalse(UpdaterController.hasConfiguredFeed(in: Bundle(for: Self.self)))
         XCTAssertFalse(controller.canCheckForUpdates)
+    }
+
+    func testProjectSubagentShareAndUnpricedTokenFallback() {
+        let unpricedSwarm = ProjectData(
+            project: "unpriced-swarm",
+            totalCost: 0,
+            totalTokens: 1_000_000,
+            activeDays: 1,
+            lastUsed: 1,
+            subagentTokens: 920_000,
+            subagentCost: 0,
+            subagentRecords: 120
+        )
+        XCTAssertEqual(unpricedSwarm.subagentShare ?? -1, 0.92, accuracy: 0.001)
+        XCTAssertEqual(unpricedSwarm.subagentSummaryLabel, "92% subagents")
+
+        let negligible = ProjectData(
+            project: "tiny-sub",
+            totalCost: 10.0,
+            totalTokens: 100_000,
+            activeDays: 1,
+            lastUsed: 1,
+            subagentTokens: 100,
+            subagentCost: 0.01,
+            subagentRecords: 1
+        )
+        XCTAssertNil(negligible.subagentSummaryLabel)
     }
 
     private func findFirstScrollView(in view: NSView) -> NSScrollView? {

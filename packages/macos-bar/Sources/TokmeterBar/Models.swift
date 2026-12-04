@@ -188,11 +188,35 @@ struct ProjectData: Codable, Identifiable {
     let totalTokens: Int
     let activeDays: Int
     let lastUsed: Double?
+    /// Subset of project totals driven by subagent turns (`isSubagent: true`).
+    var subagentTokens: Int? = nil
+    var subagentCost: Double? = nil
+    var subagentRecords: Int? = nil
     /// Who worked on it, and on what. Absent from older daemons.
     var providers: [ProjectAgent]? = nil
     var models: [ProjectAgentModel]? = nil
 
     var id: String { project }
+
+    /// Share of project spend (or tokens when unpriced) attributed to subagents, 0…1.
+    var subagentShare: Double? {
+        guard (subagentRecords ?? 0) > 0 || (subagentTokens ?? 0) > 0 else { return nil }
+        if totalCost > 0.0001, let subCost = subagentCost, subCost > 0 {
+            return min(1, max(0, subCost / totalCost))
+        }
+        if totalTokens > 0, let subTok = subagentTokens, subTok > 0 {
+            return min(1, max(0, Double(subTok) / Double(totalTokens)))
+        }
+        return nil
+    }
+
+    /// Compact inline subagent badge when subagents contributed >= 1% (e.g. "94% subagents").
+    var subagentSummaryLabel: String? {
+        guard let share = subagentShare else { return nil }
+        let pct = Int((share * 100).rounded())
+        guard pct >= 1 else { return nil }
+        return "\(pct)% subagents"
+    }
 
     /// Agents that did something in this project, costliest first.
     var agents: [ProjectAgent] {
@@ -444,6 +468,7 @@ struct CompactionToday: Codable, Equatable {
 /// of their cost is going to nested agent work vs. main-session turns.
 struct SubagentToday: Codable, Equatable {
     let cost: Double
+    var tokens: Int? = nil
     let records: Int
     let share: Double
 }

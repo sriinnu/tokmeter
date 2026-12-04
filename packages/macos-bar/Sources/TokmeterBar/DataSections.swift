@@ -95,6 +95,7 @@ struct ModelsSection: View {
                     .foregroundColor(theme.backgroundMode.secondaryTextColor)
             } else {
                 let maxCost = activeModels.first?.cost ?? 1
+                let maxTokens = max(activeModels.map(\.tokens).max() ?? 1, 1)
                 // The same model can appear under two providers (codex +
                 // codex-desktop) — those rows are otherwise byte-identical
                 // (glyph and label derive from the model name), so surface
@@ -104,7 +105,7 @@ struct ModelsSection: View {
                         .filter { $0.value.count > 1 }.keys
                 )
                 ForEach(activeModels) { model in
-                    modelRow(model, maxCost: maxCost, showProvider: dupNames.contains(Fmt.rowModelName(model.model)))
+                    modelRow(model, maxCost: maxCost, maxTokens: maxTokens, showProvider: dupNames.contains(Fmt.rowModelName(model.model)))
                 }
                 if showAllModels || availableModels.count > activeModels.count {
                     Button(showAllModels ? "Show fewer" : "Show all \(availableModels.count) models") {
@@ -172,37 +173,40 @@ struct ModelsSection: View {
         return true
     }
 
-    private func modelRow(_ model: ModelUsage, maxCost: Double, showProvider: Bool = false) -> some View {
-        styledModelRow(model, maxCost: maxCost, showProvider: showProvider)
+    private func modelRow(_ model: ModelUsage, maxCost: Double, maxTokens: Int, showProvider: Bool = false) -> some View {
+        styledModelRow(model, maxCost: maxCost, maxTokens: maxTokens, showProvider: showProvider)
             // Names truncate; hovering shows the full id in every theme.
             .modelNamePill(model.model, provider: model.provider, theme: theme)
             .accessibilityHint(model.model)
     }
 
     @ViewBuilder
-    private func styledModelRow(_ model: ModelUsage, maxCost: Double, showProvider: Bool) -> some View {
+    private func styledModelRow(_ model: ModelUsage, maxCost: Double, maxTokens: Int, showProvider: Bool) -> some View {
+        let activityOnly = isActivityOnly(model)
+        let subtitle = rowSubtitle(model, activityOnly: activityOnly, showProvider: showProvider)
         if let skin = theme.skin {
-            let activityOnly = isActivityOnly(model)
             SkinModelRow(skin: skin, row: ModelRowData(
                 model: model,
                 name: Fmt.rowModelName(model.model),
-                provider: rowSubtitle(model, showProvider: showProvider),
+                provider: subtitle,
                 share: activityOnly ? 0 : min(model.cost / max(maxCost, 0.01), 1.0),
                 activityOnly: activityOnly,
                 help: modelHelp(model, activityOnly: activityOnly)
             ), theme: theme)
         } else if theme == .paper {
-            paperModelRow(model, maxCost: maxCost, showProvider: showProvider)
+            paperModelRow(model, maxCost: maxCost, maxTokens: maxTokens, subtitle: subtitle, activityOnly: activityOnly)
         } else {
-            standardModelRow(model, maxCost: maxCost, showProvider: showProvider)
+            standardModelRow(model, maxCost: maxCost, maxTokens: maxTokens, subtitle: subtitle, activityOnly: activityOnly)
         }
     }
 
     /// Paper: a newspaper column chart. Serif name, a thin ink bar on a
     /// hairline track, the figure in ink. The token mix stays in the tooltip.
-    private func paperModelRow(_ model: ModelUsage, maxCost: Double, showProvider: Bool) -> some View {
-        let activityOnly = isActivityOnly(model)
+    private func paperModelRow(_ model: ModelUsage, maxCost: Double, maxTokens: Int, subtitle: String?, activityOnly: Bool) -> some View {
         let isFree = Fmt.isFreeModel(model.model)
+        let pct = activityOnly
+            ? (model.tokens > 0 ? max(0.12, min(1.0, Double(model.tokens) / Double(maxTokens))) : 0.12)
+            : min(model.cost / max(maxCost, 0.01), 1.0)
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Fmt.rowModelName(model.model))
@@ -210,7 +214,7 @@ struct ModelsSection: View {
                     .foregroundColor(Broadsheet.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let subtitle = rowSubtitle(model, showProvider: showProvider) {
+                if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 9, design: .serif).italic())
                         .foregroundColor(Broadsheet.muted)
@@ -219,12 +223,11 @@ struct ModelsSection: View {
             }
             .frame(width: 132, alignment: .leading)
             GeometryReader { geo in
-                let pct = CGFloat(min(model.cost / max(maxCost, 0.01), 1.0))
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Broadsheet.ink.opacity(0.18)).frame(height: 0.5)
                     Rectangle()
                         .fill(activityOnly ? Broadsheet.muted.opacity(0.5) : Broadsheet.ink)
-                        .frame(width: safeDim(geo.size.width * (activityOnly ? 0.12 : pct), floor: 3), height: 4)
+                        .frame(width: safeDim(geo.size.width * CGFloat(pct), floor: 3), height: 4)
                 }
                 .frame(maxHeight: .infinity)
                 .animation(.spring(response: 0.6, dampingFraction: 0.75), value: model.cost)
@@ -244,16 +247,16 @@ struct ModelsSection: View {
         .padding(.vertical, 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(activityOnly
-            ? "\(Fmt.rowModelName(model.model)): \(isFree ? "free" : "price unavailable")"
+            ? "\(Fmt.rowModelName(model.model)): \(isFree ? "free" : "price unavailable")\(model.tokens > 0 ? ", \(Fmt.number(model.tokens)) tokens" : "")"
             : "\(Fmt.rowModelName(model.model)): \(Fmt.money(model.cost))")
     }
 
-    /// The line under a row's name: which route served it, and what a free
-    /// model did, since it has no dollars to show for it.
-    private func rowSubtitle(_ model: ModelUsage, showProvider: Bool) -> String? {
+    /// The line under a row's name: which route served it, and token volume
+    /// when a row has no dollar cost to show (free tier or unpriced model).
+    private func rowSubtitle(_ model: ModelUsage, activityOnly: Bool, showProvider: Bool) -> String? {
         let route = Fmt.servedBy(model.model)
         let provider = (showProvider || route != nil) ? (route ?? model.provider) : nil
-        guard Fmt.isFreeModel(model.model), model.tokens > 0 else { return provider }
+        guard activityOnly, model.tokens > 0 else { return provider }
         // The name column is narrow, so "tokens" only fits when it's alone.
         let tokens = Fmt.number(model.tokens)
         return provider.map { "\($0) · \(tokens)" } ?? "\(tokens) tokens"
@@ -276,8 +279,10 @@ struct ModelsSection: View {
             )
     }
 
-    private func standardModelRow(_ model: ModelUsage, maxCost: Double, showProvider: Bool) -> some View {
-        let activityOnly = isActivityOnly(model)
+    private func standardModelRow(_ model: ModelUsage, maxCost: Double, maxTokens: Int, subtitle: String?, activityOnly: Bool) -> some View {
+        let pct = activityOnly
+            ? (model.tokens > 0 ? max(0.12, min(1.0, Double(model.tokens) / Double(maxTokens))) : 0.12)
+            : min(model.cost / max(maxCost, 0.01), 1.0)
         return HStack(spacing: 8) {
             HStack(spacing: 3) {
                 ProviderMark(provider: model.provider, size: 12, color: c.accent)
@@ -287,7 +292,7 @@ struct ModelsSection: View {
                         .foregroundColor(theme.backgroundMode.primaryTextColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if let subtitle = rowSubtitle(model, showProvider: showProvider) {
+                    if let subtitle {
                         Text(subtitle)
                             .font(.system(size: 8, design: theme.fonts.bodyDesign))
                             .foregroundColor(theme.backgroundMode.secondaryTextColor)
@@ -297,7 +302,6 @@ struct ModelsSection: View {
             }
             .frame(width: 136, alignment: .leading)
             GeometryReader { geo in
-                let pct = CGFloat(min(model.cost / max(maxCost, 0.01), 1.0))
                 Capsule()
                     .fill(Color.gray.opacity(0.15))
                     .overlay(
@@ -319,7 +323,7 @@ struct ModelsSection: View {
                                             )
                                         ))
                                 )
-                                .frame(width: safeDim(geo.size.width * (activityOnly ? 0.12 : pct), floor: 4))
+                                .frame(width: safeDim(geo.size.width * CGFloat(pct), floor: 4))
                             Spacer(minLength: 0)
                         }
                     )
@@ -329,21 +333,14 @@ struct ModelsSection: View {
             .frame(height: 6)
             .help(modelHelp(model, activityOnly: activityOnly))
             if activityOnly {
-                // A known-zero-cost row can still carry a real, honest token
-                // count (e.g. Codex Desktop's SQLite-sourced total) — show
-                // that number rather than an unhelpful "no cost data" when we
-                // actually have real data, just not a priceable one.
-                // "Unavailable" wrapped to "Unavailabl / e" in the 56pt cost
-                // column. An em dash in the dollar column's font keeps the
-                // column aligned; VoiceOver and the hover help say what it means.
                 let isFree = Fmt.isFreeModel(model.model)
                 Text(isFree ? "free" : "—")
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .foregroundColor(isFree ? c.accent : theme.backgroundMode.secondaryTextColor)
                     .lineLimit(1)
                     .frame(width: 56, alignment: .trailing)
-                    .help(isFree ? "Free model: \(model.tokens.formatted()) tokens" : "Price unavailable")
-                    .accessibilityLabel(isFree ? "Free" : "Price unavailable")
+                    .help(isFree ? "Free model: \(model.tokens.formatted()) tokens" : (model.tokens > 0 ? "Price unavailable: \(model.tokens.formatted()) tokens" : "Price unavailable"))
+                    .accessibilityLabel(isFree ? "Free" : (model.tokens > 0 ? "Price unavailable, \(Fmt.number(model.tokens)) tokens" : "Price unavailable"))
             } else {
                 Text(Fmt.money(model.cost))
                     .lineLimit(1)
@@ -583,7 +580,9 @@ struct SessionsSection: View {
             return base.opacity(max(0.45, 1 - Double(index / 2) * 0.3))
         }
 
-        private var hasSubrows: Bool { showModelSplit || showAgentSplit || expanded }
+        private var hasSubrows: Bool {
+            showModelSplit || showAgentSplit || expanded || (theme.skin != nil && session.subagentSummaryLabel != nil)
+        }
 
         /// Assign a theme-harmonized family color to each model in the codebase split bar.
         /// Never pick `c.primary` here — in dark themes and dark skins it holds the dark hero
@@ -708,10 +707,31 @@ struct SessionsSection: View {
         }
 
         private var singleModelSubtitle: String {
+            let base: String
             if uniqueModels.count == 1 {
-                return "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
+                base = "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
+            } else {
+                base = "\(Fmt.number(session.totalTokens)) tokens today"
             }
-            return "\(Fmt.number(session.totalTokens)) tokens today"
+            if let sub = session.subagentSummaryLabel {
+                return "\(base) · \(sub)"
+            }
+            return base
+        }
+
+        private var subagentSkinRow: some View {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundColor(c.tertiary)
+                if let sub = session.subagentSummaryLabel {
+                    Text(sub)
+                        .font(.system(size: 9.5, design: theme.fonts.bodyDesign))
+                        .foregroundColor(theme.backgroundMode.secondaryTextColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
         }
 
         private var standardRow: some View {
@@ -813,6 +833,7 @@ struct SessionsSection: View {
                 } else {
                     headerRow
                 }
+                if theme.skin != nil, session.subagentSummaryLabel != nil { subagentSkinRow }
                 if showModelSplit { modelSplit } else if showAgentSplit { agentSplit }
                 if expanded { expandedModels }
                 if let skin = theme.skin, hasSubrows {

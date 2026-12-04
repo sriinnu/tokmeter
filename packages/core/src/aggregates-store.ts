@@ -345,6 +345,18 @@ function assertValidAggregate(day: DailyAggregate, expectedDate: string): void {
     if (project.project !== key) throw new Error(`projects.${key}.project does not match its key`);
     assertTimestampRange(project, `projects.${key}`);
     assertStringArray(project.models, `projects.${key}.models`);
+    if (project.subagentTokens !== undefined) {
+      assertFiniteNonnegative(project.subagentTokens, `projects.${key}.subagentTokens`);
+    }
+    if (project.subagentCost !== undefined) {
+      assertFiniteNonnegative(project.subagentCost, `projects.${key}.subagentCost`);
+    }
+    if (project.subagentRecords !== undefined) {
+      assertFiniteNonnegative(project.subagentRecords, `projects.${key}.subagentRecords`);
+      if (!Number.isSafeInteger(project.subagentRecords)) {
+        throw new Error(`projects.${key}.subagentRecords must be an integer`);
+      }
+    }
     if (!isRecord(project.modelBuckets)) {
       throw new Error(`projects.${key}.modelBuckets must be an object`);
     }
@@ -825,6 +837,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   project.cost += r.cost;
   addBuckets(project, r);
   project.recordCount++;
+  if (r.isSubagent) {
+    project.subagentTokens = (project.subagentTokens ?? 0) + tokensTotal(r);
+    project.subagentCost = (project.subagentCost ?? 0) + r.cost;
+    project.subagentRecords = (project.subagentRecords ?? 0) + 1;
+  }
   if (r.timestamp < project.firstUsed) project.firstUsed = r.timestamp;
   if (r.timestamp > project.lastUsed) project.lastUsed = r.timestamp;
   if (!project.models.includes(r.model)) project.models.push(r.model);

@@ -143,6 +143,23 @@ struct SignalsRibbon: View {
                 )
             ))
         }
+        if signals.subagentToday.records > 0 && signals.subagentToday.share >= 0.05 {
+            let share = signals.subagentToday.share
+            let tokDetail = signals.subagentToday.tokens.map { " · \(Fmt.number($0)) tokens" } ?? ""
+            out.append(Item(
+                id: "subagents", icon: "arrow.triangle.branch", iconColor: subagentColor(share),
+                chipText: "subagents \(pct(share))%",
+                label: "Subagents", value: "\(pct(share))%",
+                sub: Fmt.count(signals.subagentToday.records, "turn"),
+                alert: share >= 0.80 ? theme.statusWarning : nil,
+                help: String(
+                    format: "Subagent turns today: $%.2f%@ across %@.",
+                    signals.subagentToday.cost,
+                    tokDetail,
+                    Fmt.count(signals.subagentToday.records, "turn")
+                )
+            ))
+        }
         if let billing = signals.billingWindow {
             out.append(Item(
                 id: "block", icon: "timer", iconColor: billingColor(billing.elapsedPct),
@@ -179,6 +196,7 @@ struct SignalsRibbon: View {
         if let pressure = s.contextPressure, pressure.status != "none" { return true }
         if s.compactionToday.events > 0 { return true }
         if s.reasoningToday.records > 0 { return true }
+        if s.subagentToday.records > 0 { return true }
         if s.billingWindow != nil { return true }
         return false
     }
@@ -256,6 +274,12 @@ struct SignalsRibbon: View {
     /// output is invisible thinking), amber past 80% (most of the cost isn't
     /// visible to the caller — worth questioning the routing choice).
     private func reasoningColor(_ share: Double) -> Color {
+        if share >= 0.80 { return theme.statusWarning }
+        if share >= 0.50 { return c.tertiary }
+        return theme.backgroundMode.secondaryTextColor
+    }
+
+    private func subagentColor(_ share: Double) -> Color {
         if share >= 0.80 { return theme.statusWarning }
         if share >= 0.50 { return c.tertiary }
         return theme.backgroundMode.secondaryTextColor

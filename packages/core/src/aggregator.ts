@@ -177,6 +177,20 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
       const models = aggregateByModel(recs, totalCost);
       const providers = aggregateByProvider(recs, totalCost);
       const daily = aggregateByDate(recs);
+      let subagentTokens = 0;
+      let subagentCost = 0;
+      let subagentRecords = 0;
+      for (const r of recs) {
+        if (!r.isSubagent) continue;
+        subagentTokens +=
+          r.inputTokens +
+          r.outputTokens +
+          r.cacheReadTokens +
+          r.cacheWriteTokens +
+          r.reasoningTokens;
+        subagentCost += r.cost;
+        subagentRecords++;
+      }
 
       return {
         project,
@@ -187,6 +201,9 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
         cacheReadTokens: sums.cacheRead,
         cacheWriteTokens: sums.cacheWrite,
         reasoningTokens: sums.reasoning,
+        ...(subagentRecords > 0 || subagentTokens > 0
+          ? { subagentTokens, subagentCost, subagentRecords }
+          : {}),
         models,
         providers,
         dailyBreakdown: daily,
