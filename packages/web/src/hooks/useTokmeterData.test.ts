@@ -146,6 +146,53 @@ describe("normalizeTokmeterData", () => {
     expect(normalized.projects[0]?.models.map((m) => m.model)).toEqual(["claude-opus"]);
     expect(normalized.records.map((r) => r.model)).toEqual(["claude-opus"]);
   });
+
+  it("preserves finite subagentTokens, subagentCost, and subagentRecords on projects and models", () => {
+    const normalized = normalizeTokmeterData({
+      projects: [
+        {
+          project: "AUriva",
+          totalTokens: 765_000_000,
+          totalCost: 165.5,
+          inputTokens: 40_000_000,
+          outputTokens: 3_000_000,
+          cacheReadTokens: 720_000_000,
+          cacheWriteTokens: 0,
+          reasoningTokens: 2_000_000,
+          subagentTokens: 738_000_000,
+          subagentCost: 153.7,
+          subagentRecords: 3534,
+          models: [
+            {
+              model: "gemini-4-hydrogen",
+              provider: "antigravity",
+              inputTokens: 40_000_000,
+              outputTokens: 3_000_000,
+              cacheReadTokens: 720_000_000,
+              cacheWriteTokens: 0,
+              reasoningTokens: 2_000_000,
+              totalTokens: 765_000_000,
+              cost: 165.5,
+              percentageOfTotal: 100,
+              subagentTokens: 738_000_000,
+              subagentCost: 153.7,
+              subagentRecords: 3534,
+            },
+          ],
+          providers: [],
+          dailyBreakdown: [],
+          activeDays: 1,
+          firstUsed: 1,
+          lastUsed: 2,
+        },
+      ],
+    });
+    expect(normalized.projects[0]?.subagentTokens).toBe(738_000_000);
+    expect(normalized.projects[0]?.subagentCost).toBe(153.7);
+    expect(normalized.projects[0]?.subagentRecords).toBe(3534);
+    expect(normalized.projects[0]?.models[0]?.subagentTokens).toBe(738_000_000);
+    expect(normalized.projects[0]?.models[0]?.subagentRecords).toBe(3534);
+  });
 });
 
 describe("fetchTokmeterData", () => {

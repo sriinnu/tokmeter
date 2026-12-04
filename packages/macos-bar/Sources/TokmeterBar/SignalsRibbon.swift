@@ -144,20 +144,14 @@ struct SignalsRibbon: View {
             ))
         }
         if signals.subagentToday.records > 0 && signals.subagentToday.share >= 0.05 {
-            let share = signals.subagentToday.share
-            let tokDetail = signals.subagentToday.tokens.map { " · \(Fmt.number($0)) tokens" } ?? ""
+            let share = min(1, max(0, signals.subagentToday.share))
             out.append(Item(
                 id: "subagents", icon: "arrow.triangle.branch", iconColor: subagentColor(share),
                 chipText: "subagents \(pct(share))%",
                 label: "Subagents", value: "\(pct(share))%",
                 sub: Fmt.count(signals.subagentToday.records, "turn"),
                 alert: share >= 0.80 ? theme.statusWarning : nil,
-                help: String(
-                    format: "Subagent turns today: $%.2f%@ across %@.",
-                    signals.subagentToday.cost,
-                    tokDetail,
-                    Fmt.count(signals.subagentToday.records, "turn")
-                )
+                help: signals.subagentToday.tooltipText
             ))
         }
         if let billing = signals.billingWindow {
@@ -196,7 +190,7 @@ struct SignalsRibbon: View {
         if let pressure = s.contextPressure, pressure.status != "none" { return true }
         if s.compactionToday.events > 0 { return true }
         if s.reasoningToday.records > 0 { return true }
-        if s.subagentToday.records > 0 { return true }
+        if s.subagentToday.records > 0 && s.subagentToday.share >= 0.05 { return true }
         if s.billingWindow != nil { return true }
         return false
     }
@@ -392,6 +386,60 @@ extension SignalsRibbon {
                     RoundedRectangle(cornerRadius: 8)
                         .strokeBorder(theme.backgroundMode.secondaryTextColor.opacity(0.10), lineWidth: 0.6)
                 )
+        }
+    }
+}
+
+/// Compact one-line summary rendered above the fold in the popover whenever
+/// subagent/swarm turns account for >= 5% of today's activity. Mirrors
+/// BusiestHoursLine's visual weight so subagent burn is visible before expanding
+/// Usage details.
+struct SubagentTodayLine: View {
+    let subagent: SubagentToday?
+    let theme: AppTheme
+
+    private var paper: Bool { theme == .paper }
+
+    static func summaryText(for subagent: SubagentToday?) -> String? {
+        guard let subagent, subagent.records > 0, subagent.share >= 0.05 else { return nil }
+        let sharePct = Int((max(0, min(1, subagent.share)) * 100).rounded())
+        let amount: String
+        if subagent.cost > 0 {
+            amount = Fmt.money(subagent.cost)
+        } else {
+            amount = "\(Fmt.number(subagent.tokens ?? 0)) tok"
+        }
+        return "Subagents · \(sharePct)% of today · \(amount) · \(Fmt.count(subagent.records, "turn"))"
+    }
+
+    private var lineColor: Color {
+        if let subagent, subagent.share >= 0.80 { return theme.statusWarning }
+        if paper { return Broadsheet.muted }
+        return theme.backgroundMode.secondaryTextColor
+    }
+
+    private var helpText: String {
+        subagent?.tooltipText ?? ""
+    }
+
+    var body: some View {
+        if let line = Self.summaryText(for: subagent) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundColor(lineColor)
+                    .accessibilityHidden(true)
+                Text(line)
+                    .font(paper
+                          ? .system(size: 10, design: .serif).italic()
+                          : .system(size: 10, design: theme.skin != nil ? .monospaced : theme.fonts.bodyDesign).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(lineColor)
+            .help(helpText)
+            .accessibilityElement(children: .combine)
         }
     }
 }

@@ -597,7 +597,7 @@ enum RamsSkin: SkinSpec {
         /// tenths: $1.05 and $1.00 differ by a fraction of the last dot
         /// instead of rounding to the same ten.
         private var lit: Double {
-            guard !row.activityOnly, row.share > 0 else { return 0 }
+            guard row.share > 0 else { return 0 }
             return max(0.5, row.share * 10)
         }
 
@@ -623,7 +623,7 @@ enum RamsSkin: SkinSpec {
                             let fill = max(0, min(1, lit - Double(i)))
                             Circle()
                                 .fill(unlit)
-                                .overlay(Circle().fill(ink).opacity(fill))
+                                .overlay(Circle().fill(row.activityOnly ? muted : ink).opacity(fill))
                                 .frame(width: 4, height: 4)
                         }
                     }

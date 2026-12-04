@@ -401,6 +401,34 @@ function normalizeStats(stats: Partial<TokmeterStats> | undefined): TokmeterStat
   };
 }
 
+function copyFiniteSubagentFields(
+  src: Partial<{ subagentTokens: number; subagentCost: number; subagentRecords: number }>
+): { subagentTokens?: number; subagentCost?: number; subagentRecords?: number } {
+  const out: { subagentTokens?: number; subagentCost?: number; subagentRecords?: number } = {};
+  if (
+    typeof src.subagentTokens === "number" &&
+    Number.isFinite(src.subagentTokens) &&
+    src.subagentTokens >= 0
+  ) {
+    out.subagentTokens = src.subagentTokens;
+  }
+  if (
+    typeof src.subagentCost === "number" &&
+    Number.isFinite(src.subagentCost) &&
+    src.subagentCost >= 0
+  ) {
+    out.subagentCost = src.subagentCost;
+  }
+  if (
+    typeof src.subagentRecords === "number" &&
+    Number.isFinite(src.subagentRecords) &&
+    src.subagentRecords >= 0
+  ) {
+    out.subagentRecords = src.subagentRecords;
+  }
+  return out;
+}
+
 function normalizeModel(model: Partial<TokmeterModelSummary>): TokmeterModelSummary {
   return {
     model: model.model ?? "Unknown model",
@@ -413,6 +441,7 @@ function normalizeModel(model: Partial<TokmeterModelSummary>): TokmeterModelSumm
     totalTokens: model.totalTokens ?? 0,
     cost: model.cost ?? 0,
     percentageOfTotal: model.percentageOfTotal ?? 0,
+    ...copyFiniteSubagentFields(model),
   };
 }
 
@@ -450,6 +479,7 @@ function normalizeProjectSummary(project: Partial<TokmeterProjectSummary>): Tokm
     cacheReadTokens: project.cacheReadTokens ?? 0,
     cacheWriteTokens: project.cacheWriteTokens ?? 0,
     reasoningTokens: project.reasoningTokens ?? 0,
+    ...copyFiniteSubagentFields(project),
     models: Array.isArray(project.models)
       ? project.models
           .map((model) => normalizeModel(model))

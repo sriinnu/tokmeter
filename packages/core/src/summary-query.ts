@@ -124,11 +124,25 @@ export function createSummaryQuery(options: ScanOptions, aliases: AliasMap, now 
             models: [],
             modelBuckets: Object.create(null),
           };
+          delete scoped.subagentTokens;
+          delete scoped.subagentCost;
+          delete scoped.subagentRecords;
+          let scopedSubTok = 0;
+          let scopedSubCost = 0;
+          let scopedSubRec = 0;
           for (const [key, bucket] of buckets) {
             addTotals(scoped, bucket);
             scoped.modelBuckets[key] = bucket;
             if (!scoped.models.includes(bucket.model)) scoped.models.push(bucket.model);
+            scopedSubTok += bucket.subagentTokens ?? 0;
+            scopedSubCost += bucket.subagentCost ?? 0;
+            scopedSubRec += bucket.subagentRecords ?? 0;
             foldBucket(result, bucket, project);
+          }
+          if (scopedSubRec > 0 || scopedSubTok > 0) {
+            scoped.subagentTokens = scopedSubTok;
+            scoped.subagentCost = scopedSubCost;
+            scoped.subagentRecords = scopedSubRec;
           }
           result.projects[name] = scoped;
           addTotals(result, scoped);

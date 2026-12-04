@@ -77,19 +77,26 @@ struct HubProjectDetailView: View {
         .keyboardShortcut(.escape, modifiers: [])
     }
 
+    private var detailSubtitle: String {
+        let base = "\(Fmt.cost(project.totalCost)) · \(Fmt.number(project.totalTokens)) tokens · "
+            + "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")"
+        if let sub = project.subagentSummaryLabel {
+            return "\(base) · \(sub)"
+        }
+        return base
+    }
+
     @ViewBuilder
     private var header: some View {
         if theme.skin != nil {
             HubSkinPageHeader(theme: theme,
                 title: project.project,
-                subtitle: "\(Fmt.cost(project.totalCost)) · \(Fmt.number(project.totalTokens)) tokens · "
-                    + "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")"
+                subtitle: detailSubtitle
             )
         } else if theme == .paper {
             HubPaperPageHeader(
                 title: project.project,
-                subtitle: "\(Fmt.cost(project.totalCost)) · \(Fmt.number(project.totalTokens)) tokens · "
-                    + "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")"
+                subtitle: detailSubtitle
             )
         } else {
             standardHeader
@@ -114,6 +121,13 @@ struct HubProjectDetailView: View {
                 Text("\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")")
                     .font(.system(size: 12, design: theme.fonts.bodyDesign))
                     .foregroundColor(bg.secondaryTextColor)
+                if let sub = project.subagentSummaryLabel {
+                    Text("·").foregroundColor(bg.secondaryTextColor)
+                    Text(sub)
+                        .font(.system(size: 12, design: theme.fonts.bodyDesign))
+                        .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : bg.secondaryTextColor)
+                        .help(project.subagentTooltip ?? "")
+                }
             }
         }
     }

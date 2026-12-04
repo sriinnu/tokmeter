@@ -30,6 +30,8 @@ import {
   formatPercent,
   formatTimestamp,
   plural,
+  projectSubagentShare,
+  projectSubagentTooltip,
 } from "../lib/format.js";
 import { projectHref } from "./projects/project-href.js";
 import {
@@ -213,16 +215,41 @@ function ProjectsView({ data }: { data: TokmeterData }) {
                 {sorted.map(({ project: p, slice, modelCount }) => {
                   const byDate = new Map(p.dailyBreakdown.map((d) => [d.date, d.cost]));
                   const displayTokens = slice ? slice.totalTokens : p.totalTokens;
+                  const hasUnpriced = (slice ? [] : p.models).some(
+                    (m) => unpricedModels?.has(m.model) && m.cost <= 0 && m.totalTokens > 0
+                  );
+                  const subTarget = slice
+                    ? {
+                        totalCost: slice.cost,
+                        totalTokens: slice.totalTokens,
+                        subagentCost: slice.subagentCost,
+                        subagentTokens: slice.subagentTokens,
+                        subagentRecords: slice.subagentRecords,
+                        hasUnpricedBillable: hasUnpriced,
+                      }
+                    : { ...p, hasUnpricedBillable: hasUnpriced };
+                  const subShare = projectSubagentShare(subTarget);
+                  const subPct = subShare !== null ? Math.round(subShare * 100) : 0;
                   return (
                     <TableRow key={p.project}>
                       <TableCell className="max-w-56 overflow-hidden align-top sm:max-w-96">
-                        <Link
-                          to={projectHref(p.project)}
-                          className="block truncate font-medium underline-offset-2 hover:underline"
-                          title={p.project}
-                        >
-                          {p.project}
-                        </Link>
+                        <div className="flex items-center gap-2">
+                          <Link
+                            to={projectHref(p.project)}
+                            className="min-w-0 truncate font-medium underline-offset-2 hover:underline"
+                            title={p.project}
+                          >
+                            {p.project}
+                          </Link>
+                          {subPct >= 1 && (
+                            <span
+                              className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                              title={projectSubagentTooltip(subTarget)}
+                            >
+                              {subPct}% subagents
+                            </span>
+                          )}
+                        </div>
                         <ProjectModelMix
                           project={p}
                           activeModel={model === ALL_FILTER ? undefined : model}

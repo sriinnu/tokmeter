@@ -185,11 +185,14 @@ struct ModelsSection: View {
         let activityOnly = isActivityOnly(model)
         let subtitle = rowSubtitle(model, activityOnly: activityOnly, showProvider: showProvider)
         if let skin = theme.skin {
+            let activityShare = activityOnly
+                ? (model.tokens > 0 ? max(0.12, min(1.0, Double(model.tokens) / Double(maxTokens))) : 0)
+                : min(model.cost / max(maxCost, 0.01), 1.0)
             SkinModelRow(skin: skin, row: ModelRowData(
                 model: model,
                 name: Fmt.rowModelName(model.model),
                 provider: subtitle,
-                share: activityOnly ? 0 : min(model.cost / max(maxCost, 0.01), 1.0),
+                share: activityShare,
                 activityOnly: activityOnly,
                 help: modelHelp(model, activityOnly: activityOnly)
             ), theme: theme)
@@ -230,7 +233,7 @@ struct ModelsSection: View {
                         .frame(width: safeDim(geo.size.width * CGFloat(pct), floor: 3), height: 4)
                 }
                 .frame(maxHeight: .infinity)
-                .animation(.spring(response: 0.6, dampingFraction: 0.75), value: model.cost)
+                .animation(.spring(response: 0.6, dampingFraction: 0.75), value: pct)
             }
             .frame(height: 8)
             .help(modelHelp(model, activityOnly: activityOnly))
@@ -328,7 +331,7 @@ struct ModelsSection: View {
                         }
                     )
                     .frame(height: 6)
-                    .animation(.spring(response: 0.6, dampingFraction: 0.75), value: model.cost)
+                    .animation(.spring(response: 0.6, dampingFraction: 0.75), value: pct)
             }
             .frame(height: 6)
             .help(modelHelp(model, activityOnly: activityOnly))
@@ -706,32 +709,57 @@ struct SessionsSection: View {
             .padding(.leading, 8)
         }
 
-        private var singleModelSubtitle: String {
-            let base: String
+        private var baseSubtitle: String {
             if uniqueModels.count == 1 {
-                base = "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
-            } else {
-                base = "\(Fmt.number(session.totalTokens)) tokens today"
+                return "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
             }
-            if let sub = session.subagentSummaryLabel {
-                return "\(base) · \(sub)"
+            return "\(Fmt.number(session.totalTokens)) tokens today"
+        }
+
+        private var subagentBadgeColor: Color {
+            if (session.subagentShare ?? 0) >= 0.80 { return theme.statusWarning }
+            if theme == .paper { return Broadsheet.ink }
+            return theme.backgroundMode.secondaryTextColor
+        }
+
+        @ViewBuilder
+        private func subtitleLine(font: Font, color: Color) -> some View {
+            HStack(spacing: 4) {
+                Text(baseSubtitle)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let sub = session.subagentSummaryLabel {
+                    Text("·")
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                    Text(sub)
+                        .foregroundColor(subagentBadgeColor)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(session.subagentTooltip ?? "")
+                }
             }
-            return base
+            .font(font)
+            .foregroundColor(color)
         }
 
         private var subagentSkinRow: some View {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundColor(c.tertiary)
+                    .foregroundColor(subagentBadgeColor)
+                    .accessibilityHidden(true)
                 if let sub = session.subagentSummaryLabel {
                     Text(sub)
-                        .font(.system(size: 9.5, design: theme.fonts.bodyDesign))
-                        .foregroundColor(theme.backgroundMode.secondaryTextColor)
+                        .font(.system(size: 9.5, design: theme.skin != nil ? .monospaced : theme.fonts.bodyDesign))
+                        .foregroundColor(subagentBadgeColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
+            .padding(.leading, theme == .passbook ? 52 : 0)
+            .help(session.subagentTooltip ?? "")
+            .accessibilityElement(children: .combine)
         }
 
         private var standardRow: some View {
@@ -744,11 +772,10 @@ struct SessionsSection: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(session.project)
-                    Text(singleModelSubtitle)
-                        .font(.system(size: 10, design: theme.fonts.bodyDesign))
-                        .foregroundColor(theme.backgroundMode.secondaryTextColor)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    subtitleLine(
+                        font: .system(size: 10, design: theme.fonts.bodyDesign),
+                        color: theme.backgroundMode.secondaryTextColor
+                    )
                 }
                 Spacer(minLength: 6)
                 HStack(spacing: 4) {
@@ -791,11 +818,10 @@ struct SessionsSection: View {
                     }
                     .fixedSize()
                 }
-                Text(singleModelSubtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundColor(Broadsheet.muted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                subtitleLine(
+                    font: .system(size: 10.5),
+                    color: Broadsheet.muted
+                )
             }
             .accessibilityElement(children: .combine)
         }

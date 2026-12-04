@@ -83,6 +83,9 @@ export function TodayCard({
           <CardDescription>
             {formatLongDate(today.date)} · {formatCurrency(today.cost)} est. ·{" "}
             {formatInteger(today.totalTokens)} tokens · {formatInteger(today.records)} records
+            {today.subagentShare !== null && Math.round(today.subagentShare * 100) >= 5 && (
+              <> · {Math.round(today.subagentShare * 100)}% subagents</>
+            )}
           </CardDescription>
         </div>
         {hourlyRecords > 0 && (

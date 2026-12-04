@@ -67,6 +67,10 @@ export interface ProjectModelDayBucket extends TokenBuckets {
   cost: number;
   totalTokens: number;
   recordCount: number;
+  /** Subset of this (project, provider, model) bucket driven by subagent records (`r.isSubagent`). */
+  subagentTokens?: number;
+  subagentCost?: number;
+  subagentRecords?: number;
 }
 
 /** Per-project rollup within a single day. */
@@ -415,6 +419,11 @@ export function aggregateRecordsByDay(records: TokenRecord[]): DailyAggregate[] 
     projModel.cost += r.cost;
     addBuckets(projModel, r);
     projModel.recordCount++;
+    if (r.isSubagent) {
+      projModel.subagentTokens = (projModel.subagentTokens ?? 0) + tokensTotal(r);
+      projModel.subagentCost = (projModel.subagentCost ?? 0) + r.cost;
+      projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
+    }
 
     // Per-provider bucket.
     let provider = day.providers[r.provider];
@@ -574,6 +583,43 @@ export function shouldKeepSealedDay(
   return false;
 }
 
+function adjustSubagentSubset(
+  target: {
+    totalTokens: number;
+    cost: number;
+    recordCount: number;
+    subagentTokens?: number;
+    subagentCost?: number;
+    subagentRecords?: number;
+  },
+  delta: {
+    subagentTokens?: number;
+    subagentCost?: number;
+    subagentRecords?: number;
+  },
+  sign: 1 | -1
+): void {
+  const rawRec = (target.subagentRecords ?? 0) + sign * (delta.subagentRecords ?? 0);
+  const subRec = Math.min(target.recordCount, Math.max(0, Math.round(rawRec)));
+  const rawTok = (target.subagentTokens ?? 0) + sign * (delta.subagentTokens ?? 0);
+  const subTok = Math.min(target.totalTokens, Math.max(0, rawTok));
+  const rawCost = (target.subagentCost ?? 0) + sign * (delta.subagentCost ?? 0);
+  const subCost = rawCost <= 0 || Math.abs(rawCost) < 1e-12 ? 0 : Math.min(target.cost, rawCost);
+
+  if (subRec <= 0 && subTok <= 0 && subCost <= 0) {
+    delete target.subagentRecords;
+    delete target.subagentTokens;
+    delete target.subagentCost;
+    return;
+  }
+  if (subTok > 0) target.subagentTokens = subTok;
+  else delete target.subagentTokens;
+  if (subCost > 0) target.subagentCost = subCost;
+  else delete target.subagentCost;
+  if (subRec > 0) target.subagentRecords = subRec;
+  else delete target.subagentRecords;
+}
+
 function addBucketTotals(
   target: TokenBuckets & { cost: number; totalTokens: number; recordCount: number },
   src: TokenBuckets & { cost: number; recordCount: number },
@@ -660,19 +706,12 @@ export function subtractDailyAggregate(
     const target = out.projects[k];
     if (!target) continue;
     addBucketTotals(target, dproj, -1);
-    const subTok = Math.max(0, (target.subagentTokens ?? 0) - (dproj.subagentTokens ?? 0));
-    if (subTok > 0) target.subagentTokens = subTok;
-    else delete target.subagentTokens;
-    const rawSubCost = (target.subagentCost ?? 0) - (dproj.subagentCost ?? 0);
-    if (rawSubCost > 0 && Math.abs(rawSubCost) >= 1e-12) target.subagentCost = rawSubCost;
-    else delete target.subagentCost;
-    const subRec = Math.max(0, (target.subagentRecords ?? 0) - (dproj.subagentRecords ?? 0));
-    if (subRec > 0) target.subagentRecords = subRec;
-    else delete target.subagentRecords;
+    adjustSubagentSubset(target, dproj, -1);
     for (const [mk, dmb] of Object.entries(dproj.modelBuckets)) {
       const mb = target.modelBuckets[mk];
       if (!mb) continue;
       addBucketTotals(mb, dmb, -1);
+      adjustSubagentSubset(mb, dmb, -1);
       if (isEmptyBucket(mb)) delete target.modelBuckets[mk];
     }
     if (isEmptyBucket(target)) {
@@ -766,18 +805,7 @@ export function mergeDailyAggregate(
       out.projects[k] = { ...addProj, models: [...addProj.models], modelBuckets };
     } else {
       addBucketTotals(existing, addProj, 1);
-      if (addProj.subagentTokens || existing.subagentTokens) {
-        const subTok = (existing.subagentTokens ?? 0) + (addProj.subagentTokens ?? 0);
-        if (subTok > 0) existing.subagentTokens = subTok;
-      }
-      if (addProj.subagentCost || existing.subagentCost) {
-        const subCost = (existing.subagentCost ?? 0) + (addProj.subagentCost ?? 0);
-        if (subCost > 0) existing.subagentCost = subCost;
-      }
-      if (addProj.subagentRecords || existing.subagentRecords) {
-        const subRec = (existing.subagentRecords ?? 0) + (addProj.subagentRecords ?? 0);
-        if (subRec > 0) existing.subagentRecords = subRec;
-      }
+      adjustSubagentSubset(existing, addProj, 1);
       if (
         addProj.firstUsed > 0 &&
         (existing.firstUsed === 0 || addProj.firstUsed < existing.firstUsed)
@@ -791,7 +819,10 @@ export function mergeDailyAggregate(
       for (const [mk, addMb] of Object.entries(addProj.modelBuckets)) {
         const existingMb = existing.modelBuckets[mk];
         if (!existingMb) existing.modelBuckets[mk] = { ...addMb };
-        else addBucketTotals(existingMb, addMb, 1);
+        else {
+          addBucketTotals(existingMb, addMb, 1);
+          adjustSubagentSubset(existingMb, addMb, 1);
+        }
       }
     }
   }

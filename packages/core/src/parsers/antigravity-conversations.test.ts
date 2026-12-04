@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localDateKey } from "../date-utils.js";
 import { execSql } from "../test-sqlite.js";
 import { AntigravityParser } from "./antigravity.js";
+import { canonicalizeAntigravityModel } from "./antigravity-conversations.js";
 
 let home: string;
 
@@ -552,7 +553,7 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     writeFileSync(
       join(cacheDir, "antigravity-enum-names.json"),
       JSON.stringify({
-        version: 1,
+        version: 2,
         entries: {
           [db]: { key: "fake", ids: { M55: 12345 }, displays: { M55: { bad: true } } },
         },
@@ -562,6 +563,39 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
 
     const records = await new AntigravityParser().scan(home);
     expect(records.map((r) => r.model)).toEqual(["gemini-3.1-pro"]);
+  });
+
+  it("ignores stale version 1 enum cache files and rebuilds valid mappings", async () => {
+    const { clearAntigravityCaches } = await import("./antigravity-conversations.js");
+    clearAntigravityCaches();
+    const db = seedConversation(
+      "cascade-stale-v1",
+      [
+        generation({
+          startMs: T0,
+          lastStep: 0,
+          modelId: "gemini-4-hydrogen-tiered-high",
+          display: "Gemini 4 Hydrogen (High)",
+          modelEnum: "M530",
+          calls: [{ input: 10, thinking: 0, response: 2, id: "v1-call" }],
+        }),
+      ],
+      [{ idx: 0, ms: T0 }]
+    );
+    const cacheDir = join(home, ".cache", "tokmeter");
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(
+      join(cacheDir, "antigravity-enum-names.json"),
+      JSON.stringify({
+        version: 1,
+        entries: {
+          [db]: { key: "stale", ids: { M530: "old-name" }, displays: {} },
+        },
+      }),
+      { mode: 0o600 }
+    );
+    const records = await new AntigravityParser().scan(home);
+    expect(records.map((r) => r.model)).toEqual(["gemini-4-hydrogen"]);
   });
 
   it("canonicalizes tiered/effort suffixes and orchestrator aliases while preserving distinct tiers", async () => {
@@ -647,6 +681,14 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     expect(byId.get("k-think")).toBe("claude-opus-4-6");
     expect(byId.get("k-fast")).toBe("gemini-4-neon-fast");
     expect(byId.get("k-lite")).toBe("gemini-3.5-flash-lite");
+    expect(canonicalizeAntigravityModel("", "Claude Opus 5.5 (High)")).toBe("claude-opus-5-5");
+    expect(canonicalizeAntigravityModel("", "Gemini 3.5 Flash Lite")).toBe("gemini-3.5-flash-lite");
+    expect(canonicalizeAntigravityModel("claude-opus-4-6-thinking-high", "")).toBe(
+      "claude-opus-4-6"
+    );
+    expect(canonicalizeAntigravityModel("gemini-pro-orchestrator-hydrogen-tiered-high", "")).toBe(
+      "gemini-4-hydrogen"
+    );
   });
 
   it("tags subagent cascades via metadata and clears isSubagent if also seen on a root cascade", async () => {
@@ -708,6 +750,8 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     const byId = new Map(records.map((r) => [r.apiCallId, r]));
     expect(byId.get("root-only")?.isSubagent).toBeUndefined();
     expect(byId.get("shared-root-wins")?.isSubagent).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.sourceFile).toContain("cascade-root.db");
+    expect(byId.get("shared-root-wins")?.timestamp).toBe(T0);
     expect(byId.get("sub-worker")?.isSubagent).toBe(true);
     expect(byId.get("sub-root-diff")?.isSubagent).toBe(true);
   });

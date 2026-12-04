@@ -348,4 +348,60 @@ describe("CLI formatters and table renderers", () => {
     expect(filteredSummary.stats.models).toBe(2);
     expect(filteredSummary.stats.projects).toBe(2);
   });
+
+  it("includes Sub% column in renderProjectsTable only when matching subagent data is present", () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    renderProjectsTable([makeProject({ project: "plain-only" })]);
+    const withoutSub = String(logSpy.mock.calls[0]?.[0] ?? "");
+    expect(withoutSub).not.toContain("Sub%");
+
+    logSpy.mockClear();
+    renderProjectsTable([
+      makeProject({
+        project: "swarm-heavy",
+        totalCost: 20,
+        totalTokens: 100_000_000,
+        subagentCost: 19.2,
+        subagentTokens: 96_000_000,
+        subagentRecords: 420,
+      }),
+      makeProject({ project: "root-only" }),
+    ]);
+    const withSub = String(logSpy.mock.calls[0]?.[0] ?? "");
+    expect(withSub).toContain("Sub%");
+    expect(withSub).toContain("96%");
+    expect(withSub).toContain("—");
+
+    // Filtering --model omits Sub% when matched model has no subagent slice
+    logSpy.mockClear();
+    renderProjectsTable(
+      [
+        makeProject({
+          project: "mixed-filter",
+          totalCost: 20,
+          subagentCost: 18,
+          subagentTokens: 90_000_000,
+          subagentRecords: 300,
+          models: [
+            {
+              model: "claude-opus-5-5",
+              provider: "claude-code",
+              inputTokens: 100,
+              outputTokens: 50,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 150,
+              cost: 2,
+              percentageOfTotal: 10,
+            },
+          ],
+        }),
+      ],
+      "opus"
+    );
+    const filteredWithoutSliceSub = String(logSpy.mock.calls[0]?.[0] ?? "");
+    expect(filteredWithoutSliceSub).not.toContain("Sub%");
+    expect(filteredWithoutSliceSub).not.toContain("90%");
+  });
 });

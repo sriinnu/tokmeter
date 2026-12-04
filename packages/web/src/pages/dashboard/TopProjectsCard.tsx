@@ -17,7 +17,13 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/ui/table.js";
-import { formatCompact, formatCurrency, formatTimestamp, plural } from "../../lib/format.js";
+import {
+  formatCompact,
+  formatCurrency,
+  formatTimestamp,
+  plural,
+  projectSubagentTooltip,
+} from "../../lib/format.js";
 import { projectHref } from "../projects/project-href.js";
 import type { DashboardInsights } from "./buildDashboardInsights.js";
 
@@ -57,14 +63,24 @@ export function TopProjectsCard({ insights }: { insights: DashboardInsights }) {
             <TableBody>
               {insights.topProjects.map((p) => (
                 <TableRow key={p.project}>
-                  <TableCell className="max-w-48 truncate sm:max-w-72">
-                    <Link
-                      to={projectHref(p.project)}
-                      className="block truncate font-medium underline-offset-2 hover:underline"
-                      title={p.project}
-                    >
-                      {p.project}
-                    </Link>
+                  <TableCell className="max-w-48 sm:max-w-72">
+                    <div className="flex items-center gap-2">
+                      <Link
+                        to={projectHref(p.project)}
+                        className="min-w-0 truncate font-medium underline-offset-2 hover:underline"
+                        title={p.project}
+                      >
+                        {p.project}
+                      </Link>
+                      {p.subagentShare !== null && Math.round(p.subagentShare * 100) >= 1 && (
+                        <span
+                          className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                          title={projectSubagentTooltip(p)}
+                        >
+                          {Math.round(p.subagentShare * 100)}% subagents
+                        </span>
+                      )}
+                    </div>
                     <div className="truncate text-xs text-muted-foreground">
                       {p.topModels.length > 0 ? (
                         <span className="font-mono" title={p.topModels.join(", ")}>

@@ -18,6 +18,10 @@
     "./project-models": {
       "types": "./dist/project-models.d.ts",
       "import": "./dist/project-models.js"
+    },
+    "./subagent-share": {
+      "types": "./dist/subagent-share.d.ts",
+      "import": "./dist/subagent-share.js"
     }
   },
   "files": [

@@ -9,7 +9,8 @@
     "paths": {
       "@sriinnu/tokmeter-core": ["../core/dist/index.d.ts"],
       "@sriinnu/tokmeter-core/project-models": ["../core/dist/project-models.d.ts"],
-      "@sriinnu/tokmeter-core/project-name": ["../core/dist/project-name.d.ts"]
+      "@sriinnu/tokmeter-core/project-name": ["../core/dist/project-name.d.ts"],
+      "@sriinnu/tokmeter-core/subagent-share": ["../core/dist/subagent-share.d.ts"]
     }
   },
   "include": ["src"],

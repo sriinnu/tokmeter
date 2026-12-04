@@ -504,4 +504,29 @@ describe("computeStatbarSignals", () => {
     expect(s.projectContextToday.map((p) => p.project)).toEqual(["Unified"]);
     expect(s.projectContextToday[0]?.totalInputTokens).toBe(3000);
   });
+
+  test("subagentToday falls back to token share when unpriced billable subagents coexist with priced main turns", () => {
+    const records = [
+      r({
+        timestamp: now - 10 * MIN,
+        provider: "claude-code",
+        model: "claude-opus-5-5",
+        cost: 5.0,
+        inputTokens: 1_000_000,
+      }),
+      r({
+        timestamp: now - 5 * MIN,
+        provider: "antigravity",
+        model: "unpriced-swarm-model",
+        cost: 0,
+        inputTokens: 499_000_000,
+        isSubagent: true,
+      }),
+    ];
+    const s = computeStatbarSignals(records, now);
+    expect(s.subagentToday.records).toBe(1);
+    expect(s.subagentToday.tokens).toBe(499_000_000);
+    expect(s.subagentToday.shareBasis).toBe("tokens");
+    expect(s.subagentToday.share).toBeCloseTo(499 / 500, 4);
+  });
 });

@@ -25,6 +25,7 @@ export interface TuiSnapshot {
   summary: TokmeterSummary;
   providers: ProviderSummary[];
   burnRatePerHour?: number;
+  subagentToday?: StatbarSignals["subagentToday"];
   source: "daemon" | "local";
 }
 
@@ -83,10 +84,14 @@ export async function fetchDaemonTuiSnapshot(
   const burnRatePerHour = signalsRes.ok
     ? signalsRes.data.burnRate.costPerHour
     : summaryRes.data.signals?.burnRate.costPerHour;
+  const subagentToday = signalsRes.ok
+    ? signalsRes.data.subagentToday
+    : summaryRes.data.signals?.subagentToday;
   return {
     summary: summaryRes.data,
     providers,
     burnRatePerHour,
+    subagentToday,
     source: "daemon",
   };
 }
@@ -128,6 +133,7 @@ export function TokmeterApp({
       summary: nextSummary,
       providers: core.getProviderBreakdown(),
       burnRatePerHour: nextSummary.signals?.burnRate.costPerHour,
+      subagentToday: nextSummary.signals?.subagentToday,
       source: "local",
     };
   }, [ensureLocalCore]);
@@ -255,7 +261,7 @@ export function TokmeterApp({
 
   if (!snapshot) return null;
 
-  const { summary, providers, burnRatePerHour, source } = snapshot;
+  const { summary, providers, burnRatePerHour, subagentToday, source } = snapshot;
   const { stats, models, daily, projects, meta } = summary;
   const columns = stdout?.columns ?? 80;
   const tabPadX = columns >= 95 ? 2 : 1;
@@ -306,6 +312,7 @@ export function TokmeterApp({
             daily={daily}
             providers={providers}
             burnRatePerHour={burnRatePerHour}
+            subagentToday={subagentToday}
           />
         )}
         {activeTab === "models" && <ModelsView models={models} totalCost={stats.totalCost} />}

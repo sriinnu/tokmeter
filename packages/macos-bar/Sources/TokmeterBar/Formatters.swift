@@ -106,7 +106,8 @@ enum Fmt {
     /// "1 record" / "3 records": a count with its noun agreeing, never
     /// "record(s)".
     static func count(_ n: Int, _ noun: String, plural: String? = nil) -> String {
-        "\(n) \(n == 1 ? noun : (plural ?? noun + "s"))"
+        let formatted = groupedWhole.string(from: NSNumber(value: n)) ?? "\(n)"
+        return "\(formatted) \(n == 1 ? noun : (plural ?? noun + "s"))"
     }
 
     /// True for Claude Code's `<synthetic>` placeholder turns (no tokens, no

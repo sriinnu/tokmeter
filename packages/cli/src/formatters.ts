@@ -4,6 +4,7 @@
 
 import {
   computeMatchedModelTotals,
+  computeSubagentShare,
   formatTopProjectModels,
   type ModelSummary,
   type ProjectSummary,
@@ -97,37 +98,112 @@ export function applyModelFilterToSummary(
   };
 }
 
+export function formatProjectSubagentShare(
+  p: Pick<
+    ProjectSummary,
+    "totalCost" | "totalTokens" | "subagentCost" | "subagentTokens" | "subagentRecords"
+  >
+): string {
+  const res = computeSubagentShare({
+    totalCost: p.totalCost,
+    totalTokens: p.totalTokens,
+    subagentCost: p.subagentCost,
+    subagentTokens: p.subagentTokens,
+    subagentRecords: p.subagentRecords,
+  });
+  if (!res) return "—";
+  const pct = Math.round(res.share * 100);
+  return pct >= 1 ? `${pct}%` : "<1%";
+}
+
+function matchedModelSubagentSlice(p: ProjectSummary, needle: string) {
+  const q = needle.toLowerCase();
+  const matched = computeMatchedModelTotals(p, needle);
+  let subagentCost = 0;
+  let subagentTokens = 0;
+  let subagentRecords = 0;
+  for (const m of p.models) {
+    if (!m.model.toLowerCase().includes(q)) continue;
+    subagentCost += m.subagentCost ?? 0;
+    subagentTokens += m.subagentTokens ?? 0;
+    subagentRecords += m.subagentRecords ?? 0;
+  }
+  return {
+    totalCost: matched.cost,
+    totalTokens: matched.totalTokens,
+    ...(subagentRecords > 0 || subagentTokens > 0
+      ? { subagentCost, subagentTokens, subagentRecords }
+      : {}),
+  };
+}
+
 export function renderProjectsTable(projects: ProjectSummary[], modelFilter?: string): void {
   const needle = modelFilter?.trim() || undefined;
   const rows = filterAndSortProjects(projects, needle);
+  const slices = needle ? rows.map((p) => matchedModelSubagentSlice(p, needle)) : null;
+  const hasSubagents = slices
+    ? slices.some((s) => (s.subagentRecords ?? 0) > 0 || (s.subagentTokens ?? 0) > 0)
+    : rows.some((p) => (p.subagentRecords ?? 0) > 0 || (p.subagentTokens ?? 0) > 0);
   const table = new Table({
-    head: ["Project", "Tokens", "Cost", "Top Models", "Providers", "Days"],
-    colWidths: [22, 14, 16, 32, 16, 6],
+    head: hasSubagents
+      ? ["Project", "Tokens", "Cost", "Sub%", "Top Models", "Providers", "Days"]
+      : ["Project", "Tokens", "Cost", "Top Models", "Providers", "Days"],
+    colWidths: hasSubagents
+      ? needle
+        ? [20, 14, 16, 8, 28, 14, 6]
+        : [20, 10, 10, 8, 28, 14, 6]
+      : [22, 14, 16, 32, 16, 6],
   });
 
-  for (const p of rows) {
+  rows.forEach((p, idx) => {
     const providerList = p.providers.map((pr) => pr.provider).join(", ") || "—";
     if (needle) {
-      const matched = computeMatchedModelTotals(p, needle);
-      table.push([
-        p.project,
-        `${formatNumber(matched.totalTokens)} (${formatNumber(p.totalTokens)})`,
-        `${formatCost(matched.cost)} (${formatCost(p.totalCost)})`,
-        formatTopProjectModels(p, 3),
-        providerList,
-        p.activeDays.toString(),
-      ]);
+      const slice = slices![idx]!;
+      const subCol = formatProjectSubagentShare(slice);
+      table.push(
+        hasSubagents
+          ? [
+              p.project,
+              `${formatNumber(slice.totalTokens)} (${formatNumber(p.totalTokens)})`,
+              `${formatCost(slice.totalCost)} (${formatCost(p.totalCost)})`,
+              subCol,
+              formatTopProjectModels(p, 3),
+              providerList,
+              p.activeDays.toString(),
+            ]
+          : [
+              p.project,
+              `${formatNumber(slice.totalTokens)} (${formatNumber(p.totalTokens)})`,
+              `${formatCost(slice.totalCost)} (${formatCost(p.totalCost)})`,
+              formatTopProjectModels(p, 3),
+              providerList,
+              p.activeDays.toString(),
+            ]
+      );
     } else {
-      table.push([
-        p.project,
-        formatNumber(p.totalTokens),
-        formatCost(p.totalCost),
-        formatTopProjectModels(p, 3),
-        providerList,
-        p.activeDays.toString(),
-      ]);
+      const subCol = formatProjectSubagentShare(p);
+      table.push(
+        hasSubagents
+          ? [
+              p.project,
+              formatNumber(p.totalTokens),
+              formatCost(p.totalCost),
+              subCol,
+              formatTopProjectModels(p, 3),
+              providerList,
+              p.activeDays.toString(),
+            ]
+          : [
+              p.project,
+              formatNumber(p.totalTokens),
+              formatCost(p.totalCost),
+              formatTopProjectModels(p, 3),
+              providerList,
+              p.activeDays.toString(),
+            ]
+      );
     }
-  }
+  });
   console.log(table.toString());
 }
 

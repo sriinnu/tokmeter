@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Antigravity swarm model canonicalization & subagent visibility (`antigravity-conversations`, `record-cache`, `macOS Bar`)**:
-  - Canonicalizes Antigravity effort/tier model IDs (`-tiered-high`, `-tiered-xhigh`, `-low`/`-medium`/`-high`, `-thinking`) and internal orchestrator/worker routing aliases (`gemini-flash-worker-agy`, `gemini-pro-orchestrator-*`) to their canonical model IDs while preserving billed tier variants (`-fast`, `-lite`, `-mini`, `-nano`, `-batch`) and bumping `CACHE_VERSION` (`34` → `35`).
-  - Tags Antigravity subagent cascades (`parent_cascade_id`, `subagent_type`, `root_cascade_id !== cascade_id`) with `isSubagent: true` and parallelizes `scanConversations` decoding.
-  - Propagates per-project `subagentTokens`, `subagentCost`, and `subagentRecords` subsets across Core rollups and `ProjectSummary`, plus `subagentToday.tokens` and token-share fallback in `StatbarSignals`.
-  - Surfaces subagent share (`subagents XX%` ribbon chip + per-project subagent share in Standard, Paper, all 5 skins, and Hub Top Projects) and token volume subtitles/proportional muted bars on unpriced models.
+- **Antigravity swarm model canonicalization & cross-surface subagent visibility (`antigravity-conversations`, `record-cache`, `mcp`, `cli`, `tui`, `web`, `macOS Bar`)**:
+  - Canonicalizes Antigravity effort/tier model IDs (`-tiered-high`, `-tiered-xhigh`, `-low`/`-medium`/`-high`, `-thinking`), internal orchestrator/worker routing aliases (`gemini-flash-worker-agy`, `gemini-pro-orchestrator-*`), and hyphenated Claude display fallbacks to their canonical model IDs while preserving billed tier variants (`-fast`, `-lite`, `-mini`, `-nano`, `-batch`) and bumping `CACHE_VERSION` (`34` → `35`).
+  - Tags Antigravity subagent cascades (`parent_cascade_id`, `subagent_type`, `root_cascade_id !== cascade_id`) with `isSubagent: true`, promotes non-subagent root duplicates regardless of DB scan order, and parallelizes `scanConversations` decoding.
+  - Propagates per-project and per-model (`ProjectModelDayBucket` / `ModelSummary`) `subagentTokens`, `subagentCost`, and `subagentRecords` subsets with strict subset clamping and slice-accurate provider/model query filtering across Core rollups and `ProjectSummary`, plus `subagentToday` (`tokens`, `share`, `shareBasis`) in `StatbarSignals`, daemon `/api/statusline-context`, terminal statusline, and `/tokmeter why`.
+  - Unifies mixed priced+unpriced token-share fallback via `@sriinnu/tokmeter-core/subagent-share` (`computeSubagentShare`) and surfaces subagent attribution across macOS Bar/Hub (`SubagentTodayLine`, `SignalsRibbon`, `HubPulseCard`, `Standard`, `Paper`, `Deck` VFD `SUBAGNT`, `Meter`, `Pump`, `Rams`, `Passbook`), CLI (`projects` `Sub%` column), TUI (`OverviewView`), and Web dashboard (`TodayCard`, `TopProjectsCard`, `ProjectsPage`, `ProjectDetailPage`), alongside token-volume subtitles/bars on unpriced models.
 
 ## [1.28.1] - 2026-12-03
 

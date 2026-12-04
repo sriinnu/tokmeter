@@ -14,6 +14,7 @@ import { startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
 import { isUnpricedRecordCandidate } from "./pricing-enrichment.js";
 import { canonicalizeProjectName, projectMatchKey } from "./project-name.js";
+import { computeSubagentShare, type SubagentShareBasis } from "./subagent-share.js";
 import type { TokenRecord } from "./types.js";
 
 const SAFE_GIT_REF_RE = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/~^-]+$/;
@@ -61,7 +62,10 @@ export interface GitBranchCostReport {
   unpricedRecords: number;
   cacheHitRate: number | null;
   subagentCost: number;
+  subagentTokens: number;
+  subagentRecords: number;
   subagentShare: number | null;
+  subagentShareBasis?: SubagentShareBasis;
   compactionCost: number;
   compactionEvents: number;
   providers: Array<{ provider: string; cost: number; tokens: number; sharePct: number }>;
@@ -318,6 +322,8 @@ export function attributeGitBranchCost(
   let projectFallbackMatches = 0;
   let unpricedRecords = 0;
   let subagentCost = 0;
+  let subagentTokens = 0;
+  let subagentRecords = 0;
   let compactionCost = 0;
   let compactionEvents = 0;
 
@@ -353,7 +359,13 @@ export function attributeGitBranchCost(
     cacheWriteTokens += r.cacheWriteTokens;
     reasoningTokens += r.reasoningTokens;
 
-    if (r.isSubagent) subagentCost += r.cost;
+    const tok =
+      r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.reasoningTokens;
+    if (r.isSubagent) {
+      subagentCost += r.cost;
+      subagentTokens += tok;
+      subagentRecords++;
+    }
     if (r.kind === "compaction") {
       compactionCost += r.cost;
       compactionEvents++;
@@ -361,9 +373,6 @@ export function attributeGitBranchCost(
     if (isUnpricedRecordCandidate(r) && r.usage?.cost !== "calculated") {
       unpricedRecords++;
     }
-
-    const tok =
-      r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens + r.reasoningTokens;
     const pvKey = sanitizeDataLabel(r.provider, 48) || "unknown";
     const pv = byProvider.get(pvKey) ?? { cost: 0, tokens: 0 };
     pv.cost += r.cost;
@@ -382,7 +391,16 @@ export function attributeGitBranchCost(
     inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
   const totalCanonicalInput = inputTokens + cacheReadTokens + cacheWriteTokens;
   const cacheHitRate = totalCanonicalInput > 0 ? cacheReadTokens / totalCanonicalInput : null;
-  const subagentShare = totalCost > 0 ? subagentCost / totalCost : null;
+  const subagentResult = computeSubagentShare({
+    totalCost,
+    totalTokens,
+    subagentCost,
+    subagentTokens,
+    subagentRecords,
+    hasUnpricedBillable: unpricedRecords > 0,
+  });
+  const subagentShare = subagentResult?.share ?? null;
+  const subagentShareBasis = subagentResult?.basis;
 
   const providers = [...byProvider.entries()]
     .map(([provider, v]) => ({
@@ -434,7 +452,10 @@ export function attributeGitBranchCost(
     unpricedRecords,
     cacheHitRate,
     subagentCost,
+    subagentTokens,
+    subagentRecords,
     subagentShare,
+    ...(subagentShareBasis ? { subagentShareBasis } : {}),
     compactionCost,
     compactionEvents,
     providers,
@@ -483,10 +504,12 @@ export function renderGitCostText(
     `  Matched Calls   ${report.matchedRecords.toLocaleString()}`,
   ];
 
-  if (report.subagentShare !== null && report.subagentCost > 0) {
-    lines.push(
-      `  Subagent Share  ${fmtUsd(report.subagentCost)} (${fmtPct(report.subagentShare)})`
-    );
+  if (report.subagentShare !== null && (report.subagentCost > 0 || report.subagentTokens > 0)) {
+    const subMetric =
+      report.subagentCost > 0
+        ? fmtUsd(report.subagentCost)
+        : `${fmtTokens(report.subagentTokens)} tok`;
+    lines.push(`  Subagent Share  ${subMetric} (${fmtPct(report.subagentShare)})`);
   }
   if (report.compactionEvents > 0) {
     lines.push(
@@ -526,7 +549,7 @@ export function renderGitCostMarkdown(report: GitBranchCostReport): string {
     `**${fmtUsd(report.totalCost)}** est. API`,
   ];
   if (report.cacheHitRate !== null) parts.push(`**${fmtPct(report.cacheHitRate)}** cache hit`);
-  if (report.subagentShare !== null && report.subagentCost > 0) {
+  if (report.subagentShare !== null && (report.subagentCost > 0 || report.subagentTokens > 0)) {
     parts.push(`${fmtPct(report.subagentShare)} subagents`);
   }
   if (report.compactionEvents > 0) {

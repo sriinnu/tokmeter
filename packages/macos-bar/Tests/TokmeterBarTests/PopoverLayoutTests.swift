@@ -385,6 +385,28 @@ final class PopoverLayoutTests: XCTestCase {
         XCTAssertNil(negligible.subagentSummaryLabel)
     }
 
+    func testSubagentTodayLineFormatsPricedUnpricedAndZeroStates() {
+        XCTAssertNil(SubagentTodayLine.summaryText(for: nil))
+        XCTAssertNil(SubagentTodayLine.summaryText(for: SubagentToday(cost: 0, tokens: 0, records: 0, share: 0)))
+        XCTAssertNil(SubagentTodayLine.summaryText(for: SubagentToday(cost: 0.10, tokens: 1_000, records: 2, share: 0.03)))
+
+        let priced = SubagentTodayLine.summaryText(
+            for: SubagentToday(cost: 30.37, tokens: 2_790_000_000, records: 13_510, share: 0.75)
+        )
+        XCTAssertEqual(priced, "Subagents · 75% of today · $30.37 · 13,510 turns")
+
+        let unpriced = SubagentTodayLine.summaryText(
+            for: SubagentToday(cost: 0, tokens: 668_000_000, records: 3_229, share: 0.97)
+        )
+        XCTAssertEqual(unpriced, "Subagents · 97% of today · 668.0M tok · 3,229 turns")
+        XCTAssertFalse(
+            SubagentToday(cost: 0, tokens: 668_000_000, records: 3_229, share: 0.97).tooltipText.contains("$0.00")
+        )
+        XCTAssertTrue(
+            SubagentToday(cost: 0, tokens: 668_000_000, records: 3_229, share: 0.97).tooltipText.contains("unpriced")
+        )
+    }
+
     private func findFirstScrollView(in view: NSView) -> NSScrollView? {
         if let sv = view as? NSScrollView { return sv }
         for sub in view.subviews {

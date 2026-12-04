@@ -3,8 +3,10 @@ import {
   aggregateRecordsByDay,
   longestConsecutiveDayStreak,
   mergeDailyAggregate,
+  subtractDailyAggregate,
   sumAggregates,
 } from "./aggregates.js";
+import { createSummaryQuery } from "./summary-query.js";
 import type { TokenRecord } from "./types.js";
 
 function r(overrides: Partial<TokenRecord> & Pick<TokenRecord, "timestamp">): TokenRecord {
@@ -299,5 +301,56 @@ describe("per-project subagent subset rollups", () => {
     expect(merged.projects.auriva?.subagentTokens).toBe(22000);
     expect(merged.projects.auriva?.subagentCost).toBeCloseTo(5.0, 10);
     expect(merged.projects.auriva?.subagentRecords).toBe(2);
+    const modelBucket = merged.projects.auriva?.modelBuckets["antigravity gemini-4-hydrogen"];
+    expect(modelBucket?.subagentTokens).toBe(22000);
+    expect(modelBucket?.subagentCost).toBeCloseTo(5.0, 10);
+    expect(modelBucket?.subagentRecords).toBe(2);
+  });
+
+  test("provider-filtered summary query does not leak cross-provider subagent totals and subtractDailyAggregate clamps", () => {
+    const [day] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 10_000,
+        cost: 10.0,
+        isSubagent: true,
+      }),
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "codex",
+        model: "gpt-5",
+        inputTokens: 1_000,
+        cost: 1.0,
+      }),
+    ]);
+
+    const codexDays = createSummaryQuery({ providers: ["codex"] }, {}).selectDays([day]);
+    const codexProj = codexDays.get("2026-12-01")?.projects.tokmeter;
+    expect(codexProj?.totalTokens).toBe(1_000);
+    expect(codexProj?.cost).toBeCloseTo(1.0, 10);
+    expect(codexProj?.subagentTokens).toBeUndefined();
+    expect(codexProj?.subagentCost).toBeUndefined();
+    expect(codexProj?.subagentRecords).toBeUndefined();
+
+    const [antigravityDelta] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 10_000,
+        cost: 10.0,
+        isSubagent: true,
+      }),
+    ]);
+    const afterSub = subtractDailyAggregate(day, antigravityDelta);
+    const remProj = afterSub?.projects.tokmeter;
+    expect(remProj?.totalTokens).toBe(1_000);
+    expect(remProj?.subagentTokens).toBeUndefined();
+    expect(remProj?.subagentRecords).toBeUndefined();
   });
 });

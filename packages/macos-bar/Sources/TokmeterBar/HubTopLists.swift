@@ -91,18 +91,29 @@ struct HubTopProjectRow: View {
                     .frame(minWidth: 56, alignment: .trailing)
             }
             .padding(.top, 7)
-            .padding(.bottom, subtitleLine == nil ? 7 : 2)
+            .padding(.bottom, hasSubtitle ? 2 : 7)
             .background(hovered ? Broadsheet.ink.opacity(0.05) : Color.clear)
-            if let modelsLine = subtitleLine {
-                HStack {
-                    Text(modelsLine)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(Broadsheet.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, 28)
+            if hasSubtitle {
+                HStack(spacing: 4) {
+                    if let models = project.topModelsInlineSummary {
+                        Text(models)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if project.topModelsInlineSummary != nil && project.subagentSummaryLabel != nil {
+                        Text("·").fixedSize()
+                    }
+                    if let sub = project.subagentSummaryLabel {
+                        Text(sub)
+                            .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : Broadsheet.ink)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Spacer(minLength: 0)
                 }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(Broadsheet.muted)
+                .padding(.leading, 28)
                 .padding(.bottom, 5)
             }
             InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.35))
@@ -123,12 +134,25 @@ struct HubTopProjectRow: View {
                     .foregroundColor(bg.primaryTextColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let modelsLine = subtitleLine {
-                    Text(modelsLine)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(bg.secondaryTextColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                if hasSubtitle {
+                    HStack(spacing: 4) {
+                        if let models = project.topModelsInlineSummary {
+                            Text(models)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if project.topModelsInlineSummary != nil && project.subagentSummaryLabel != nil {
+                            Text("·").fixedSize()
+                        }
+                        if let sub = project.subagentSummaryLabel {
+                            Text(sub)
+                                .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : bg.secondaryTextColor)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(bg.secondaryTextColor)
                 }
             }
             Spacer()
@@ -156,17 +180,8 @@ struct HubTopProjectRow: View {
         .help(tooltip)
     }
 
-    private var subtitleLine: String? {
-        switch (project.topModelsInlineSummary, project.subagentSummaryLabel) {
-        case let (models?, sub?):
-            return "\(models) · \(sub)"
-        case let (models?, nil):
-            return models
-        case let (nil, sub?):
-            return sub
-        case (nil, nil):
-            return nil
-        }
+    private var hasSubtitle: Bool {
+        project.topModelsInlineSummary != nil || project.subagentSummaryLabel != nil
     }
 
     /// Hover summary: total cost, active days, and average $/active-day.

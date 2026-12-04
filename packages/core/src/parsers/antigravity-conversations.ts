@@ -542,13 +542,17 @@ async function decodeCached(dbPath: string, homeDir?: string): Promise<DecodedDb
 
 // ─── Model names ────────────────────────────────────────────────────
 
-/** "Gemini 3.1 Pro (High)" → "gemini-3.1-pro": the effort suffix isn't a model. */
+/**
+ * "Gemini 3.1 Pro (High)" → "gemini-3.1-pro"; "Claude Opus 5.5 (High)" → "claude-opus-5-5".
+ * The effort suffix isn't a model, and Kosha keys Claude models with hyphens instead of dots.
+ */
 function slugFromDisplay(display: string): string {
-  return display
+  const slug = display
     .replace(/\([^)]*\)/g, "")
     .trim()
     .toLowerCase()
     .replace(/\s+/g, "-");
+  return slug.startsWith("claude-") ? slug.replace(/(\d+)\.(\d+)/g, "$1-$2") : slug;
 }
 
 const INTERNAL_ROUTING_ID_RE = /(?:-default|-worker-agy)$/i;
@@ -556,10 +560,18 @@ const ORCHESTRATOR_CODENAME_RE =
   /^gemini-(?:pro|flash)-orchestrator-(hydrogen|neon|argon|carbon)$/i;
 const EFFORT_TIER_SUFFIX_RE =
   /(?:-tiered-(?:minimal|low|medium|high|xhigh)|-(?:minimal|low|medium|high|xhigh)|-thinking)$/i;
-const VENDOR_DISPLAY_RE = /^(?:gemini\s+\d|claude\s+)/i;
+const VENDOR_DISPLAY_RE = /^(?:gemini\s+\d|gemini\s+(?:pro|flash)|claude\s+|gpt-\d)/i;
 
 const isRealId = (id: string) =>
   id !== "" && !INTERNAL_ROUTING_ID_RE.test(id) && !ORCHESTRATOR_CODENAME_RE.test(id);
+
+function stripEffortSuffixes(modelId: string): string {
+  let stripped = modelId;
+  while (EFFORT_TIER_SUFFIX_RE.test(stripped)) {
+    stripped = stripped.replace(EFFORT_TIER_SUFFIX_RE, "");
+  }
+  return stripped;
+}
 
 /**
  * Normalize Antigravity routing aliases and effort/tier suffixes to their
@@ -568,21 +580,19 @@ const isRealId = (id: string) =>
  * are preserved intact.
  */
 export function canonicalizeAntigravityModel(modelId: string, display: string): string {
-  const orchMatch = ORCHESTRATOR_CODENAME_RE.exec(modelId);
+  const stripped = stripEffortSuffixes(modelId);
+  const orchMatch = ORCHESTRATOR_CODENAME_RE.exec(stripped);
   if (orchMatch) {
     return `gemini-4-${orchMatch[1]!.toLowerCase()}`;
   }
   if (!modelId || INTERNAL_ROUTING_ID_RE.test(modelId)) {
     return display && VENDOR_DISPLAY_RE.test(display) ? slugFromDisplay(display) : "";
   }
-  return modelId.replace(EFFORT_TIER_SUFFIX_RE, "");
+  return stripped;
 }
 
 function canonicalEnumId(modelId: string, display: string): string {
-  if (ORCHESTRATOR_CODENAME_RE.test(modelId) || isRealId(modelId)) {
-    return canonicalizeAntigravityModel(modelId, display);
-  }
-  return "";
+  return canonicalizeAntigravityModel(modelId, display);
 }
 
 interface ModelNames {
@@ -644,7 +654,12 @@ async function modelNames(homeDir: string): Promise<ModelNames> {
     }
     if (!mapping) continue;
     for (const [k, v] of mapping.ids) if (!names.ids.has(k)) names.ids.set(k, v);
-    for (const [k, v] of mapping.displays) if (!names.displays.has(k)) names.displays.set(k, v);
+    for (const [k, v] of mapping.displays) {
+      const existing = names.displays.get(k);
+      if (!existing || (!VENDOR_DISPLAY_RE.test(existing) && VENDOR_DISPLAY_RE.test(v))) {
+        names.displays.set(k, v);
+      }
+    }
   }
 
   flushHomeEnumCache(homeKey);
@@ -835,12 +850,33 @@ export async function scanConversations(
         byId.set(id, r);
         continue;
       }
-      if (!r.isSubagent) prev.isSubagent = undefined;
-      prev.inputTokens = Math.max(prev.inputTokens, r.inputTokens);
-      prev.outputTokens = Math.max(prev.outputTokens, r.outputTokens);
-      prev.cacheReadTokens = Math.max(prev.cacheReadTokens, r.cacheReadTokens);
-      prev.cacheWriteTokens = Math.max(prev.cacheWriteTokens, r.cacheWriteTokens);
-      prev.reasoningTokens = Math.max(prev.reasoningTokens, r.reasoningTokens);
+      // Always promote a non-subagent root record over a subagent duplicate so
+      // sourceFile/project/cwd/model belong to the root session regardless of DB
+      // filename order; when both share root/subagent status, keep earlier
+      // timestamp, resolved model, and populated cwd/project metadata.
+      const prevSub = Boolean(prev.isSubagent);
+      const nextSub = Boolean(r.isSubagent);
+      const useNextBase =
+        (prevSub && !nextSub) ||
+        (prevSub === nextSub &&
+          ((r.timestamp < prev.timestamp && (r.model !== "unknown" || prev.model === "unknown")) ||
+            (prev.model === "unknown" && r.model !== "unknown") ||
+            (!prev.cwd && Boolean(r.cwd))));
+      const base = useNextBase ? r : prev;
+      const other = useNextBase ? prev : r;
+      if (!prevSub || !nextSub) base.isSubagent = undefined;
+      if (other.timestamp < base.timestamp) base.timestamp = other.timestamp;
+      if (base.model === "unknown" && other.model !== "unknown") base.model = other.model;
+      if (!base.cwd && other.cwd) base.cwd = other.cwd;
+      if (base.project === "antigravity" && other.project !== "antigravity") {
+        base.project = other.project;
+      }
+      base.inputTokens = Math.max(base.inputTokens, other.inputTokens);
+      base.outputTokens = Math.max(base.outputTokens, other.outputTokens);
+      base.cacheReadTokens = Math.max(base.cacheReadTokens, other.cacheReadTokens);
+      base.cacheWriteTokens = Math.max(base.cacheWriteTokens, other.cacheWriteTokens);
+      base.reasoningTokens = Math.max(base.reasoningTokens, other.reasoningTokens);
+      byId.set(id, base);
     }
   }
   flushHomeEnumCache(homeDir);

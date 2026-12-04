@@ -9,6 +9,9 @@ export const ALL_FILTER = "__all__";
 export interface ProjectSlice {
   cost: number;
   totalTokens: number;
+  subagentCost?: number;
+  subagentTokens?: number;
+  subagentRecords?: number;
 }
 
 export interface ProjectRow {
@@ -78,9 +81,23 @@ export function filterAndSliceProjects(
     if (matchingModels.length === 0) continue;
 
     const totals = computeMatchedModelTotals({ models: matchingModels }, "");
+    let subagentCost = 0;
+    let subagentTokens = 0;
+    let subagentRecords = 0;
+    for (const m of matchingModels) {
+      subagentCost += m.subagentCost ?? 0;
+      subagentTokens += m.subagentTokens ?? 0;
+      subagentRecords += m.subagentRecords ?? 0;
+    }
     rows.push({
       project,
-      slice: { cost: totals.cost, totalTokens: totals.totalTokens },
+      slice: {
+        cost: totals.cost,
+        totalTokens: totals.totalTokens,
+        ...(subagentRecords > 0 || subagentTokens > 0
+          ? { subagentCost, subagentTokens, subagentRecords }
+          : {}),
+      },
       modelCount: summarizeProjectModels(project).items.length,
     });
   }

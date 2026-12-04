@@ -273,7 +273,7 @@ export function renderWhyCard(d: SlashCardData): string {
       typeof sig.cacheHitToday.canonicalRate === "number"
         ? `${Math.round(sig.cacheHitToday.canonicalRate * 100)}%`
         : "?";
-    const subPct = Math.round(sig.subagentToday.share * 100);
+    const subPct = Math.round(Math.min(1, Math.max(0, sig.subagentToday.share)) * 100);
     const reasonPct = Math.round(sig.reasoningToday.share * 100);
     driverRows.push(
       twoCol(
@@ -281,9 +281,18 @@ export function renderWhyCard(d: SlashCardData): string {
         `Reads ${formatTokens(sig.cacheHitToday.cacheReadTokens)}`
       )
     );
-    driverRows.push(
-      twoCol(`  Subagent work: ${formatUsd(sig.subagentToday.cost)}`, `${subPct}% of today`)
-    );
+    const subTok = sig.subagentToday.tokens ?? 0;
+    const subLeft =
+      sig.subagentToday.cost > 0
+        ? `  Subagent work: ${formatUsd(sig.subagentToday.cost)}`
+        : subTok > 0
+          ? `  Subagent work: ${formatTokens(subTok)} tok`
+          : `  Subagent work: ${formatUsd(0)}`;
+    const subRight =
+      sig.subagentToday.cost > 0 && subTok > 0
+        ? `${formatTokens(subTok)} tok · ${subPct}% of today`
+        : `${subPct}% of today`;
+    driverRows.push(twoCol(subLeft, subRight));
     driverRows.push(
       twoCol(
         `  Compaction tax: ${formatUsd(sig.compactionToday.cost)}`,

@@ -306,6 +306,9 @@ enum DeckSkin: SkinSpec {
                 case "compact":
                     out.append(Meter(id: "comp", label: "COMPACT", pct: pct, color: item.alert, help: item.help,
                                      spoken: "Compaction \(Int(pct))% of spend"))
+                case "subagents":
+                    out.append(Meter(id: "subagents", label: "SUBAGNT", pct: pct, color: item.alert, help: item.help,
+                                     spoken: "Subagents \(Int(pct))% of today"))
                 default:
                     out.append(Meter(id: item.id, label: item.label.uppercased(), pct: pct, color: item.alert,
                                      help: item.help, spoken: "\(item.label) \(Int(pct))%"))
@@ -324,6 +327,8 @@ enum DeckSkin: SkinSpec {
                                 .font(vfdFont(10))
                                 .tracking(0.8)
                                 .foregroundColor(amber)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                                 .frame(width: 66, alignment: .leading)
                             SegmentMeter(fraction: meter.pct / 100, lit: meter.color ?? cyan)
                                 .frame(height: 8)
@@ -541,7 +546,7 @@ enum DeckSkin: SkinSpec {
                     }
                 }
                 .frame(width: 104, alignment: .leading)
-                TunerScale(share: row.activityOnly ? nil : row.share)
+                TunerScale(share: row.share > 0 ? row.share : nil, muted: row.activityOnly)
                     .frame(height: 18)
                     .help(row.help)
                 Text(row.activityOnly ? (Fmt.isFreeModel(row.model.model) ? "free" : "n/a") : Fmt.money(row.model.cost))
@@ -561,6 +566,7 @@ enum DeckSkin: SkinSpec {
     struct TunerScale: View {
         /// 0…1, or nil for no priceable usage (no pointer).
         let share: Double?
+        var muted: Bool = false
 
         var body: some View {
             GeometryReader { geo in
@@ -578,9 +584,9 @@ enum DeckSkin: SkinSpec {
                     if let share {
                         let x = w > 6 ? 3 + (w - 6) * CGFloat(min(max(share, 0), 1)) : 0
                         Rectangle()
-                            .fill(cyan)
+                            .fill(muted ? legend : cyan)
                             .frame(width: 2, height: safeDim(h - 3))
-                            .shadow(color: cyan.opacity(0.8), radius: 3)
+                            .shadow(color: (muted ? legend : cyan).opacity(muted ? 0.25 : 0.8), radius: 3)
                             .offset(x: max(0, x - 1), y: 1.5)
                     }
                 }

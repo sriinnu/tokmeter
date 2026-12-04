@@ -212,6 +212,10 @@ export interface ModelSummary {
   totalTokens: number;
   cost: number;
   percentageOfTotal: number;
+  /** Subset of usage driven by subagent turns (`isSubagent: true`). Only populated when > 0. */
+  subagentTokens?: number;
+  subagentCost?: number;
+  subagentRecords?: number;
 }
 
 /** Summary of token usage for a single provider within a context. */
@@ -504,8 +508,10 @@ export interface StatbarSignals {
     tokens?: number;
     /** Number of subagent records today. */
     records: number;
-    /** cost / totalCost today (falls back to subagentTokens / totalTokens when unpriced), 0..1. */
+    /** Normalized subagent share (0..1); uses tokens when unpriced billable usage exists. */
     share: number;
+    /** Denominator used for `share`: `"cost"` or `"tokens"`. */
+    shareBasis?: "cost" | "tokens";
   };
   /**
    * Today's tool-call cost breakdown. Only Claude Code populates this today

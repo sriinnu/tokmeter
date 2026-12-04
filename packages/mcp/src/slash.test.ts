@@ -342,6 +342,22 @@ describe("slash cards (66-col contract, neutrality, and read-only safety)", () =
     expect(card).toContain("$?");
   });
 
+  it("renders unpriced token-only subagent share cleanly within 66 cols", () => {
+    const baseData = sampleData();
+    const card = renderWhyCard({
+      ...baseData,
+      signals: {
+        ...baseData.signals!,
+        subagentToday: { cost: 0, tokens: 668_000_000, records: 3229, share: 0.97 },
+      },
+    });
+    expect(card).toContain("Subagent work: 668.0M tok");
+    expect(card).toContain("97% of today");
+    for (const line of card.split("\n")) {
+      expect(textWidth(line), `overflow in line: ${line}`).toBeLessThanOrEqual(SLASH_CARD_WIDTH);
+    }
+  });
+
   it("renders statusline card with all 5 skins previewed inside 66 cols", () => {
     const card = renderStatuslineCard(sampleData());
     for (const style of ["rams", "deck", "pill", "meter", "ledger"]) {

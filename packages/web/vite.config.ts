@@ -248,6 +248,10 @@ export default defineConfig(({ command }) => ({
         replacement: resolve(__dirname, "../core/src/project-name.ts"),
       },
       {
+        find: "@sriinnu/tokmeter-core/subagent-share",
+        replacement: resolve(__dirname, "../core/src/subagent-share.ts"),
+      },
+      {
         find: "@sriinnu/tokmeter-core",
         replacement: resolve(__dirname, "../core/src/index.ts"),
       },

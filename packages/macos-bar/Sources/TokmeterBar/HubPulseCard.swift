@@ -30,7 +30,7 @@ struct HubPulseCard: View {
                         .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
                         .foregroundColor(bg.primaryTextColor)
                 }
-                BalancedGrid(columnCounts: [5, 3, 2, 1], minimumColumnWidth: 170, spacing: 10) {
+                BalancedGrid(columnCounts: [5, 3, 2, 1], minimumColumnWidth: 124, spacing: 10) {
                     // "—" for inactive numeric tiles instead of "0%" — "0%"
                     // reads as "cache failed today / reasoning crashed" when
                     // truth is "no data flowed through that path." Em-dash is
@@ -101,18 +101,21 @@ struct HubPulseCard: View {
                         theme: theme
                     )
                     let subagentActive = signals.subagentToday.records > 0
+                    let subPct = pct(signals.subagentToday.share)
+                    let subPctText = subagentActive ? (subPct >= 1 ? "\(subPct)%" : "<1%") : "—"
+                    let subagentMetric = signals.subagentToday.cost > 0
+                        ? Fmt.money(signals.subagentToday.cost)
+                        : ((signals.subagentToday.tokens ?? 0) > 0
+                            ? "\(Fmt.number(signals.subagentToday.tokens ?? 0)) tok"
+                            : Fmt.money(0))
                     PulseTile(
                         label: "Subagents",
-                        value: subagentActive
-                            ? "\(Int(signals.subagentToday.share * 100))%"
-                            : "—",
+                        value: subPctText,
                         sub: subagentActive
-                            ? String(format: "$%.2f · %@",
-                                     signals.subagentToday.cost,
-                                     Fmt.count(signals.subagentToday.records, "turn"))
+                            ? "\(subagentMetric) · \(Fmt.count(signals.subagentToday.records, "turn"))"
                             : "no subagent work",
-                        icon: "person.2.fill",
-                        accent: c.highlight,
+                        icon: "arrow.triangle.branch",
+                        accent: signals.subagentToday.share >= 0.80 ? theme.statusWarning : c.secondary,
                         active: subagentActive,
                         theme: theme
                     )

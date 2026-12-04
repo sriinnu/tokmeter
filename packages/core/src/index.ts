@@ -242,6 +242,12 @@ export { UnsafeArchiveError } from "./restore-guard.js";
 export * from "./session-health.js";
 export { computeStatbarSignals } from "./signals.js";
 export {
+  computeSubagentShare,
+  type SubagentShareBasis,
+  type SubagentShareInput,
+  type SubagentShareResult,
+} from "./subagent-share.js";
+export {
   invalidateSummaryCache,
   loadSummaryCache,
   saveSummaryCache,
