@@ -683,6 +683,34 @@ describe("statusline v2: skins, densities, palettes, formats & wired signals", (
     // Standalone unpriced alert when no higher alert preempts
     const unpricedOut = plain(base({ unpricedModelsCount: 2 }));
     expect(unpricedOut).toContain("⚠ 2 unpriced models ($0 in ledger)");
+
+    // Unpriced token-only subagent run renders compact token share in statusline
+    const unpricedSub = renderStatusline(
+      base({ subagentToday: { cost: 0, tokens: 12_400_000, share: 0.92, records: 40 } }),
+      { cols: 220, color: false, style: "rams", density: "telemetry" }
+    );
+    expect(unpricedSub).toContain("sub 12.4M tok (92%)");
+
+    // Billion-token swarm + deck uppercase + stale dimming
+    const billionDeck = renderStatusline(
+      base({ subagentToday: { cost: 0, tokens: 2_790_000_000, share: 0.92, records: 40 } }),
+      { cols: 220, color: false, style: "deck", density: "balanced" }
+    );
+    expect(billionDeck).toContain("SUB 2.8B tok (92%)");
+
+    const staleSub = renderStatusline(
+      base({
+        subagentToday: {
+          cost: 30.37,
+          tokens: 2_790_000_000,
+          share: 0.92,
+          records: 40,
+          stale: true,
+        },
+      }),
+      { cols: 220, color: false, style: "rams", density: "balanced" }
+    );
+    expect(staleSub).toContain("sub ~$30.4 (92%)");
   });
 
   test("supports light, solarized-light, high-contrast palettes and ledger zero-bg mode", () => {

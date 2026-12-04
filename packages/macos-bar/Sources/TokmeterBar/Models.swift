@@ -188,11 +188,59 @@ struct ProjectData: Codable, Identifiable {
     let totalTokens: Int
     let activeDays: Int
     let lastUsed: Double?
+    /// Subset of project totals driven by subagent turns (`isSubagent: true`).
+    var subagentTokens: Int? = nil
+    var subagentCost: Double? = nil
+    var subagentRecords: Int? = nil
     /// Who worked on it, and on what. Absent from older daemons.
     var providers: [ProjectAgent]? = nil
     var models: [ProjectAgentModel]? = nil
 
     var id: String { project }
+
+    /// Share of project spend (or tokens when unpriced/mixed) attributed to subagents, 0…1.
+    var subagentShare: Double? {
+        guard (subagentRecords ?? 0) > 0 || (subagentTokens ?? 0) > 0 else { return nil }
+        let hasUnpricedModel = (models ?? []).contains {
+            $0.cost <= 0 && $0.totalTokens > 0 && !Fmt.isFreeModel($0.model)
+        }
+        if !hasUnpricedModel, totalCost > 0.0001, let subCost = subagentCost, subCost > 0 {
+            return min(1, max(0, subCost / totalCost))
+        }
+        if totalTokens > 0, let subTok = subagentTokens, subTok > 0 {
+            return min(1, max(0, Double(subTok) / Double(totalTokens)))
+        }
+        if totalCost > 0.0001, let subCost = subagentCost, subCost > 0 {
+            return min(1, max(0, subCost / totalCost))
+        }
+        return nil
+    }
+
+    /// Compact inline subagent badge when subagents contributed >= 1% (e.g. "94% subagents").
+    var subagentSummaryLabel: String? {
+        guard let share = subagentShare else { return nil }
+        let pct = Int((share * 100).rounded())
+        guard pct >= 1 else { return nil }
+        return "\(pct)% subagents"
+    }
+
+    /// Hover tooltip detailing subagent share, cost (when priced), tokens, and turn count.
+    var subagentTooltip: String? {
+        guard let share = subagentShare else { return nil }
+        let pct = Int((share * 100).rounded())
+        var parts: [String] = []
+        if let cost = subagentCost, cost > 0 {
+            parts.append(Fmt.money(cost))
+        }
+        if let tok = subagentTokens, tok > 0 {
+            parts.append("\(Fmt.number(tok)) tokens")
+        }
+        if let recs = subagentRecords, recs > 0 {
+            parts.append(Fmt.count(recs, "turn"))
+        }
+        if parts.isEmpty { return "Subagents: \(pct)%" }
+        return "Subagents: \(pct)% (\(parts.joined(separator: " · ")))"
+    }
 
     /// Agents that did something in this project, costliest first.
     var agents: [ProjectAgent] {
@@ -444,8 +492,26 @@ struct CompactionToday: Codable, Equatable {
 /// of their cost is going to nested agent work vs. main-session turns.
 struct SubagentToday: Codable, Equatable {
     let cost: Double
+    var tokens: Int? = nil
     let records: Int
     let share: Double
+    var shareBasis: String? = nil
+
+    /// Consistent tooltip text across popover line, ribbon chip, and skin meters —
+    /// omits "$0.00" when unpriced and skips "0 tokens".
+    var tooltipText: String {
+        var parts: [String] = []
+        if cost > 0 {
+            parts.append(Fmt.money(cost))
+        } else if (tokens ?? 0) > 0 {
+            parts.append("unpriced")
+        }
+        if let tokens, tokens > 0 {
+            parts.append("\(Fmt.number(tokens)) tokens")
+        }
+        let metric = parts.isEmpty ? "activity" : parts.joined(separator: " · ")
+        return "Subagent turns today: \(metric) across \(Fmt.count(records, "turn"))."
+    }
 }
 
 struct ReasoningToday: Codable, Equatable {
@@ -577,12 +643,26 @@ struct ProjectDetailData: Codable {
     let cacheReadTokens: Int
     let cacheWriteTokens: Int
     let reasoningTokens: Int
+    var subagentTokens: Int? = nil
+    var subagentCost: Double? = nil
+    var subagentRecords: Int? = nil
     let models: [ModelDetail]
     let providers: [ProviderDetail]
     let dailyBreakdown: [DailyDetail]
     let activeDays: Int
     let firstUsed: Double
     let lastUsed: Double
+
+    var subagentShare: Double? {
+        guard (subagentRecords ?? 0) > 0 || (subagentTokens ?? 0) > 0 else { return nil }
+        if totalCost > 0.0001, let subCost = subagentCost, subCost > 0 {
+            return min(1, max(0, subCost / totalCost))
+        }
+        if totalTokens > 0, let subTok = subagentTokens, subTok > 0 {
+            return min(1, max(0, Double(subTok) / Double(totalTokens)))
+        }
+        return nil
+    }
 }
 
 /// Consolidated Phase-2 payload from GET /api/bar-snapshot (1 round-trip).

@@ -11,6 +11,7 @@ import { PageHeader } from "../../components/PageHeader.js";
 import { ProjectModelMix } from "../../components/ProjectModelMix.js";
 import { EmptyState } from "../../components/states.js";
 import { TokenComposition } from "../../components/TokenComposition.js";
+import { Badge } from "../../components/ui/badge.js";
 import { Button } from "../../components/ui/button.js";
 import {
   Card,
@@ -29,6 +30,8 @@ import {
   formatPercent,
   formatTimestamp,
   plural,
+  projectSubagentShare,
+  projectSubagentTooltip,
 } from "../../lib/format.js";
 import { DailySpendCard } from "../dashboard/DailySpendCard.js";
 import { ModelTable } from "../models/ModelTable.js";
@@ -81,6 +84,12 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
   const costPerMillion =
     project.totalTokens > 0 ? (project.totalCost / project.totalTokens) * 1_000_000 : null;
   const uniqueModelCount = summarizeProjectModels(project).items.length;
+  const hasUnpriced = project.models.some(
+    (m) => unpricedModels?.has(m.model) && m.cost <= 0 && m.totalTokens > 0
+  );
+  const subShare = projectSubagentShare({ ...project, hasUnpricedBillable: hasUnpriced });
+  const subPct = subShare !== null ? Math.round(subShare * 100) : 0;
+  const subTooltip = projectSubagentTooltip({ ...project, hasUnpricedBillable: hasUnpriced });
 
   return (
     <>
@@ -97,9 +106,17 @@ function ProjectDetail({ data, requested }: { data: TokmeterData; requested: str
         />
         <KpiTile
           label="Tokens"
+          badge={
+            subPct >= 1 ? (
+              <Badge variant={subPct >= 80 ? "warning" : "outline"} title={subTooltip}>
+                {subPct}% subagents
+              </Badge>
+            ) : undefined
+          }
           value={{ value: project.totalTokens, format: formatCompact }}
           valueLabel={`${formatInteger(project.totalTokens)} tokens`}
           secondary={formatInteger(project.totalTokens)}
+          footnote={subPct >= 1 ? subTooltip : undefined}
         />
         <KpiTile
           label="Active days"

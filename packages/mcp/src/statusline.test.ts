@@ -20,6 +20,7 @@ import {
   readLastGoodToday,
   runGit,
   statuslineCacheDir,
+  subagentViewFromContext,
 } from "./statusline.js";
 
 const dir = mkdtempSync(join(tmpdir(), "tokmeter-statusline-test-"));
@@ -458,5 +459,25 @@ describe("parseStatuslineArgs & buildAmbientStatusView", () => {
     expect(view.repo?.usd).toBe(12.0);
     expect(view.budget).toEqual({ dailyThresholdUsd: 40, todayUsd: 48.0 });
     expect(view.liveSessions).toEqual({ count: 2, others: ["claude-code"] });
+  });
+
+  test("subagentViewFromContext handles undefined pre-upgrade payloads and stale state", () => {
+    expect(subagentViewFromContext(undefined, false)).toBeUndefined();
+    expect(
+      subagentViewFromContext({ cost: 0, tokens: 0, records: 0, share: 0 }, false)
+    ).toBeUndefined();
+    expect(
+      subagentViewFromContext(
+        { cost: 0, tokens: 5_000_000, records: 12, share: 0.9, shareBasis: "tokens" },
+        true
+      )
+    ).toEqual({
+      cost: 0,
+      tokens: 5_000_000,
+      records: 12,
+      share: 0.9,
+      shareBasis: "tokens",
+      stale: true,
+    });
   });
 });

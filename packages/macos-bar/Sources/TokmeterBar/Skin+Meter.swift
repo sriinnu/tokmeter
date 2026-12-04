@@ -399,7 +399,7 @@ enum MeterSkin: SkinSpec {
                     }
                 }
                 .frame(width: 112, alignment: .leading)
-                LoadBar(share: row.activityOnly ? 0 : row.share)
+                LoadBar(share: row.share, muted: row.activityOnly)
                 if row.activityOnly {
                     Engraved(Fmt.isFreeModel(row.model.model) ? "free" : "n/a", size: 8.5, color: Plate.muted)
                         .frame(minWidth: 40, alignment: .trailing)
@@ -675,6 +675,7 @@ private struct DialCell: View {
         switch item.id {
         case "cache": return 0...0.60
         case "think": return 0.80...1
+        case "subagents": return 0.80...1
         default: return nil
         }
     }
@@ -952,6 +953,7 @@ private struct Hairline: View {
 /// A circuit's load: an engraved slot with a graphite bar.
 private struct LoadBar: View {
     let share: Double
+    var muted: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -962,8 +964,13 @@ private struct LoadBar: View {
                         Rectangle().fill(Color.white.opacity(0.75)).frame(height: 0.8).offset(y: 0.8)
                     }
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(LinearGradient(colors: [Color(red: 0.25, green: 0.26, blue: 0.28), MeterSkin.Plate.ink],
-                                         startPoint: .top, endPoint: .bottom))
+                    .fill(
+                        muted
+                            ? LinearGradient(colors: [MeterSkin.Plate.muted.opacity(0.55), MeterSkin.Plate.muted.opacity(0.7)],
+                                             startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [Color(red: 0.25, green: 0.26, blue: 0.28), MeterSkin.Plate.ink],
+                                             startPoint: .top, endPoint: .bottom)
+                    )
                     .frame(width: safeDim(geo.size.width * share, floor: share > 0 ? 3 : 0))
             }
         }

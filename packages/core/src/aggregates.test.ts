@@ -3,8 +3,10 @@ import {
   aggregateRecordsByDay,
   longestConsecutiveDayStreak,
   mergeDailyAggregate,
+  subtractDailyAggregate,
   sumAggregates,
 } from "./aggregates.js";
+import { createSummaryQuery } from "./summary-query.js";
 import type { TokenRecord } from "./types.js";
 
 function r(overrides: Partial<TokenRecord> & Pick<TokenRecord, "timestamp">): TokenRecord {
@@ -246,5 +248,109 @@ describe("1h cache-write sub-bucket", () => {
     const merged = mergeDailyAggregate(base, addition);
     expect(merged.costByHour).toBeUndefined();
     expect(merged.totalTokens).toBe(150);
+  });
+});
+
+describe("per-project subagent subset rollups", () => {
+  test("tracks subagentTokens, subagentCost, subagentRecords as subsets without inflating totals", () => {
+    const [day] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "auriva",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 1000,
+        cacheReadTokens: 9000,
+        outputTokens: 500,
+        cost: 2.0,
+      }),
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "auriva",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 2000,
+        cacheReadTokens: 18000,
+        outputTokens: 1000,
+        cost: 4.0,
+        isSubagent: true,
+      }),
+    ]);
+
+    const proj = day.projects.auriva!;
+    expect(proj.totalTokens).toBe(10500 + 21000);
+    expect(proj.cost).toBeCloseTo(6.0, 10);
+    expect(proj.subagentTokens).toBe(21000);
+    expect(proj.subagentCost).toBeCloseTo(4.0, 10);
+    expect(proj.subagentRecords).toBe(1);
+
+    const [addition] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "auriva",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 500,
+        outputTokens: 500,
+        cost: 1.0,
+        isSubagent: true,
+      }),
+    ]);
+    const merged = mergeDailyAggregate(day, addition);
+    expect(merged.projects.auriva?.totalTokens).toBe(32500);
+    expect(merged.projects.auriva?.subagentTokens).toBe(22000);
+    expect(merged.projects.auriva?.subagentCost).toBeCloseTo(5.0, 10);
+    expect(merged.projects.auriva?.subagentRecords).toBe(2);
+    const modelBucket = merged.projects.auriva?.modelBuckets["antigravity gemini-4-hydrogen"];
+    expect(modelBucket?.subagentTokens).toBe(22000);
+    expect(modelBucket?.subagentCost).toBeCloseTo(5.0, 10);
+    expect(modelBucket?.subagentRecords).toBe(2);
+  });
+
+  test("provider-filtered summary query does not leak cross-provider subagent totals and subtractDailyAggregate clamps", () => {
+    const [day] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 10_000,
+        cost: 10.0,
+        isSubagent: true,
+      }),
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "codex",
+        model: "gpt-5",
+        inputTokens: 1_000,
+        cost: 1.0,
+      }),
+    ]);
+
+    const codexDays = createSummaryQuery({ providers: ["codex"] }, {}).selectDays([day]);
+    const codexProj = codexDays.get("2026-12-01")?.projects.tokmeter;
+    expect(codexProj?.totalTokens).toBe(1_000);
+    expect(codexProj?.cost).toBeCloseTo(1.0, 10);
+    expect(codexProj?.subagentTokens).toBeUndefined();
+    expect(codexProj?.subagentCost).toBeUndefined();
+    expect(codexProj?.subagentRecords).toBeUndefined();
+
+    const [antigravityDelta] = aggregateRecordsByDay([
+      r({
+        timestamp: ts("2026-12-01"),
+        project: "tokmeter",
+        provider: "antigravity",
+        model: "gemini-4-hydrogen",
+        inputTokens: 10_000,
+        cost: 10.0,
+        isSubagent: true,
+      }),
+    ]);
+    const afterSub = subtractDailyAggregate(day, antigravityDelta);
+    const remProj = afterSub?.projects.tokmeter;
+    expect(remProj?.totalTokens).toBe(1_000);
+    expect(remProj?.subagentTokens).toBeUndefined();
+    expect(remProj?.subagentRecords).toBeUndefined();
   });
 });

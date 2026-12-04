@@ -548,7 +548,7 @@ enum PumpSkin: SkinSpec {
                     ZStack(alignment: .leading) {
                         Capsule().fill(housingDeep.opacity(0.16))
                         Capsule()
-                            .fill(gradeFill)
+                            .fill(row.activityOnly ? AnyShapeStyle(inkMuted.opacity(0.45)) : AnyShapeStyle(gradeFill))
                             .frame(width: safeDim(geo.size.width * CGFloat(row.share), floor: row.share > 0 ? 4 : 0))
                     }
                 }

@@ -1,4 +1,5 @@
 import { summarizeProjectModels } from "@sriinnu/tokmeter-core/project-models";
+import { computeSubagentShare } from "@sriinnu/tokmeter-core/subagent-share";
 import type {
   TokmeterDailyEntry,
   TokmeterData,
@@ -6,7 +7,7 @@ import type {
   TokmeterRecord,
 } from "../../hooks/useTokmeterData.js";
 import { localDateKey } from "../../lib/dates.js";
-import { sumTokenBuckets } from "../../lib/format.js";
+import { projectSubagentShare, sumTokenBuckets } from "../../lib/format.js";
 import {
   formatDashboardCostPerMillion,
   formatDashboardNumber,
@@ -46,6 +47,10 @@ export interface DashboardProjectInsight {
   providerCount: number;
   recentCost: number;
   sparkline: number[];
+  subagentShare: number | null;
+  subagentCost?: number;
+  subagentTokens?: number;
+  subagentRecords?: number;
 }
 
 export interface DashboardModelInsight {
@@ -76,6 +81,10 @@ export interface DashboardTodayInsight {
   totalTokens: number;
   records: number;
   hasActivity: boolean;
+  subagentCost: number;
+  subagentTokens: number;
+  subagentRecords: number;
+  subagentShare: number | null;
   /** Always 24 entries, hour 0–23; empty hours carry zeros. */
   hourly: DashboardTodayHour[];
 }
@@ -206,12 +215,24 @@ function buildTodayInsight(
   let cost = 0;
   let totalTokens = 0;
   let records = 0;
+  let subagentCost = 0;
+  let subagentTokens = 0;
+  let subagentRecords = 0;
+  let hasUnpricedBillable = false;
   for (const r of rawRecords) {
     if (typeof r.timestamp !== "number" || !Number.isFinite(r.timestamp)) continue;
     if (localDateKey(r.timestamp) !== todayKey) continue;
     const hour = new Date(r.timestamp).getHours();
     const tokens = sumTokenBuckets(r);
     const recordCost = Number.isFinite(r.cost) ? r.cost : 0;
+    if (recordCost <= 0 && tokens > 0 && r.usage?.cost !== "calculated") {
+      hasUnpricedBillable = true;
+    }
+    if (r.isSubagent) {
+      subagentCost += recordCost;
+      subagentTokens += tokens;
+      subagentRecords += 1;
+    }
     const bucket = hourly[hour];
     bucket.cost += recordCost;
     bucket.totalTokens += tokens;
@@ -243,12 +264,27 @@ function buildTodayInsight(
     bucket.topModel = top;
   }
 
+  const effectiveCost = todayEntry?.cost ?? cost;
+  const effectiveTokens = todayEntry?.totalTokens ?? totalTokens;
+  const subagentResult = computeSubagentShare({
+    totalCost: effectiveCost,
+    totalTokens: effectiveTokens,
+    subagentCost,
+    subagentTokens,
+    subagentRecords,
+    hasUnpricedBillable,
+  });
+
   return {
     date: todayKey,
-    cost: todayEntry?.cost ?? cost,
-    totalTokens: todayEntry?.totalTokens ?? totalTokens,
+    cost: effectiveCost,
+    totalTokens: effectiveTokens,
     records: todayEntry?.records ?? records,
     hasActivity: records > 0 || (todayEntry?.totalTokens ?? 0) > 0,
+    subagentCost,
+    subagentTokens,
+    subagentRecords,
+    subagentShare: subagentResult?.share ?? null,
     hourly,
   };
 }
@@ -308,6 +344,8 @@ function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectI
   const topModels = summarizeProjectModels(project).items.map((item) => item.model);
   const hasCost = recentBreakdown.some((entry) => entry.cost > 0);
 
+  const subagentShare = projectSubagentShare(project);
+
   return {
     project: project.project,
     totalCost: project.totalCost,
@@ -319,6 +357,10 @@ function buildProjectInsight(project: TokmeterProjectSummary): DashboardProjectI
     providerCount: project.providers.length,
     recentCost: recentBreakdown.reduce((sum, entry) => sum + entry.cost, 0),
     sparkline: recentBreakdown.map((entry) => (hasCost ? entry.cost : entry.totalTokens)),
+    subagentShare,
+    ...(project.subagentCost !== undefined ? { subagentCost: project.subagentCost } : {}),
+    ...(project.subagentTokens !== undefined ? { subagentTokens: project.subagentTokens } : {}),
+    ...(project.subagentRecords !== undefined ? { subagentRecords: project.subagentRecords } : {}),
   };
 }
 

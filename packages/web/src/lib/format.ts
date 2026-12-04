@@ -92,3 +92,31 @@ export function formatAxisCurrency(value: number): string {
   if (abs >= 1) return `$${value.toFixed(1)}`;
   return `$${value.toFixed(2)}`;
 }
+
+import { computeSubagentShare } from "@sriinnu/tokmeter-core/subagent-share";
+
+export interface ProjectSubagentFields {
+  totalCost: number;
+  totalTokens: number;
+  subagentCost?: number;
+  subagentTokens?: number;
+  subagentRecords?: number;
+  hasUnpricedBillable?: boolean;
+}
+
+/** Share of project cost (or tokens when unpriced/mixed) driven by subagent turns, 0..1. */
+export function projectSubagentShare(p: ProjectSubagentFields): number | null {
+  return computeSubagentShare(p)?.share ?? null;
+}
+
+/** Tooltip text summarizing subagent cost, tokens, and turn count for a project. */
+export function projectSubagentTooltip(p: ProjectSubagentFields): string | undefined {
+  const share = projectSubagentShare(p);
+  if (share === null) return undefined;
+  const pct = Math.round(share * 100);
+  const parts: string[] = [];
+  if ((p.subagentCost ?? 0) > 0) parts.push(formatCurrency(p.subagentCost!));
+  if ((p.subagentTokens ?? 0) > 0) parts.push(`${formatInteger(p.subagentTokens!)} tokens`);
+  if ((p.subagentRecords ?? 0) > 0) parts.push(plural(p.subagentRecords!, "turn"));
+  return parts.length > 0 ? `Subagents: ${pct}% (${parts.join(" · ")})` : `Subagents: ${pct}%`;
+}

@@ -215,19 +215,29 @@ describe("computeStatbarSignals", () => {
     expect(s.pace.daysOfHistory).toBe(1);
   });
 
-  test("subagent share is the slice of today's spend tagged isSubagent", () => {
+  test("subagent share is the slice of today's spend (or tokens when unpriced) tagged isSubagent", () => {
     const records = [
-      r({ timestamp: now - 1 * HOUR, cost: 3, isSubagent: undefined }),
-      r({ timestamp: now - 45 * MIN, cost: 1, isSubagent: true }),
-      r({ timestamp: now - 15 * MIN, cost: 0.5, isSubagent: true }),
+      r({ timestamp: now - 1 * HOUR, inputTokens: 100, cost: 3, isSubagent: undefined }),
+      r({ timestamp: now - 45 * MIN, inputTokens: 200, cost: 1, isSubagent: true }),
+      r({ timestamp: now - 15 * MIN, inputTokens: 300, cost: 0.5, isSubagent: true }),
       // Yesterday — must not contribute
-      r({ timestamp: now - 30 * HOUR, cost: 99, isSubagent: true }),
+      r({ timestamp: now - 30 * HOUR, inputTokens: 9999, cost: 99, isSubagent: true }),
     ];
     const s = computeStatbarSignals(records, now);
     expect(s.subagentToday.cost).toBeCloseTo(1.5);
+    expect(s.subagentToday.tokens).toBe(500);
     expect(s.subagentToday.records).toBe(2);
     // 1.5 / 4.5
     expect(s.subagentToday.share).toBeCloseTo(1.5 / 4.5, 5);
+
+    // Unpriced swarm: cost == 0 across all records, falls back to subagentTokens / todayTokens
+    const unpriced = [
+      r({ timestamp: now - 1 * HOUR, inputTokens: 100, cost: 0 }),
+      r({ timestamp: now - 15 * MIN, inputTokens: 900, cost: 0, isSubagent: true }),
+    ];
+    const su = computeStatbarSignals(unpriced, now);
+    expect(su.subagentToday.tokens).toBe(900);
+    expect(su.subagentToday.share).toBeCloseTo(0.9, 5);
   });
 
   test("compaction share is the slice of today's spend tagged kind:compaction", () => {
@@ -493,5 +503,30 @@ describe("computeStatbarSignals", () => {
     const s = computeStatbarSignals(records, now, [], aliases);
     expect(s.projectContextToday.map((p) => p.project)).toEqual(["Unified"]);
     expect(s.projectContextToday[0]?.totalInputTokens).toBe(3000);
+  });
+
+  test("subagentToday falls back to token share when unpriced billable subagents coexist with priced main turns", () => {
+    const records = [
+      r({
+        timestamp: now - 10 * MIN,
+        provider: "claude-code",
+        model: "claude-opus-5-5",
+        cost: 5.0,
+        inputTokens: 1_000_000,
+      }),
+      r({
+        timestamp: now - 5 * MIN,
+        provider: "antigravity",
+        model: "unpriced-swarm-model",
+        cost: 0,
+        inputTokens: 499_000_000,
+        isSubagent: true,
+      }),
+    ];
+    const s = computeStatbarSignals(records, now);
+    expect(s.subagentToday.records).toBe(1);
+    expect(s.subagentToday.tokens).toBe(499_000_000);
+    expect(s.subagentToday.shareBasis).toBe("tokens");
+    expect(s.subagentToday.share).toBeCloseTo(499 / 500, 4);
   });
 });

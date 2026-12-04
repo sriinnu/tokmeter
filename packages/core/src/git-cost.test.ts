@@ -140,6 +140,8 @@ describe("git branch cost attribution", () => {
     expect(report.projectFallbackMatches).toBe(1);
     expect(report.totalCost).toBeCloseTo(2.0, 5);
     expect(report.subagentCost).toBeCloseTo(1.25, 5);
+    expect(report.subagentTokens).toBe(10500);
+    expect(report.subagentRecords).toBe(1);
     expect(report.compactionCost).toBeCloseTo(0.75, 5);
     expect(report.compactionEvents).toBe(1);
     expect(renderGitCostText(report)).toContain("feat/pr-cost");

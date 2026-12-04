@@ -29,8 +29,17 @@ struct UsageOverview: View {
             QuotaSection(windows: loader.quotaWindows, theme: theme, isVisible: isVisible)
             // "Busiest 15–18 · 25% of 30-day cost"; nothing when the daemon
             // is older or there aren't 7 days with an hourly curve yet.
-            if loader.statbarSignals?.timeOfDay?.busiestLine != nil {
-                BusiestHoursLine(profile: loader.statbarSignals?.timeOfDay, theme: theme)
+            let hasTimeOfDay = loader.statbarSignals?.timeOfDay?.busiestLine != nil
+            let hasSubagentSummary = SubagentTodayLine.summaryText(for: loader.statbarSignals?.subagentToday) != nil
+            if hasTimeOfDay || hasSubagentSummary {
+                VStack(alignment: .leading, spacing: 4) {
+                    if hasTimeOfDay {
+                        BusiestHoursLine(profile: loader.statbarSignals?.timeOfDay, theme: theme)
+                    }
+                    if hasSubagentSummary {
+                        SubagentTodayLine(subagent: loader.statbarSignals?.subagentToday, theme: theme)
+                    }
+                }
             }
             if hasModelRows || warming {
                 ModelsSection(loader: loader, theme: theme, showRates: showRates)

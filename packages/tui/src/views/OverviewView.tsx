@@ -1,4 +1,10 @@
-import type { DailyEntry, ModelSummary, ProviderSummary, TokmeterStats } from "@sriinnu/tokmeter";
+import type {
+  DailyEntry,
+  ModelSummary,
+  ProviderSummary,
+  StatbarSignals,
+  TokmeterStats,
+} from "@sriinnu/tokmeter";
 import { Box, Text } from "ink";
 import { BarChart } from "../components/BarChart.js";
 import { Sparkline } from "../components/Sparkline.js";
@@ -11,6 +17,7 @@ interface OverviewViewProps {
   daily: DailyEntry[];
   providers: ProviderSummary[];
   burnRatePerHour?: number;
+  subagentToday?: StatbarSignals["subagentToday"];
 }
 
 export function OverviewView({
@@ -19,6 +26,7 @@ export function OverviewView({
   daily,
   providers,
   burnRatePerHour,
+  subagentToday,
 }: OverviewViewProps) {
   if (stats.totalRecords === 0) {
     return (
@@ -77,6 +85,28 @@ export function OverviewView({
             </Text>
           </Box>
         )}
+        {(() => {
+          const share =
+            subagentToday && Number.isFinite(subagentToday.share)
+              ? Math.min(1, Math.max(0, subagentToday.share))
+              : 0;
+          if (!subagentToday || subagentToday.records <= 0 || share < 0.05) return null;
+          const pct = Math.round(share * 100);
+          const metric =
+            subagentToday.cost > 0
+              ? ` ($${subagentToday.cost.toFixed(2)})`
+              : (subagentToday.tokens ?? 0) > 0
+                ? ` (${formatNum(subagentToday.tokens ?? 0)} tok)`
+                : "";
+          return (
+            <Box width={24} flexDirection="column" borderStyle="round" paddingX={1}>
+              <Text color={T.muted}>Subagents (today)</Text>
+              <Text bold color={share >= 0.8 ? T.warn : T.accent} wrap="truncate">
+                {pct}%{metric}
+              </Text>
+            </Box>
+          );
+        })()}
       </Box>
 
       {/* Top models bar chart */}

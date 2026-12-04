@@ -11,6 +11,8 @@ import type { DailyAggregate } from "./aggregates.js";
 import { type AliasMap, isProjectHidden, resolveProjectName } from "./alias-service.js";
 import { modelCostBasis, summarizeCostBasis } from "./cost-basis.js";
 import { localDateKey } from "./date-utils.js";
+import { isUnpricedRecordCandidate } from "./pricing-enrichment.js";
+import { computeSubagentShare } from "./subagent-share.js";
 import { computeTimeOfDayProfile } from "./time-of-day.js";
 import type { StatbarSignals, TokenRecord } from "./types.js";
 import { deriveUsage, sumUsage } from "./usage.js";
@@ -259,8 +261,10 @@ export function computeStatbarSignals(
 
   // ── Cache hit today ────────────────────────────────────────────────────
   let todayCost = 0;
+  let todayTokens = 0;
   for (const r of todayRecords) {
     todayCost += r.cost;
+    todayTokens += recordTotal(r);
   }
   const todayUsage = sumUsage(todayRecords);
   const cacheHitToday = {
@@ -335,19 +339,36 @@ export function computeStatbarSignals(
   };
 
   // ── Subagent share (today) ─────────────────────────────────────────────
-  // Claude Code's Task tool spawns subagents in a separate JSONL. Roll up
-  // their cost today so the user can spot runaway nested agent work.
+  // Claude Code, Codex, Antigravity, Kimi, and DeepSeek harness subagents tag
+  // child turns with `isSubagent: true`. Roll up their cost and tokens today
+  // so the user can spot runaway nested agent work or swarm fan-outs.
   let subagentCost = 0;
+  let subagentTokens = 0;
   let subagentRecordCount = 0;
+  let hasUnpricedBillable = false;
   for (const r of todayRecords) {
+    if (isUnpricedRecordCandidate(r) && r.usage?.cost !== "calculated") {
+      hasUnpricedBillable = true;
+    }
     if (!r.isSubagent) continue;
     subagentCost += r.cost;
+    subagentTokens += recordTotal(r);
     subagentRecordCount++;
   }
+  const subagentResult = computeSubagentShare({
+    totalCost: todayCost,
+    totalTokens: todayTokens,
+    subagentCost,
+    subagentTokens,
+    subagentRecords: subagentRecordCount,
+    hasUnpricedBillable,
+  });
   const subagentToday = {
     cost: subagentCost,
+    tokens: subagentTokens,
     records: subagentRecordCount,
-    share: todayCost > 0.0001 ? subagentCost / todayCost : 0,
+    share: subagentResult?.share ?? 0,
+    ...(subagentResult ? { shareBasis: subagentResult.basis } : {}),
   };
 
   // ── Reasoning share (today) ────────────────────────────────────────────

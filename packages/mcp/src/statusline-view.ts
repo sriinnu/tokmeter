@@ -135,7 +135,14 @@ export interface StatusView {
   /** Today's spend in this repo; part of `today`, never added to it. */
   repo?: { usd: number; stale: boolean };
   liveSessions?: { count: number; others: string[] };
-  subagentToday?: { cost: number; share: number; records?: number };
+  subagentToday?: {
+    cost: number;
+    tokens?: number;
+    share: number;
+    shareBasis?: "cost" | "tokens";
+    records?: number;
+    stale?: boolean;
+  };
   budget?: { dailyThresholdUsd: number; todayUsd: number };
   unpricedModelsCount?: number;
   linesDelta?: { added: number; removed: number };
@@ -596,6 +603,7 @@ export function formatUsd(n: number): string {
 }
 
 export function formatTokens(n: number): string {
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
   return String(Math.round(n));
@@ -1245,14 +1253,29 @@ function liveSessionsSegment(v: StatusView): Segment | null {
   };
 }
 
-function subagentSegment(v: StatusView): Segment | null {
+function subagentSegment(v: StatusView, skin: StyleSkinSpec): Segment | null {
   const sub = v.subagentToday;
-  if (!sub || sub.cost <= 0 || sub.share < 0.05) return null;
-  const pct = Math.round(sub.share * 100);
-  const short = [s("dim", "sub "), s("cost", formatUsd(sub.cost))];
+  const clampedShare = sub && Number.isFinite(sub.share) ? Math.min(1, Math.max(0, sub.share)) : 0;
+  if (!sub || clampedShare < 0.05) return null;
+  if (sub.cost <= 0 && (sub.tokens ?? 0) <= 0) return null;
+  const pct = Math.round(clampedShare * 100);
+  const lbl = skin.uppercaseLabels ? "SUB " : "sub ";
+  const tilde = sub.stale ? "~" : "";
+  const valStr = sub.cost > 0 ? formatUsd(sub.cost) : `${formatTokens(sub.tokens ?? 0)} tok`;
+  if (sub.stale) {
+    const short = [s("dim", `${lbl}${tilde}${valStr}`)];
+    return {
+      prio: 42,
+      spans: [s("dim", `${lbl}${tilde}${valStr} (${pct}%)`)],
+      short,
+    };
+  }
+  const short =
+    sub.cost > 0 ? [s("dim", lbl), s("cost", valStr)] : [s("dim", lbl), s("plain", valStr)];
+  const pctTone: Tone = clampedShare >= 0.8 ? "warn" : "dim";
   return {
     prio: 42,
-    spans: [...short, s("dim", ` (${pct}%)`)],
+    spans: [...short, s(pctTone, ` (${pct}%)`)],
     short,
   };
 }
@@ -1369,7 +1392,7 @@ export function renderStatusline(v: StatusView, opts: RenderOptions): string {
   const today = todaySegment(v, skin, show);
   if (today) l2.push(today);
   if (density === "balanced" && show.subagents) {
-    const sub = subagentSegment(v);
+    const sub = subagentSegment(v, skin);
     if (sub) l2.push(sub);
   }
 
@@ -1429,7 +1452,7 @@ export function renderStatusline(v: StatusView, opts: RenderOptions): string {
       });
     }
     if (show.subagents) {
-      const sub = subagentSegment(v);
+      const sub = subagentSegment(v, skin);
       if (sub) l3.push({ ...sub, prio: 65 });
     }
     if (show.windows && v.quotas && v.quotas.length > 0) {

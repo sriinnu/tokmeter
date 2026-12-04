@@ -271,7 +271,8 @@ struct HubProjectListRow: View {
                             .foregroundColor(Broadsheet.ink)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Kicker(text: "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s") · \(Fmt.number(project.totalTokens)) tokens",
+                        let subPart = project.subagentSummaryLabel.map { " · \($0)" } ?? ""
+                        Kicker(text: "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s") · \(Fmt.number(project.totalTokens)) tokens\(subPart)",
                                color: Broadsheet.muted)
                     }
                     .layoutPriority(1)
@@ -314,9 +315,20 @@ struct HubProjectListRow: View {
                         .foregroundColor(bg.primaryTextColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text("\(project.activeDays) day\(project.activeDays == 1 ? "" : "s") · \(Fmt.number(project.totalTokens)) tokens")
-                        .font(.system(size: 10, design: theme.fonts.bodyDesign))
-                        .foregroundColor(bg.secondaryTextColor)
+                    HStack(spacing: 4) {
+                        Text("\(project.activeDays) day\(project.activeDays == 1 ? "" : "s") · \(Fmt.number(project.totalTokens)) tokens")
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let sub = project.subagentSummaryLabel {
+                            Text("·").fixedSize()
+                            Text(sub)
+                                .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : bg.secondaryTextColor)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    .font(.system(size: 10, design: theme.fonts.bodyDesign))
+                    .foregroundColor(bg.secondaryTextColor)
                 }
                 Spacer()
                 Text(Fmt.cost(project.totalCost))

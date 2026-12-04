@@ -177,6 +177,20 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
       const models = aggregateByModel(recs, totalCost);
       const providers = aggregateByProvider(recs, totalCost);
       const daily = aggregateByDate(recs);
+      let subagentTokens = 0;
+      let subagentCost = 0;
+      let subagentRecords = 0;
+      for (const r of recs) {
+        if (!r.isSubagent) continue;
+        subagentTokens +=
+          r.inputTokens +
+          r.outputTokens +
+          r.cacheReadTokens +
+          r.cacheWriteTokens +
+          r.reasoningTokens;
+        subagentCost += r.cost;
+        subagentRecords++;
+      }
 
       return {
         project,
@@ -187,6 +201,9 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
         cacheReadTokens: sums.cacheRead,
         cacheWriteTokens: sums.cacheWrite,
         reasoningTokens: sums.reasoning,
+        ...(subagentRecords > 0 || subagentTokens > 0
+          ? { subagentTokens, subagentCost, subagentRecords }
+          : {}),
         models,
         providers,
         dailyBreakdown: daily,
@@ -210,6 +227,20 @@ export function aggregateByModel(records: TokenRecord[], totalCost?: number): Mo
       const sepIdx = key.indexOf(SEP);
       const provider = key.slice(0, sepIdx);
       const model = key.slice(sepIdx + SEP.length);
+      let subagentTokens = 0;
+      let subagentCost = 0;
+      let subagentRecords = 0;
+      for (const r of recs) {
+        if (!r.isSubagent) continue;
+        subagentTokens +=
+          r.inputTokens +
+          r.outputTokens +
+          r.cacheReadTokens +
+          r.cacheWriteTokens +
+          r.reasoningTokens;
+        subagentCost += r.cost;
+        subagentRecords++;
+      }
       return {
         model,
         provider: provider as ProviderId,
@@ -221,6 +252,9 @@ export function aggregateByModel(records: TokenRecord[], totalCost?: number): Mo
         totalTokens: sums.total,
         cost: sums.cost,
         percentageOfTotal: total > 0 ? (sums.cost / total) * 100 : 0,
+        ...(subagentRecords > 0 || subagentTokens > 0
+          ? { subagentTokens, subagentCost, subagentRecords }
+          : {}),
       };
     })
     .sort((a, b) => b.cost - a.cost);

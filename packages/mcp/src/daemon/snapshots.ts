@@ -41,7 +41,13 @@ export interface StatuslineContextResponse {
     }>;
   };
   paceMultiple: number | null;
-  subagentToday: { cost: number; share: number; records: number };
+  subagentToday: {
+    cost: number;
+    tokens?: number;
+    share: number;
+    shareBasis?: "cost" | "tokens";
+    records: number;
+  };
   dailyCostThreshold: number | null;
   unpricedModelsCount: number;
   quotas: QuotaWindow[];
@@ -151,7 +157,12 @@ export async function buildStatuslineContext(
   }
 
   let paceMultiple: number | null = null;
-  let subagentToday = { cost: 0, share: 0, records: 0 };
+  let subagentToday: StatuslineContextResponse["subagentToday"] = {
+    cost: 0,
+    tokens: 0,
+    share: 0,
+    records: 0,
+  };
   if (typeof core.getStatbarSignals === "function") {
     try {
       const sig = core.getStatbarSignals();
@@ -159,7 +170,9 @@ export async function buildStatuslineContext(
       if (sig.subagentToday) {
         subagentToday = {
           cost: sig.subagentToday.cost,
+          tokens: sig.subagentToday.tokens ?? 0,
           share: sig.subagentToday.share,
+          ...(sig.subagentToday.shareBasis ? { shareBasis: sig.subagentToday.shareBasis } : {}),
           records: sig.subagentToday.records,
         };
       }

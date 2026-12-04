@@ -184,8 +184,12 @@ function cacheHomeKey(homeDir?: string): string {
  * 34 — ClaudeCodeParser captures verbatim `msg.cwd` when present (instead of
  *      synthesizing a lossy slug-decoded path that breaks hyphenated repo
  *      git attribution) and merges `costUSD` & `toolCalls` across lines.
+ * 35 — Antigravity 2.x conversation parser canonicalizes effort/tier suffixes
+ *      and internal orchestrator/worker aliases to canonical model IDs and
+ *      tags subagent cascades (`parent_cascade_id`, `subagent_type`, or
+ *      `root_cascade_id !== cascade_id`) with `isSubagent: true`.
  */
-const CACHE_VERSION = 34;
+const CACHE_VERSION = 35;
 
 function loadRecordCache(homeDir?: string): RecordCacheStore {
   const key = cacheHomeKey(homeDir);

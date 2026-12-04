@@ -91,18 +91,29 @@ struct HubTopProjectRow: View {
                     .frame(minWidth: 56, alignment: .trailing)
             }
             .padding(.top, 7)
-            .padding(.bottom, project.topModelsInlineSummary == nil ? 7 : 2)
+            .padding(.bottom, hasSubtitle ? 2 : 7)
             .background(hovered ? Broadsheet.ink.opacity(0.05) : Color.clear)
-            if let modelsLine = project.topModelsInlineSummary {
-                HStack {
-                    Text(modelsLine)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(Broadsheet.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, 28)
+            if hasSubtitle {
+                HStack(spacing: 4) {
+                    if let models = project.topModelsInlineSummary {
+                        Text(models)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if project.topModelsInlineSummary != nil && project.subagentSummaryLabel != nil {
+                        Text("·").fixedSize()
+                    }
+                    if let sub = project.subagentSummaryLabel {
+                        Text(sub)
+                            .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : Broadsheet.ink)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Spacer(minLength: 0)
                 }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundColor(Broadsheet.muted)
+                .padding(.leading, 28)
                 .padding(.bottom, 5)
             }
             InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.35))
@@ -123,12 +134,25 @@ struct HubTopProjectRow: View {
                     .foregroundColor(bg.primaryTextColor)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if let modelsLine = project.topModelsInlineSummary {
-                    Text(modelsLine)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(bg.secondaryTextColor)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                if hasSubtitle {
+                    HStack(spacing: 4) {
+                        if let models = project.topModelsInlineSummary {
+                            Text(models)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        if project.topModelsInlineSummary != nil && project.subagentSummaryLabel != nil {
+                            Text("·").fixedSize()
+                        }
+                        if let sub = project.subagentSummaryLabel {
+                            Text(sub)
+                                .foregroundColor((project.subagentShare ?? 0) >= 0.80 ? theme.statusWarning : bg.secondaryTextColor)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(bg.secondaryTextColor)
                 }
             }
             Spacer()
@@ -156,17 +180,24 @@ struct HubTopProjectRow: View {
         .help(tooltip)
     }
 
+    private var hasSubtitle: Bool {
+        project.topModelsInlineSummary != nil || project.subagentSummaryLabel != nil
+    }
+
     /// Hover summary: total cost, active days, and average $/active-day.
     private var tooltip: String {
         let days = max(1, project.activeDays)
         let perDay = project.totalCost / Double(days)
-        let base = String(
+        var base = String(
             format: "%@ — %@ across %d active day%@ (avg %@/day)",
             project.project, Fmt.money(project.totalCost), project.activeDays,
             project.activeDays == 1 ? "" : "s", Fmt.money(perDay)
         )
         if let modelsLine = project.topModelsInlineSummary {
-            return "\(base) · Models: \(modelsLine)"
+            base += " · Models: \(modelsLine)"
+        }
+        if let sub = project.subagentSummaryLabel {
+            base += " · \(sub)"
         }
         return base
     }

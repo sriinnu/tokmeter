@@ -502,4 +502,65 @@ describe("buildDashboardInsights", () => {
     expect(insights.today.cost).toBe(9.5);
     expect(insights.today.totalTokens).toBe(777);
   });
+
+  it("carries subagentShare with unpriced token fallback on topProjects", () => {
+    const data = createTokmeterData();
+    data.projects[0] = {
+      ...data.projects[0]!,
+      totalCost: 100,
+      totalTokens: 1_000_000,
+      subagentCost: 82,
+      subagentTokens: 800_000,
+      subagentRecords: 20,
+    };
+    data.projects[1] = {
+      ...data.projects[1]!,
+      totalCost: 0,
+      totalTokens: 500_000,
+      subagentCost: 0,
+      subagentTokens: 450_000,
+      subagentRecords: 10,
+    };
+    const insights = buildDashboardInsights(data);
+    expect(insights.topProjects[0]?.subagentShare).toBeCloseTo(0.82, 4);
+    expect(insights.topProjects[1]?.subagentShare).toBeCloseTo(0.9, 4);
+  });
+
+  it("computes today.subagentShare with token fallback for mixed priced and unpriced records", () => {
+    const data = createTokmeterData();
+    const todayDate = "2026-04-09";
+    const t0 = new Date(2026, 3, 9, 12, 0, 0).getTime();
+    data.records = [
+      {
+        timestamp: t0,
+        project: "AUriva",
+        provider: "claude-code",
+        model: "claude-opus-5-5",
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 5.0,
+      },
+      {
+        timestamp: t0 + 1000,
+        project: "AUriva",
+        provider: "antigravity",
+        model: "unpriced-swarm",
+        inputTokens: 49_000_000,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        cost: 0,
+        isSubagent: true,
+      },
+    ];
+    data.daily = [];
+    const insights = buildDashboardInsights(data, todayDate);
+    expect(insights.today.subagentRecords).toBe(1);
+    expect(insights.today.subagentTokens).toBe(49_000_000);
+    expect(insights.today.subagentShare).toBeCloseTo(49 / 50, 4);
+  });
 });

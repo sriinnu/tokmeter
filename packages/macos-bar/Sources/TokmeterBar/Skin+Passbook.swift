@@ -502,8 +502,8 @@ enum PassbookSkin: SkinSpec {
                 .frame(width: 130, alignment: .leading)
                 GeometryReader { geo in
                     Rectangle()
-                        .fill(row.activityOnly ? ruling : navy)
-                        .frame(width: safeDim(geo.size.width * (row.activityOnly ? 0.08 : row.share), floor: 2), height: 6)
+                        .fill(row.activityOnly ? muted.opacity(0.45) : navy)
+                        .frame(width: safeDim(geo.size.width * row.share, floor: row.share > 0 ? 3 : 0), height: 6)
                         .frame(maxHeight: .infinity)
                 }
                 .frame(height: 10)

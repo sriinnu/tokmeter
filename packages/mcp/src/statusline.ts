@@ -759,6 +759,22 @@ export function findProjectTotal(totals: TodayTotals, projectDir: string): Proje
   return hit;
 }
 
+export function subagentViewFromContext(
+  sub?: StatuslineContextResponse["subagentToday"],
+  stale = false
+): StatusView["subagentToday"] | undefined {
+  if (!sub) return undefined;
+  if (sub.cost <= 0 && (sub.tokens ?? 0) <= 0 && sub.records <= 0) return undefined;
+  return {
+    cost: sub.cost,
+    ...(sub.tokens !== undefined ? { tokens: sub.tokens } : {}),
+    share: sub.share,
+    ...(sub.shareBasis ? { shareBasis: sub.shareBasis } : {}),
+    records: sub.records,
+    ...(stale ? { stale: true } : {}),
+  };
+}
+
 function emptyContextFromToday(totals: TodayTotals): StatuslineContextResponse {
   return {
     today: {
@@ -769,7 +785,7 @@ function emptyContextFromToday(totals: TodayTotals): StatuslineContextResponse {
     repo: null,
     liveSessions: { count: 0, others: [], active: [] },
     paceMultiple: null,
-    subagentToday: { cost: 0, share: 0, records: 0 },
+    subagentToday: { cost: 0, tokens: 0, share: 0, records: 0 },
     dailyCostThreshold: null,
     unpricedModelsCount: 0,
     quotas: [],
@@ -973,13 +989,8 @@ export async function buildAmbientStatusView(
         others: ctxData.liveSessions.others,
       };
     }
-    if (ctxData.subagentToday.cost > 0) {
-      view.subagentToday = {
-        cost: ctxData.subagentToday.cost,
-        share: ctxData.subagentToday.share,
-        records: ctxData.subagentToday.records,
-      };
-    }
+    const subView = subagentViewFromContext(ctxData.subagentToday, ctxRead.state === "stale");
+    if (subView) view.subagentToday = subView;
     if (ctxData.dailyCostThreshold !== null && ctxData.today.cost >= ctxData.dailyCostThreshold) {
       view.budget = {
         dailyThresholdUsd: ctxData.dailyCostThreshold,
@@ -1306,13 +1317,8 @@ export async function runStatusline(argv: string[] = process.argv.slice(3)): Pro
           others: ctxData.liveSessions.others,
         };
       }
-      if (ctxData.subagentToday.cost > 0) {
-        view.subagentToday = {
-          cost: ctxData.subagentToday.cost,
-          share: ctxData.subagentToday.share,
-          records: ctxData.subagentToday.records,
-        };
-      }
+      const subView = subagentViewFromContext(ctxData.subagentToday, ctxRead.state === "stale");
+      if (subView) view.subagentToday = subView;
       if (ctxData.dailyCostThreshold !== null && ctxData.today.cost >= ctxData.dailyCostThreshold) {
         view.budget = {
           dailyThresholdUsd: ctxData.dailyCostThreshold,

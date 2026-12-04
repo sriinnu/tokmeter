@@ -314,6 +314,36 @@ function assertStringArray(value: unknown, field: string): asserts value is stri
   }
 }
 
+function assertSubagentSubset(
+  value: Record<string, unknown>,
+  field: string,
+  totalTokens: number,
+  cost: number,
+  recordCount: number
+): void {
+  if (value.subagentTokens !== undefined) {
+    assertFiniteNonnegative(value.subagentTokens, `${field}.subagentTokens`);
+    if (value.subagentTokens > totalTokens) {
+      throw new Error(`${field}.subagentTokens exceeds totalTokens`);
+    }
+  }
+  if (value.subagentCost !== undefined) {
+    assertFiniteNonnegative(value.subagentCost, `${field}.subagentCost`);
+    if (value.subagentCost > cost + 1e-6) {
+      throw new Error(`${field}.subagentCost exceeds cost`);
+    }
+  }
+  if (value.subagentRecords !== undefined) {
+    assertFiniteNonnegative(value.subagentRecords, `${field}.subagentRecords`);
+    if (!Number.isSafeInteger(value.subagentRecords)) {
+      throw new Error(`${field}.subagentRecords must be an integer`);
+    }
+    if (value.subagentRecords > recordCount) {
+      throw new Error(`${field}.subagentRecords exceeds recordCount`);
+    }
+  }
+}
+
 function assertTimestampRange(value: unknown, field: string): void {
   if (!isRecord(value)) throw new Error(`${field} must be an object`);
   assertFiniteNonnegative(value.firstUsed, `${field}.firstUsed`);
@@ -345,6 +375,13 @@ function assertValidAggregate(day: DailyAggregate, expectedDate: string): void {
     if (project.project !== key) throw new Error(`projects.${key}.project does not match its key`);
     assertTimestampRange(project, `projects.${key}`);
     assertStringArray(project.models, `projects.${key}.models`);
+    assertSubagentSubset(
+      project as unknown as Record<string, unknown>,
+      `projects.${key}`,
+      project.totalTokens,
+      project.cost,
+      project.recordCount
+    );
     if (!isRecord(project.modelBuckets)) {
       throw new Error(`projects.${key}.modelBuckets must be an object`);
     }
@@ -356,6 +393,13 @@ function assertValidAggregate(day: DailyAggregate, expectedDate: string): void {
       if (typeof bucket.provider !== "string" || !bucket.provider) {
         throw new Error(`projects.${key}.modelBuckets.${bucketKey}.provider must be non-empty`);
       }
+      assertSubagentSubset(
+        bucket as unknown as Record<string, unknown>,
+        `projects.${key}.modelBuckets.${bucketKey}`,
+        bucket.totalTokens,
+        bucket.cost,
+        bucket.recordCount
+      );
     }
   }
   for (const [key, provider] of Object.entries(day.providers)) {
@@ -825,6 +869,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   project.cost += r.cost;
   addBuckets(project, r);
   project.recordCount++;
+  if (r.isSubagent) {
+    project.subagentTokens = (project.subagentTokens ?? 0) + tokensTotal(r);
+    project.subagentCost = (project.subagentCost ?? 0) + r.cost;
+    project.subagentRecords = (project.subagentRecords ?? 0) + 1;
+  }
   if (r.timestamp < project.firstUsed) project.firstUsed = r.timestamp;
   if (r.timestamp > project.lastUsed) project.lastUsed = r.timestamp;
   if (!project.models.includes(r.model)) project.models.push(r.model);
@@ -848,6 +897,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   projModel.cost += r.cost;
   addBuckets(projModel, r);
   projModel.recordCount++;
+  if (r.isSubagent) {
+    projModel.subagentTokens = (projModel.subagentTokens ?? 0) + tokensTotal(r);
+    projModel.subagentCost = (projModel.subagentCost ?? 0) + r.cost;
+    projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
+  }
 
   let provider: ProviderDayBucket | undefined = day.providers[r.provider];
   if (!provider) {

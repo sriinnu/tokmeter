@@ -350,6 +350,9 @@ interface ModelTotal extends CostedTokens {
   provider: ProviderId;
   model: string;
   totalTokens: number;
+  subagentTokens: number;
+  subagentCost: number;
+  subagentRecords: number;
 }
 
 function emptyModelTotal(provider: ProviderId, model: string): ModelTotal {
@@ -358,6 +361,9 @@ function emptyModelTotal(provider: ProviderId, model: string): ModelTotal {
     model: sanitizeDataLabel(model) || "unknown",
     totalTokens: 0,
     cost: 0,
+    subagentTokens: 0,
+    subagentCost: 0,
+    subagentRecords: 0,
     ...zeroTokens(),
   };
 }
@@ -376,7 +382,9 @@ function modelTotalsToSummaries(
 ): ModelSummary[] {
   return [...totals]
     .map((row) => ({
-      ...row,
+      provider: row.provider,
+      model: row.model,
+      cost: row.cost,
       inputTokens: Math.round(row.inputTokens),
       outputTokens: Math.round(row.outputTokens),
       cacheReadTokens: Math.round(row.cacheReadTokens),
@@ -384,6 +392,13 @@ function modelTotalsToSummaries(
       reasoningTokens: Math.round(row.reasoningTokens),
       totalTokens: Math.round(row.totalTokens),
       percentageOfTotal: grandTotalCost > 0 ? (row.cost / grandTotalCost) * 100 : 0,
+      ...(row.subagentRecords > 0 || row.subagentTokens > 0
+        ? {
+            subagentTokens: Math.round(row.subagentTokens),
+            subagentCost: row.subagentCost,
+            subagentRecords: row.subagentRecords,
+          }
+        : {}),
     }))
     .sort((a, b) => b.cost - a.cost);
 }
@@ -391,7 +406,15 @@ function modelTotalsToSummaries(
 /** Add a per-(project, model) cross-cut bucket into a ModelTotal row. */
 function foldCrossCut(
   totals: Map<string, ModelTotal>,
-  mb: { provider: ProviderId; model: string; cost: number; totalTokens: number } & Tokens
+  mb: {
+    provider: ProviderId;
+    model: string;
+    cost: number;
+    totalTokens: number;
+    subagentTokens?: number;
+    subagentCost?: number;
+    subagentRecords?: number;
+  } & Tokens
 ): void {
   const safeModel = sanitizeDataLabel(mb.model) || "unknown";
   const key = `${mb.provider} ${safeModel}`;
@@ -403,6 +426,9 @@ function foldCrossCut(
   row.cost += mb.cost;
   addTokens(row, mb);
   row.totalTokens += mb.totalTokens;
+  row.subagentTokens += mb.subagentTokens ?? 0;
+  row.subagentCost += mb.subagentCost ?? 0;
+  row.subagentRecords += mb.subagentRecords ?? 0;
 }
 
 export function computeModelCostsFromState(
@@ -535,6 +561,9 @@ export function computeProviderBreakdownFromState(
 // ─── Projects ──────────────────────────────────────────────────────────────
 
 interface ProjectAccum extends CostedTokens {
+  subagentTokens: number;
+  subagentCost: number;
+  subagentRecords: number;
   rawProjects: Set<string>;
   firstUsed: number;
   lastUsed: number;
@@ -546,6 +575,9 @@ function newProjectAccum(): ProjectAccum {
   return {
     ...zeroTokens(),
     cost: 0,
+    subagentTokens: 0,
+    subagentCost: 0,
+    subagentRecords: 0,
     rawProjects: new Set(),
     firstUsed: Number.POSITIVE_INFINITY,
     lastUsed: Number.NEGATIVE_INFINITY,
@@ -565,6 +597,9 @@ function foldProjectDay(acc: ProjectAccum, date: string, buckets: ProjectDayBuck
     acc.rawProjects.add(pb.project);
     addTokens(acc, pb);
     acc.cost += pb.cost;
+    acc.subagentTokens += pb.subagentTokens ?? 0;
+    acc.subagentCost += pb.subagentCost ?? 0;
+    acc.subagentRecords += pb.subagentRecords ?? 0;
     if (pb.firstUsed > 0 && pb.firstUsed < acc.firstUsed) acc.firstUsed = pb.firstUsed;
     if (pb.lastUsed > acc.lastUsed) acc.lastUsed = pb.lastUsed;
     for (const mb of Object.values(pb.modelBuckets)) foldCrossCut(acc.modelTotals, mb);
@@ -618,6 +653,13 @@ function projectAccumToSummary(
     cacheReadTokens: acc.cacheReadTokens,
     cacheWriteTokens: acc.cacheWriteTokens,
     reasoningTokens: acc.reasoningTokens,
+    ...(acc.subagentRecords > 0 || acc.subagentTokens > 0
+      ? {
+          subagentTokens: acc.subagentTokens,
+          subagentCost: acc.subagentCost,
+          subagentRecords: acc.subagentRecords,
+        }
+      : {}),
     models,
     providers,
     dailyBreakdown,
