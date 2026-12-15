@@ -119,8 +119,14 @@ describe("TodayJournal", () => {
   test("only today's records are carried", () => {
     const j = new TodayJournal(home);
     const yesterday = rec({ sourceFile: "/s/a.jsonl", timestamp: NOON - 86_400_000 });
-    j.reconcile([yesterday, a1], NOON + 5000);
-    expect(j.reconcile([], NOON + 17000)).toEqual([a1]);
+    const midnight = new Date(NOON);
+    midnight.setHours(0, 0, 0, 0);
+    const first = rec({ sourceFile: "/s/b.jsonl", timestamp: midnight.getTime() });
+    midnight.setDate(midnight.getDate() + 1);
+    const last = rec({ sourceFile: "/s/c.jsonl", timestamp: midnight.getTime() - 1 });
+    const tomorrow = rec({ sourceFile: "/s/d.jsonl", timestamp: midnight.getTime() });
+    j.reconcile([yesterday, first, a1, last, tomorrow], NOON + 5000);
+    expect(j.reconcile([], NOON + 17000)).toEqual([first, a1, last]);
   });
 
   test("an existing corrupt journal fails closed instead of looking empty", () => {
@@ -394,6 +400,17 @@ describe("TodayJournal: a file rewritten smaller in place", () => {
       timestamp: NOON + Number(id.replace(/\D/g, "")) * 1000,
       ...extra,
     });
+
+  test("a matching ID from another provider cannot hide a pruned response", () => {
+    const j = new TodayJournal(home);
+    const removed = c("msg_2");
+    const other = c("msg_2", { provider: "codex", sourceFile: "/p/other.jsonl" });
+    j.reconcile([c("msg_1"), removed], NOON + 5000);
+    const remaining = j.reconcile([c("msg_1"), other], NOON + 17000);
+    expect(remaining).toEqual(expect.arrayContaining([removed, other]));
+    expect(remaining).toHaveLength(3);
+    expect(j.reconcile([c("msg_1"), removed, other], NOON + 20000)).toHaveLength(3);
+  });
 
   test("a response pruned from a transcript stays in today", () => {
     const j = new TodayJournal(home);

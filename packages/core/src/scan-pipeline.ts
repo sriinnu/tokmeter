@@ -9,7 +9,7 @@
  * not lifetime.
  */
 
-import { isBeforeToday, startOfLocalDay } from "./date-utils.js";
+import { startOfLocalDay } from "./date-utils.js";
 import { CUSTOM_ELIGIBLE } from "./parsers/custom-source.js";
 import { getParsers } from "./parsers/index.js";
 import {
@@ -49,7 +49,8 @@ export function selectRecordsToPrice(
   referenceTimestamp: number
 ): TokenRecord[] {
   if (warningScope !== "today") return records;
-  return records.filter((r) => !isBeforeToday(r.timestamp, referenceTimestamp));
+  const todayStart = startOfLocalDay(referenceTimestamp);
+  return records.filter((r) => !(r.timestamp < todayStart));
 }
 
 /** A per-file parser fault as a provider-scoped, partial scan warning. */
@@ -252,8 +253,9 @@ export async function scanTodayRecordsWithStragglers(
   );
   const today: TokenRecord[] = [];
   const stragglers: TokenRecord[] = [];
+  const todayStart = startOfLocalDay(referenceTimestamp);
   for (const record of rawRecords) {
-    if (isBeforeToday(record.timestamp, referenceTimestamp)) stragglers.push(record);
+    if (record.timestamp < todayStart) stragglers.push(record);
     else today.push(record);
   }
   return { today, stragglers };
@@ -267,7 +269,8 @@ export async function scanHistoricalRecords(
   warnings: ScanWarning[]
 ): Promise<TokenRecord[]> {
   const rawRecords = await scanRawRecords(ctx, providers, "history", warnings);
-  return rawRecords.filter((record) => isBeforeToday(record.timestamp, referenceTimestamp));
+  const todayStart = startOfLocalDay(referenceTimestamp);
+  return rawRecords.filter((record) => record.timestamp < todayStart);
 }
 
 export function resolveTodayState(

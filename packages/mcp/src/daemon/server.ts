@@ -17,7 +17,6 @@ import {
   writeSync,
 } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import { setPriority } from "node:os";
 import { ensureCursorHook, loadConfig, pollAntigravityLiveStatus } from "@sriinnu/tokmeter";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -25,6 +24,7 @@ import {
   flushHttpCoreRecordCache,
   getWarmHttpCoreEntry,
   HTTP_PORT,
+  refreshSubscribedCore,
   startHttpApi,
   warmHttpCore,
 } from "./http-api.js";
@@ -88,6 +88,7 @@ let sessionManager: SessionManager | null = null;
 let cleanupInterval: ReturnType<typeof setInterval> | null = null;
 let saveStateInterval: ReturnType<typeof setInterval> | null = null;
 let antigravityLivePollInterval: ReturnType<typeof setInterval> | null = null;
+let subscriberRefreshInterval: ReturnType<typeof setInterval> | null = null;
 let cursorHookInterval: ReturnType<typeof setInterval> | null = null;
 let logCapInterval: ReturnType<typeof setInterval> | null = null;
 let _ownsDaemonState = false;
@@ -127,6 +128,17 @@ const eventSubscribers = new Set<WebSocket>();
 const MAX_WS_CLIENTS = 128;
 const MAX_SESSIONS_PER_CLIENT = 64;
 const touchedKey = (provider: string, sessionId: string) => JSON.stringify([provider, sessionId]);
+
+function syncSubscriberRefresh(): void {
+  if (eventSubscribers.size === 0) {
+    if (subscriberRefreshInterval) clearInterval(subscriberRefreshInterval);
+    subscriberRefreshInterval = null;
+  } else if (!subscriberRefreshInterval) {
+    const intervalMs = loadConfig().daemon.scanIntervalSeconds * 1000;
+    subscriberRefreshInterval = setInterval(() => refreshSubscribedCore(intervalMs), intervalMs);
+    subscriberRefreshInterval.unref?.();
+  }
+}
 
 function broadcastDaemonEvent(event: DaemonEventKind, computedAt: number, localDate: string): void {
   if (eventSubscribers.size === 0) return;
@@ -179,12 +191,6 @@ export function startDaemon(): void {
   }
 
   capDaemonLogs(DAEMON_STATE_DIR);
-
-  try {
-    setPriority(0, 10);
-  } catch {
-    // Non-fatal — OS may clamp priority range.
-  }
 
   sessionManager = new SessionManager();
 
@@ -287,6 +293,7 @@ export function startDaemon(): void {
       clientSessions.delete(ws);
       clientTouched.delete(ws);
       eventSubscribers.delete(ws);
+      syncSubscriberRefresh();
       broadcast();
     });
 
@@ -389,6 +396,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
 
     case "subscribe_events": {
       eventSubscribers.add(ws);
+      syncSubscriberRefresh();
       send(ws, { type: "ack", success: true });
       break;
     }
@@ -578,6 +586,7 @@ export function stopDaemon(): void {
     wss = null;
   }
   eventSubscribers.clear();
+  syncSubscriberRefresh();
 
   closeHttpApi();
 

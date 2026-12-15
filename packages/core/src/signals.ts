@@ -9,8 +9,8 @@
 
 import type { DailyAggregate } from "./aggregates.js";
 import { type AliasMap, isProjectHidden, resolveProjectName } from "./alias-service.js";
-import { modelCostBasis, summarizeCostBasis } from "./cost-basis.js";
-import { localDateKey } from "./date-utils.js";
+import { summarizeCosts } from "./cost-basis.js";
+import { localDateKey, startOfLocalDay } from "./date-utils.js";
 import { isUnpricedRecordCandidate } from "./pricing-enrichment.js";
 import { computeSubagentShare } from "./subagent-share.js";
 import { computeTimeOfDayProfile } from "./time-of-day.js";
@@ -56,12 +56,34 @@ function countBlocks(sorted: TokenRecord[]): number {
   let count = 1;
   let blockStart = sorted[0].timestamp;
   for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i].timestamp - blockStart > 5 * 3600 * 1000) {
+    if (sorted[i].timestamp - blockStart > BILLING_WINDOW_MS) {
       count++;
       blockStart = sorted[i].timestamp;
     }
   }
   return count;
+}
+
+/** Shared by the menu bar's quick read and the full signals report. */
+export function activeBillingBlock(records: TokenRecord[], now: number) {
+  const oldest = now - BILLING_LOOKBACK_MS - 1;
+  const recentClaude = records
+    .filter((r) => r.provider === "claude-code" && r.timestamp >= oldest && r.timestamp <= now)
+    .sort((a, b) => a.timestamp - b.timestamp);
+  if (!recentClaude.length) return null;
+  let blockStartIdx = 0;
+  let blockStart = recentClaude[0].timestamp;
+  for (let i = 1; i < recentClaude.length; i++) {
+    if (recentClaude[i].timestamp - blockStart > BILLING_WINDOW_MS) {
+      blockStart = recentClaude[i].timestamp;
+      blockStartIdx = i;
+    }
+  }
+  const blockEnd = blockStart + BILLING_WINDOW_MS;
+  // Swift expects at least one full second remaining for an active block.
+  if (blockEnd - now < 1000) return null;
+  const elapsedPct = ((now - blockStart) / BILLING_WINDOW_MS) * 100;
+  return { recentClaude, blockStartIdx, blockStart, blockEnd, elapsedPct };
 }
 
 function totalInputForRecord(record: TokenRecord): number {
@@ -85,11 +107,22 @@ function estimateContextPressure(
   now: number,
   aliases: AliasMap = {}
 ): StatbarSignals["contextPressure"] {
-  const candidates = records
-    .filter((r) => r.timestamp <= now && totalInputForRecord(r) > 0)
-    .sort((a, b) => a.timestamp - b.timestamp);
-
-  if (candidates.length === 0) {
+  // Prefer a regular turn, preserving the last row on timestamp ties.
+  // Sort just that session for its first three input measurements.
+  const inputs: TokenRecord[] = [];
+  let normal: TokenRecord | undefined;
+  let compaction: TokenRecord | undefined;
+  for (const r of records) {
+    if (!(r.timestamp <= now && totalInputForRecord(r) > 0)) continue;
+    if (r.kind === "compaction") {
+      if (!compaction || r.timestamp >= compaction.timestamp) compaction = r;
+    } else {
+      inputs.push(r);
+      if (!normal || r.timestamp >= normal.timestamp) normal = r;
+    }
+  }
+  const latest = normal ?? compaction;
+  if (!latest) {
     return {
       status: "none",
       dragShare: 0,
@@ -104,21 +137,20 @@ function estimateContextPressure(
     };
   }
 
-  const normalCandidates = candidates.filter((r) => r.kind !== "compaction");
-  const latest = normalCandidates[normalCandidates.length - 1] ?? candidates[candidates.length - 1];
   const latestInput = totalInputForRecord(latest);
   const hasSourceFile = Boolean(latest.sourceFile);
   const fallbackKey = `${latest.project}|${latest.provider}|${latest.model}`;
 
-  const sessionRecords = candidates.filter((r) => {
-    if (r.kind === "compaction") return false;
-    if (hasSourceFile) return r.sourceFile === latest.sourceFile;
-    return `${r.project}|${r.provider}|${r.model}` === fallbackKey;
-  });
-  const activeRecords = sessionRecords.length > 0 ? sessionRecords : [latest];
-  const sessionInputs = activeRecords.map(totalInputForRecord).filter((v) => v > 0);
-  const firstInputs = sessionInputs.slice(0, Math.min(3, sessionInputs.length));
-  const baselineInput = firstInputs.length > 0 ? Math.min(...firstInputs) : latestInput;
+  const activeRecords = normal
+    ? inputs
+        .filter((r) =>
+          hasSourceFile
+            ? r.sourceFile === latest.sourceFile
+            : `${r.project}|${r.provider}|${r.model}` === fallbackKey
+        )
+        .sort((a, b) => a.timestamp - b.timestamp)
+    : [latest];
+  const baselineInput = Math.min(...activeRecords.slice(0, 3).map(totalInputForRecord));
   const dragTokens = Math.max(0, latestInput - baselineInput);
   const dragShare = latestInput > 0 ? dragTokens / latestInput : 0;
   const first = activeRecords[0];
@@ -204,6 +236,93 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
 }
 
+/** The status line needs just pace and subagent share. Share the same pass with the full panel. */
+export function computeStatuslineSignals(
+  records: TokenRecord[],
+  now: number,
+  recentAggregates: DailyAggregate[]
+) {
+  const todayStart = startOfLocalDay(now);
+  const todayRecords: TokenRecord[] = [];
+  let todayCost = 0;
+  let todayTokens = 0;
+  let subagentCost = 0;
+  let subagentTokens = 0;
+  let subagentRecordCount = 0;
+  let hasUnpricedBillable = false;
+  for (const r of records) {
+    if (!(r.timestamp >= todayStart && r.timestamp <= now)) continue;
+    todayRecords.push(r);
+    const tokens = recordTotal(r);
+    todayCost += r.cost;
+    todayTokens += tokens;
+    if (!hasUnpricedBillable && isUnpricedRecordCandidate(r) && r.usage?.cost !== "calculated") {
+      hasUnpricedBillable = true;
+    }
+    if (r.isSubagent) {
+      subagentCost += r.cost;
+      subagentTokens += tokens;
+      subagentRecordCount++;
+    }
+  }
+
+  const subagentResult = computeSubagentShare({
+    totalCost: todayCost,
+    totalTokens: todayTokens,
+    subagentCost,
+    subagentTokens,
+    subagentRecords: subagentRecordCount,
+    hasUnpricedBillable,
+  });
+  const subagentToday = {
+    cost: subagentCost,
+    tokens: subagentTokens,
+    records: subagentRecordCount,
+    share: subagentResult?.share ?? 0,
+    ...(subagentResult ? { shareBasis: subagentResult.basis } : {}),
+  };
+
+  // ── Pace vs. typical ───────────────────────────────────────────────────
+  // "Typical spend by this time of day" over the last N past days, compared to
+  // today's actual. The per-day intraday curve comes straight from the sealed
+  // relay aggregates (costByHour) — NO raw history is re-read. Days sealed
+  // before costByHour existed are skipped (never counted as $0, which would
+  // drag the median down); pace fills in as fresh days seal with a curve.
+  const nowDate = new Date(now);
+  const currentHour = nowDate.getHours();
+  const minuteFractionOfHour = nowDate.getMinutes() / 60;
+  const todayKey = localDateKey(now);
+  // Cost accrued on a day up to the same wall-clock moment as `now`: whole
+  // hours before the current hour, plus a prorated slice of the current hour.
+  const costByNow = (curve: number[]): number => {
+    let c = 0;
+    for (let h = 0; h < currentHour; h++) c += curve[h] ?? 0;
+    c += (curve[currentHour] ?? 0) * minuteFractionOfHour;
+    return c;
+  };
+  const recentDayCosts = recentAggregates
+    .filter((d) => d.date < todayKey && Array.isArray(d.costByHour))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)) // newest first
+    .map((d) => costByNow(d.costByHour as number[]))
+    // A day with zero spend BEFORE this wall-clock time isn't a baseline
+    // sample (the user simply hadn't started yet) — counting it as $0 would
+    // drag the median down. Mirror the old "exclude days with no pre-now
+    // activity" behavior. Take the N most recent days that DID have activity.
+    .filter((c) => c > 0)
+    .slice(0, PACE_BASELINE_DAYS);
+  const typicalByNow = median(recentDayCosts);
+  const paceMultiple =
+    typicalByNow > 0.0001 && recentDayCosts.length > 0 ? todayCost / typicalByNow : null;
+  const pace = {
+    multiple: paceMultiple,
+    typicalCostByNow: typicalByNow,
+    actualCostByNow: todayCost,
+    daysOfHistory: recentDayCosts.length,
+  };
+
+  return { todayRecords, pace, subagentToday };
+}
+
 /**
  * Build the full StatbarSignals payload from a record set. The `records`
  * array can be in any order — we don't mutate it. `now` is in epoch ms.
@@ -237,35 +356,11 @@ export function computeStatbarSignals(
     recordsInWindow: burnRecords,
   };
 
-  // ── Today's slice (shared by cache-hit, pace, compaction) ──────────────
-  // Numeric epoch-ms bounds beat per-record Date allocations. At 100k records
-  // the old `localDateKey(r.timestamp)` path was ~5-10 ms per scan (Date ctor
-  // × N). One day boundary computation up front + integer compare per record
-  // drops it to a hot loop, ~0.1 ms.
-  const nowDateForBounds = new Date(now);
-  const todayStartMs = new Date(
-    nowDateForBounds.getFullYear(),
-    nowDateForBounds.getMonth(),
-    nowDateForBounds.getDate(),
-    0,
-    0,
-    0,
-    0
-  ).getTime();
-  const todayRecords: TokenRecord[] = [];
-  for (const r of records) {
-    if (r.timestamp >= todayStartMs && r.timestamp <= now) {
-      todayRecords.push(r);
-    }
-  }
-
-  // ── Cache hit today ────────────────────────────────────────────────────
-  let todayCost = 0;
-  let todayTokens = 0;
-  for (const r of todayRecords) {
-    todayCost += r.cost;
-    todayTokens += recordTotal(r);
-  }
+  const { todayRecords, pace, subagentToday } = computeStatuslineSignals(
+    records,
+    now,
+    recentAggregates
+  );
   const todayUsage = sumUsage(todayRecords);
   const cacheHitToday = {
     rate: todayUsage.cacheReadShare,
@@ -281,46 +376,6 @@ export function computeStatbarSignals(
     totalInputTokens: todayUsage.totalInputTokens,
   };
 
-  // ── Pace vs. typical ───────────────────────────────────────────────────
-  // "Typical spend by this time of day" over the last N past days, compared to
-  // today's actual. The per-day intraday curve comes straight from the sealed
-  // relay aggregates (costByHour) — NO raw history is re-read. Days sealed
-  // before costByHour existed are skipped (never counted as $0, which would
-  // drag the median down); pace fills in as fresh days seal with a curve.
-  const nowDate = new Date(now);
-  const currentHour = nowDate.getHours();
-  const minuteFractionOfHour = nowDate.getMinutes() / 60;
-  const todayKey = localDateKey(now);
-  // Cost accrued on a day up to the same wall-clock moment as `now`: whole
-  // hours before the current hour, plus a prorated slice of the current hour.
-  const costByNow = (curve: number[]): number => {
-    let c = 0;
-    for (let h = 0; h < currentHour; h++) c += curve[h] ?? 0;
-    c += (curve[currentHour] ?? 0) * minuteFractionOfHour;
-    return c;
-  };
-  const recentDayCosts = recentAggregates
-    .filter((d) => d.date < todayKey && Array.isArray(d.costByHour))
-    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)) // newest first
-    .map((d) => costByNow(d.costByHour as number[]))
-    // A day with zero spend BEFORE this wall-clock time isn't a baseline
-    // sample (the user simply hadn't started yet) — counting it as $0 would
-    // drag the median down. Mirror the old "exclude days with no pre-now
-    // activity" behavior. Take the N most recent days that DID have activity.
-    .filter((c) => c > 0)
-    .slice(0, PACE_BASELINE_DAYS);
-  const typicalByNow = median(recentDayCosts);
-  let actualByNow = 0;
-  for (const r of todayRecords) actualByNow += r.cost;
-  const paceMultiple =
-    typicalByNow > 0.0001 && recentDayCosts.length > 0 ? actualByNow / typicalByNow : null;
-  const pace = {
-    multiple: paceMultiple,
-    typicalCostByNow: typicalByNow,
-    actualCostByNow: actualByNow,
-    daysOfHistory: recentDayCosts.length,
-  };
-
   // ── Compaction tax (today) ─────────────────────────────────────────────
   let compactionCost = 0;
   let compactionTokens = 0;
@@ -334,41 +389,8 @@ export function computeStatbarSignals(
   const compactionToday = {
     cost: compactionCost,
     tokens: compactionTokens,
-    share: todayCost > 0.0001 ? compactionCost / todayCost : 0,
+    share: pace.actualCostByNow > 0.0001 ? compactionCost / pace.actualCostByNow : 0,
     events: compactionEvents,
-  };
-
-  // ── Subagent share (today) ─────────────────────────────────────────────
-  // Claude Code, Codex, Antigravity, Kimi, and DeepSeek harness subagents tag
-  // child turns with `isSubagent: true`. Roll up their cost and tokens today
-  // so the user can spot runaway nested agent work or swarm fan-outs.
-  let subagentCost = 0;
-  let subagentTokens = 0;
-  let subagentRecordCount = 0;
-  let hasUnpricedBillable = false;
-  for (const r of todayRecords) {
-    if (isUnpricedRecordCandidate(r) && r.usage?.cost !== "calculated") {
-      hasUnpricedBillable = true;
-    }
-    if (!r.isSubagent) continue;
-    subagentCost += r.cost;
-    subagentTokens += recordTotal(r);
-    subagentRecordCount++;
-  }
-  const subagentResult = computeSubagentShare({
-    totalCost: todayCost,
-    totalTokens: todayTokens,
-    subagentCost,
-    subagentTokens,
-    subagentRecords: subagentRecordCount,
-    hasUnpricedBillable,
-  });
-  const subagentToday = {
-    cost: subagentCost,
-    tokens: subagentTokens,
-    records: subagentRecordCount,
-    share: subagentResult?.share ?? 0,
-    ...(subagentResult ? { shareBasis: subagentResult.basis } : {}),
   };
 
   // ── Reasoning share (today) ────────────────────────────────────────────
@@ -442,68 +464,30 @@ export function computeStatbarSignals(
     turnsWithTools,
   };
 
-  // ── Claude 5-hour billing window ──────────────────────────────────────
-  // Walks every record once, collecting Claude Code rows within the lookback.
-  // Lookback is 2× the billing window so the gap-walk has enough history to
-  // verify that the oldest candidate `blockStart` actually opened a fresh
-  // block (i.e., there was a >5h quiet period before it). With only 5h of
-  // history visible, a previous block's tail record can get mistaken for a
-  // new block start — phantom blocks reported as active long after the real
-  // one expired.
-  //
-  // Records are appended in scan order, not chronological — do NOT early-
-  // break on timestamp during the walk.
+  const block = activeBillingBlock(records, now);
   let billingWindow: StatbarSignals["billingWindow"] = null;
-  const oldestCandidate = now - BILLING_LOOKBACK_MS - 1;
-  const recentClaude: TokenRecord[] = [];
-  for (const r of records) {
-    if (r.provider !== "claude-code") continue;
-    if (r.timestamp > now) continue;
-    if (r.timestamp < oldestCandidate) continue;
-    recentClaude.push(r);
-  }
-  if (recentClaude.length > 0) {
-    // Sort the small slice ascending by timestamp so the gap-walk that
-    // finds the current block boundary is robust to scan-order interleaving.
-    recentClaude.sort((a, b) => a.timestamp - b.timestamp);
-    let blockStart = recentClaude[0].timestamp;
-    let blockStartIdx = 0;
-    for (let i = 1; i < recentClaude.length; i++) {
-      if (recentClaude[i].timestamp - blockStart > BILLING_WINDOW_MS) {
-        blockStart = recentClaude[i].timestamp;
-        blockStartIdx = i;
-      }
+  if (block) {
+    const { recentClaude, blockStartIdx, blockStart, blockEnd, elapsedPct } = block;
+    let cost = 0;
+    let tokens = 0;
+    for (let i = blockStartIdx; i < recentClaude.length; i++) {
+      cost += recentClaude[i].cost;
+      tokens += recordTotal(recentClaude[i]);
     }
-    const blockEnd = blockStart + BILLING_WINDOW_MS;
-    const remainingMs = Math.max(0, blockEnd - now);
-    // Gate on ≥1s — sub-second remaining is effectively expired, and the
-    // Swift Codable comment promises "always > 0 when non-null".
-    if (remainingMs >= 1000) {
-      let cost = 0;
-      let tokens = 0;
-      for (let i = blockStartIdx; i < recentClaude.length; i++) {
-        cost += recentClaude[i].cost;
-        tokens += recordTotal(recentClaude[i]);
-      }
-      // Block number = "Nth block within today's records." Walk todayRecords
-      // (not recentClaude — its 10h lookback can be shorter than today, so
-      // an early-morning block would get missed). Filter + sort the small
-      // today-claude slice; it's bounded by activity so rarely huge.
-      const todayClaude = todayRecords
-        .filter((r) => r.provider === "claude-code")
-        .sort((a, b) => a.timestamp - b.timestamp);
-      const todayBlockCount = countBlocks(todayClaude);
-      billingWindow = {
-        blockNumber: todayBlockCount > 0 ? todayBlockCount : 1,
-        blockStart,
-        blockEnd,
-        remainingSec: Math.floor(remainingMs / 1000),
-        elapsedPct: Math.min(100, ((now - blockStart) / BILLING_WINDOW_MS) * 100),
-        cost,
-        tokens,
-        records: recentClaude.length - blockStartIdx,
-      };
-    }
+    // Today's block number can include blocks older than the 10-hour lookback.
+    const todayClaude = todayRecords
+      .filter((r) => r.provider === "claude-code")
+      .sort((a, b) => a.timestamp - b.timestamp);
+    billingWindow = {
+      blockNumber: Math.max(1, countBlocks(todayClaude)),
+      blockStart,
+      blockEnd,
+      remainingSec: Math.floor((blockEnd - now) / 1000),
+      elapsedPct,
+      cost,
+      tokens,
+      records: recentClaude.length - blockStartIdx,
+    };
   }
 
   // ── Live session ───────────────────────────────────────────────────────
@@ -531,8 +515,7 @@ export function computeStatbarSignals(
   }
 
   return {
-    costBasisToday: summarizeCostBasis(todayRecords),
-    modelCostBasisToday: modelCostBasis(todayRecords),
+    ...summarizeCosts(todayRecords),
     burnRate,
     cacheHitToday,
     contextPressure: estimateContextPressure(records, now, aliases),

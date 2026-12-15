@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.resetModules();
 });
 
-test("a competing bind cannot replace or remove the winner's token and identity", async () => {
+async function startTestDaemon(scanIntervalSeconds = 120, scan = async () => {}) {
   const root = mkdtempSync(join(tmpdir(), "drishti-start-race-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   // Reserve an ephemeral test port, never either production daemon port.
@@ -51,13 +51,15 @@ test("a competing bind cannot replace or remove the winner's token and identity"
     ...(await vi.importActual<object>("./identity.js")),
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
   }));
+  const refreshToday = vi.fn(async () => {});
   vi.doMock("@sriinnu/tokmeter", () => ({
-    loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
+    loadConfig: () => ({ daemon: { antigravityLivePolling: false, scanIntervalSeconds } }),
     localDateKey: () => "2026-09-08",
     pollAntigravityLiveStatus: vi.fn(),
     refreshKoshaRegistry: vi.fn(),
     TokmeterCore: class {
-      async scan() {}
+      scan = scan;
+      refreshToday = refreshToday;
     },
   }));
   // The real WebSocket bind is under test. HTTP, scans, priority, and paths are fixtures.
@@ -100,6 +102,16 @@ test("a competing bind cannot replace or remove the winner's token and identity"
   expect(existsSync(files.DAEMON_PID_FILE)).toBe(false);
   await once(sockets[0], "listening");
   const token = readFileSync(files.DAEMON_TOKEN_FILE, "utf8");
+  return { winner, token, files, sockets, port, symlinkTarget, exit, refreshToday };
+}
+
+test("the daemon keeps its inherited priority for interactive bar and status line reads", async () => {
+  await startTestDaemon();
+  expect((await import("node:os")).setPriority).not.toHaveBeenCalled();
+});
+
+test("a competing bind cannot replace or remove the winner's token and identity", async () => {
+  const { token, files, sockets, port, symlinkTarget, exit } = await startTestDaemon();
   const identity = readFileSync(files.DAEMON_IDENTITY_FILE, "utf8");
   expect(token).not.toBe("old fixture token");
   expect(readFileSync(symlinkTarget, "utf8")).toBe("owner data");
@@ -142,6 +154,105 @@ test("a competing bind cannot replace or remove the winner's token and identity"
   expect(readFileSync(files.DAEMON_PID_FILE, "utf8")).toBe(String(process.pid));
 }, 10_000);
 
+async function subscriptionFixture(intervalSeconds: number, scan?: () => Promise<void>) {
+  const { winner, token, port, sockets, refreshToday } = await startTestDaemon(
+    intervalSeconds,
+    scan
+  );
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  cleanups.push(() => vi.useRealTimers());
+  const subscribe = async () => {
+    const connected = once(sockets[0], "connection");
+    const client = new WebSocket(`ws://127.0.0.1:${port}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    cleanups.push(() => client.terminate());
+    await once(client, "open");
+    client.send(JSON.stringify({ type: "subscribe_events" }));
+    const [ack] = await once(client, "message");
+    expect(JSON.parse(ack.toString())).toMatchObject({ type: "ack", success: true });
+    const [peer] = await connected;
+    return {
+      client,
+      disconnect: async () => {
+        const closed = once(peer, "close");
+        client.close();
+        await closed;
+      },
+    };
+  };
+  return { winner, refreshToday, subscribe };
+}
+
+test("subscribers share automatic usage scans without an HTTP poll or Antigravity", async () => {
+  const { winner, refreshToday, subscribe } = await subscriptionFixture(120);
+  const first = await subscribe();
+  const second = await subscribe();
+  const event = once(first.client, "message");
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(refreshToday).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(refreshToday).toHaveBeenCalledTimes(1);
+  const [frame] = await event;
+  expect(JSON.parse(frame.toString())).toMatchObject({
+    type: "daemon_event",
+    event: "refresh_completed",
+  });
+  await second.disconnect();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(refreshToday).toHaveBeenCalledTimes(2);
+  await first.disconnect();
+  await vi.advanceTimersByTimeAsync(240_000);
+  expect(refreshToday).toHaveBeenCalledTimes(2);
+  await subscribe();
+  winner.stopDaemon();
+  await vi.advanceTimersByTimeAsync(240_000);
+  expect(refreshToday).toHaveBeenCalledTimes(2);
+}, 10_000);
+
+test("automatic scans share in-flight work and retry after the failure backoff", async () => {
+  const { subscribe, refreshToday } = await subscriptionFixture(10);
+  const { client, disconnect } = await subscribe();
+  let resolve!: () => void;
+  refreshToday.mockImplementationOnce(
+    () =>
+      new Promise<void>((done) => {
+        resolve = done;
+      })
+  );
+  const event = once(client, "message");
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(refreshToday).toHaveBeenCalledTimes(1);
+  resolve();
+  await event;
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  refreshToday.mockRejectedValueOnce(new Error("scan failed"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(error).toHaveBeenCalledWith("Background today refresh failed:", "scan failed");
+  expect(refreshToday).toHaveBeenCalledTimes(2);
+  const recovered = once(client, "message");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(refreshToday).toHaveBeenCalledTimes(3);
+  const [frame] = await recovered;
+  expect(JSON.parse(frame.toString()).event).toBe("refresh_completed");
+  await disconnect();
+}, 10_000);
+
+test("subscribers back off after a failed cold start and recover without HTTP", async () => {
+  const scan = vi.fn(async () => {}).mockRejectedValueOnce(new Error("cold scan failed"));
+  const { subscribe } = await subscriptionFixture(10, scan);
+  const { client, disconnect } = await subscribe();
+  expect(scan).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(scan).toHaveBeenCalledTimes(1);
+  const warmed = once(client, "message");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(scan).toHaveBeenCalledTimes(2);
+  const [frame] = await warmed;
+  expect(JSON.parse(frame.toString()).event).toBe("core_warmed");
+  await disconnect();
+}, 10_000);
+
 test("a held HTTP port stops startup before any token, pid or identity is published", async () => {
   const root = mkdtempSync(join(tmpdir(), "drishti-http-squat-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -159,10 +270,6 @@ test("a held HTTP port stops startup before any token, pid or identity is publis
     DAEMON_PORT: 0,
     DAEMON_HOST: "127.0.0.1",
     DAEMON_URL: "ws://127.0.0.1:0",
-  }));
-  vi.doMock("node:os", async () => ({
-    ...(await vi.importActual<object>("node:os")),
-    setPriority: vi.fn(),
   }));
   vi.doMock("./identity.js", async () => ({
     ...(await vi.importActual<object>("./identity.js")),

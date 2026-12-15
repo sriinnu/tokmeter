@@ -8,6 +8,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import {
   computeAllProjectsFromState,
   computeDailyBreakdownFromState,
@@ -37,7 +38,7 @@ import {
   writeCoverageReport,
 } from "./coverage-check.js";
 import { type CrossToolComparison, computeCrossToolComparison } from "./cross-tool.js";
-import { isBeforeToday, localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
+import { localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, priceCardsFor } from "./day-prices.js";
 import { computeHubActivity, type HubActivity, type HubActivityScope } from "./hub-activity.js";
 import { writeKoshaWishlist } from "./kosha-wishlist.js";
@@ -73,7 +74,7 @@ import {
   scanTodayRecords,
   scanTodayRecordsWithStragglers,
 } from "./scan-pipeline.js";
-import { computeStatbarSignals } from "./signals.js";
+import { activeBillingBlock, computeStatbarSignals, computeStatuslineSignals } from "./signals.js";
 import { saveSummaryCache } from "./summary-cache.js";
 import { createSummaryQuery } from "./summary-query.js";
 import { peekTodayJournalRecords, TodayJournal } from "./today-journal.js";
@@ -361,8 +362,9 @@ export class TokmeterCore {
     // window's before-today records + today. On cold start this.recentRecords is
     // empty, so it's today-only (and no seal runs — refreshTodayAccumulator only
     // seals when a prior accumulator exists, i.e. the daemon crossed midnight).
+    const todayStart = startOfLocalDay(referenceTimestamp);
     const carriedRecent = this.hasCompletedLiveScan
-      ? this.recentRecords.filter((r) => isBeforeToday(r.timestamp, referenceTimestamp))
+      ? this.recentRecords.filter((r) => r.timestamp < todayStart)
       : [];
     // A provider-filtered scan only saw those providers. Keep everyone else's
     // today as it was, or a filtered scan just before midnight would leave
@@ -371,7 +373,7 @@ export class TokmeterCore {
     const stateToday = filtered
       ? [
           ...this.recentRecords.filter(
-            (r) => !isBeforeToday(r.timestamp, referenceTimestamp) && !filtered.has(r.provider)
+            (r) => !(r.timestamp < todayStart) && !filtered.has(r.provider)
           ),
           ...todayRecords,
         ]
@@ -505,6 +507,8 @@ export class TokmeterCore {
       this.stragglerFloor(now),
       this.skipPricing ? undefined : unpricedTracker
     );
+    // Let pending HTTP reads use the last published totals between CPU-heavy stages.
+    await yieldToIO();
     const stragglers = scanned.stragglers;
     // Grow-only: a file archived or deleted today keeps its records until the seal.
     const today = this.todayJournal.reconcile(scanned.today, now, stragglers);
@@ -540,8 +544,10 @@ export class TokmeterCore {
       : collectUnpricedRecords(today, this.pricing);
 
     const sealPrices = await this.pricesForSeal(now, stragglers, koshaChanged);
-    const recentHistory = this.recentRecords.filter((r) => isBeforeToday(r.timestamp, now));
+    const todayStart = startOfLocalDay(now);
+    const recentHistory = this.recentRecords.filter((r) => r.timestamp < todayStart);
     const nextRecent = this.sliceRecent([...recentHistory, ...today], now);
+    await yieldToIO();
     // Only a fault that can hide a past day's records may hold its seal; any
     // other fault (a broken file not written since before that day, or whose
     // unread tail is newer) used to stall the rollover indefinitely.
@@ -1310,6 +1316,19 @@ export class TokmeterCore {
     return computeStatsFromState(this.aggregates, this.todayAccumulator, aliases, {
       providers: arg?.providers,
     });
+  }
+
+  getBlockElapsedPct(now: number = Date.now()): number | undefined {
+    return activeBillingBlock(this.recentRecords, now)?.elapsedPct;
+  }
+
+  getStatuslineSignals(now: number = Date.now()): Pick<StatbarSignals, "pace" | "subagentToday"> {
+    const { pace, subagentToday } = computeStatuslineSignals(
+      this.recentRecords,
+      now,
+      this.getDailyAggregates()
+    );
+    return { pace, subagentToday };
   }
 
   getStatbarSignals(now: number = Date.now()): StatbarSignals {

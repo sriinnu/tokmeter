@@ -13,7 +13,7 @@ import {
   TokmeterCore,
   type TokmeterStats,
 } from "@sriinnu/tokmeter";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type BarSnapshotResponse, createDaemonTestHttpServer } from "./server.js";
 
 interface ContractFixture {
@@ -399,6 +399,32 @@ describe("daemon API cross-language contract", () => {
       req.end();
     });
   }
+
+  it("returns quick billing without computing the full statbar report", async () => {
+    const signals = vi.spyOn(TokmeterCore.prototype, "getStatbarSignals");
+    const block = vi.spyOn(TokmeterCore.prototype, "getBlockElapsedPct").mockReturnValue(0);
+    try {
+      expect(await fetchEndpoint("/api/quick")).toMatchObject({ ready: true, blockElapsedPct: 0 });
+      expect(signals).not.toHaveBeenCalled();
+    } finally {
+      block.mockRestore();
+      signals.mockRestore();
+    }
+  });
+
+  it("reads status line pace and subagent share without a full statbar report", async () => {
+    const signals = vi.spyOn(TokmeterCore.prototype, "getStatbarSignals");
+    const status = vi.spyOn(TokmeterCore.prototype, "getStatuslineSignals");
+    try {
+      const response = await fetchEndpoint("/api/statusline-context");
+      expect(status).toHaveBeenCalledOnce();
+      expect(signals).not.toHaveBeenCalled();
+      expect(response).toHaveProperty("subagentToday.records");
+    } finally {
+      status.mockRestore();
+      signals.mockRestore();
+    }
+  });
 
   it("matches every live daemon HTTP endpoint against contracts/daemon-api-contract.json", async () => {
     const endpoints: Array<[string, keyof ContractFixture]> = [

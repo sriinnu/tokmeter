@@ -180,20 +180,32 @@ async function getHttpCore(): Promise<TokmeterCore> {
   return ensureCoreFresh(false);
 }
 
-async function getHttpCoreNoWait(): Promise<TokmeterCore> {
+function backgroundRefreshFailed(err: unknown): void {
+  console.error("Background today refresh failed:", toErrorMessage(err));
+}
+
+function refreshBackoffActive(now: number): boolean {
+  return _lastRefreshFailure !== null && now - _lastRefreshFailure.at < REFRESH_FAILURE_BACKOFF_MS;
+}
+
+async function getHttpCoreNoWait(maxAgeMs = TODAY_REFRESH_TTL): Promise<TokmeterCore> {
   if (!_httpCore) return getHttpCore();
   const now = Date.now();
-  if (_lastRefreshFailure && now - _lastRefreshFailure.at < REFRESH_FAILURE_BACKOFF_MS) {
-    return _httpCore.core;
-  }
+  if (refreshBackoffActive(now)) return _httpCore.core;
   const effectiveAge =
     _httpCore.hydratedOnly || localDateKey(_httpCore.ts) !== localDateKey(now)
       ? Number.POSITIVE_INFINITY
       : now - _httpCore.ts;
-  return coreRefresh.serveStale(_httpCore.core, effectiveAge, TODAY_REFRESH_TTL, (err) => {
-    _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(err) };
-    console.error("Background today refresh failed:", _lastRefreshFailure.message);
-  });
+  return coreRefresh.serveStale(_httpCore.core, effectiveAge, maxAgeMs, backgroundRefreshFailed);
+}
+
+export function refreshSubscribedCore(intervalMs: number): void {
+  if (_rescanInFlight || coreRefresh.busy || (!_httpCore && refreshBackoffActive(Date.now())))
+    return;
+  // Skip a recent HTTP refresh but leave headroom for scan time at the 10s minimum.
+  void getHttpCoreNoWait(Math.min(TODAY_REFRESH_TTL, intervalMs / 2)).catch(
+    backgroundRefreshFailed
+  );
 }
 
 async function rescanHttpCore(): Promise<void> {
@@ -340,7 +352,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           if (_httpCore) {
             const rawStats = _httpCore.core.getStats();
             const stats = isLiveScanned() ? applyStatsFloor(rawStats) : rawStats;
-            const blockElapsedPct = _httpCore.core.getStatbarSignals().billingWindow?.elapsedPct;
+            const blockElapsedPct = _httpCore.core.getBlockElapsedPct();
             json(res, { ready: true, stats, liveContextFillPct, blockElapsedPct });
           } else {
             void getHttpCore().catch(() => {});
@@ -740,7 +752,7 @@ export function createDaemonTestHttpServer(
     }
     if (pathname === "/api/quick") {
       const stats = core.getStats();
-      const blockElapsedPct = core.getStatbarSignals().billingWindow?.elapsedPct;
+      const blockElapsedPct = core.getBlockElapsedPct();
       json(res, { ready: true, stats, blockElapsedPct });
       return;
     }
