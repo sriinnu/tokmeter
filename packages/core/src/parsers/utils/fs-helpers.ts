@@ -10,6 +10,8 @@ import type { ProviderId } from "../../types.js";
 
 /** Default maximum number of files returned by findFiles. */
 const DEFAULT_MAX_FILES = 10_000;
+// Large session trees can otherwise queue thousands of stat callbacks ahead of HTTP reads.
+const STAT_CONCURRENCY = 64;
 
 /**
  * Placeholder segment for `SessionParser.restoreRoots`: matches exactly one
@@ -29,16 +31,13 @@ export const ANY_PATH_SEGMENT = "\u0000*";
  * lost record).
  */
 export async function filterFilesByMtime(paths: string[], minMtimeMs: number): Promise<string[]> {
-  const kept = await Promise.all(
-    paths.map(async (p) => {
-      try {
-        const s = await stat(p);
-        return s.mtimeMs >= minMtimeMs ? p : null;
-      } catch {
-        return p; // fail-open
-      }
-    })
-  );
+  const kept = await mapWithConcurrency(paths, STAT_CONCURRENCY, async (path) => {
+    try {
+      return (await stat(path)).mtimeMs >= minMtimeMs ? path : null;
+    } catch {
+      return path;
+    }
+  });
   return kept.filter((p): p is string => p !== null);
 }
 
