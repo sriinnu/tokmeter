@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.29.1] - 2026-12-15
+
+### Fixed
+
+- The menu bar refreshes automatically while subscribed. The daemon picks up new daily journal entries and uses the local calendar day for Codex activity.
+- Dashboard and status line reads reuse cost calculations and inspect less history during scans. The normal refresh interval stays the same.
+
+### Changed
+
+- Updated the Bun workspace dependencies, MCP server dependencies and the Node setup action.
+
 ## [1.29.0] - 2026-12-04
 
 ### Added
