@@ -36,10 +36,6 @@ test("a one-shot statusline push shows up in /api/live and /api/quick after its 
     DAEMON_URL: "ws://127.0.0.1:0",
     daemonAuthHeader: () => null,
   }));
-  vi.doMock("node:os", async () => ({
-    ...(await vi.importActual<object>("node:os")),
-    setPriority: vi.fn(),
-  }));
   vi.doMock("./identity.js", async () => ({
     ...(await vi.importActual<object>("./identity.js")),
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),

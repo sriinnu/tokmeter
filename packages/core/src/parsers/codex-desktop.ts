@@ -16,8 +16,8 @@
  * granular per-turn input/output/cache/reasoning breakdowns from JSONL
  * token_count events, which is strictly better data where it exists (real
  * CLI sessions always have it). This parser is a pure fallback for threads
- * whose rollout JSONL has neither token_count nor token_usage_record
- * telemetry. Newer Desktop / VS Code sessions expose per-response receipts
+ * whose rollout JSONL has no token telemetry for the current local day.
+ * Newer Desktop / VS Code sessions expose per-response receipts
  * and are handled by CodexParser.
  * A thread already covered by CodexParser is explicitly skipped here so a
  * session can never be double-counted under both provider ids.
@@ -90,27 +90,32 @@ async function openStateDb(homeDir: string): Promise<ReadonlySqlite | null> {
 
 interface CodexEventShape {
   type?: string;
+  timestamp?: string;
   payload?: { type?: string; usage?: unknown; thread_id?: string };
 }
 
 const coverageCache = new Map<string, { size: number; mtimeMs: number; covered: boolean }>();
 
-function isTokenCoverage(line: string, threadId?: string): boolean {
+function isTokenCoverage(line: string, day: string, threadId?: string): boolean {
   try {
     const evt = JSON.parse(line) as CodexEventShape;
-    return (
+    const receipt =
       (evt.type === "event_msg" && evt.payload?.type === "token_count") ||
       (evt.type === "token_usage_record" &&
         isCodexTokenUsage(evt.payload?.usage) &&
-        (!threadId || !evt.payload?.thread_id || evt.payload.thread_id === threadId))
-    );
+        (!threadId || !evt.payload?.thread_id || evt.payload.thread_id === threadId));
+    if (!receipt) return false;
+    // A long-running writer can outlive the file at this path. Use receipt
+    // time, never mtime. Undated receipts still win to avoid double counting.
+    const time = evt.timestamp ? new Date(evt.timestamp).getTime() : Number.NaN;
+    return !Number.isFinite(time) || localDateKey(time) === day;
   } catch {
     return false;
   }
 }
 
 /**
- * True if this rollout file already carries at least one real token_count
+ * True if this rollout file covers the requested day with a token_count
  * or token_usage_record event — meaning CodexParser already covers it with
  * granular data and this fallback must stay out of the way. Try the tail
  * first, then stream the file: a long tool output can bury the last receipt
@@ -126,12 +131,13 @@ function isTokenCoverage(line: string, threadId?: string): boolean {
  */
 export async function hasJsonlTokenCoverage(
   rolloutPath: string,
-  threadId?: string
+  threadId?: string,
+  day = localDateKey()
 ): Promise<boolean> {
   try {
     const st = await stat(rolloutPath);
     if (st.size === 0) return false;
-    const cacheKey = JSON.stringify([rolloutPath, threadId]);
+    const cacheKey = JSON.stringify([rolloutPath, threadId, day]);
     const cached = coverageCache.get(cacheKey);
     if (cached?.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.covered;
     const remember = (covered: boolean) => {
@@ -147,7 +153,7 @@ export async function hasJsonlTokenCoverage(
       const lines = buf.toString("utf-8").split("\n");
       for (const line of lines) {
         if (!line.trim()) continue;
-        if (isTokenCoverage(line, threadId)) return remember(true);
+        if (isTokenCoverage(line, day, threadId)) return remember(true);
       }
     } finally {
       await fd.close();
@@ -157,7 +163,7 @@ export async function hasJsonlTokenCoverage(
       const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
       try {
         for await (const line of lines) {
-          if (isTokenCoverage(line, threadId)) return remember(true);
+          if (isTokenCoverage(line, day, threadId)) return remember(true);
         }
       } finally {
         lines.close();
@@ -206,7 +212,8 @@ export class CodexDesktopParser implements SessionParser {
         // total — prunes the (large, mostly historical) thread table down
         // to today's handful before the pricier per-file coverage check runs.
         if (localDateKey(row.updated_at * 1000) !== today) continue;
-        if (!row.rollout_path || (await hasJsonlTokenCoverage(row.rollout_path, row.id))) continue;
+        if (!row.rollout_path || (await hasJsonlTokenCoverage(row.rollout_path, row.id, today)))
+          continue;
 
         const existing = checkpoints[row.id];
         if (!existing || existing.baselineDate !== today) {

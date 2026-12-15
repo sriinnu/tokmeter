@@ -163,9 +163,9 @@ export async function buildStatuslineContext(
     share: 0,
     records: 0,
   };
-  if (typeof core.getStatbarSignals === "function") {
+  if (typeof core.getStatuslineSignals === "function") {
     try {
-      const sig = core.getStatbarSignals();
+      const sig = core.getStatuslineSignals();
       paceMultiple = sig.pace?.multiple ?? null;
       if (sig.subagentToday) {
         subagentToday = {

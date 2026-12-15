@@ -24,7 +24,7 @@
  *     that thread from ever being tracked.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -94,7 +94,7 @@ const nowSec = () => Math.floor(Date.now() / 1000);
  * "token_count") that must NOT be mistaken for a real event. */
 function writeRollout(
   fileName: string,
-  opts?: { withTokenCount?: boolean; extraText?: string }
+  opts?: { withTokenCount?: boolean; extraText?: string; receiptTime?: Date }
 ): string {
   const sessionsDir = join(tmpDir, ".codex", "sessions", "2026", "07", "10");
   mkdirSync(sessionsDir, { recursive: true });
@@ -119,7 +119,7 @@ function writeRollout(
   if (opts?.withTokenCount) {
     lines.push(
       JSON.stringify({
-        timestamp: "2026-07-10T13:19:00.000Z",
+        timestamp: (opts.receiptTime ?? new Date()).toISOString(),
         type: "event_msg",
         payload: {
           type: "token_count",
@@ -240,6 +240,41 @@ describe("CodexDesktopParser (SQLite state fallback)", () => {
     expect(desktopRecords.length).toBe(0);
     expect(cliRecords.length).toBe(1);
     expect(cliRecords[0].provider).toBe("codex");
+  });
+
+  it("counts only new SQLite growth when the named rollout stopped yesterday", async () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    const rolloutPath = writeRollout("rollout-old.jsonl", {
+      withTokenCount: true,
+      receiptTime: yesterday,
+    });
+    const parser = new CodexDesktopParser();
+    seedStateDb([
+      {
+        id: "thread-old",
+        tokensUsed: 200_000_000,
+        model: "gpt-6.3-astra",
+        cwd: "/tmp/demo",
+        rolloutPath,
+        updatedAtSec: nowSec(),
+      },
+    ]);
+    const previousDay = localDateKey(yesterday.getTime());
+    expect(await hasJsonlTokenCoverage(rolloutPath, "thread-old", previousDay)).toBe(true);
+    expect(await parser.scan(tmpDir)).toEqual([]);
+
+    updateTokensUsed("thread-old", 200_000_123);
+    const records = await parser.scan(tmpDir);
+    expect(records).toMatchObject([
+      { provider: "codex-desktop", outputTokens: 123, cost: 0, usage: { cost: "not_exposed" } },
+    ]);
+    expect(await parser.scan(tmpDir)).toEqual(records);
+
+    // Reconnected detailed telemetry takes precedence again.
+    writeRollout("rollout-old.jsonl", { withTokenCount: true });
+    utimesSync(rolloutPath, yesterday, yesterday);
+    expect(await parser.scan(tmpDir)).toEqual([]);
   });
 
   it("skips a growing SQLite thread covered by new response receipts", async () => {
