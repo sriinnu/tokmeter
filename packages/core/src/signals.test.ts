@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { aggregateRecordsByDay } from "./aggregates.js";
-import { computeStatbarSignals } from "./signals.js";
+import { activeBillingBlock, computeStatbarSignals } from "./signals.js";
 import type { TokenRecord } from "./types.js";
 
 /** Build a record with sensible defaults — keeps tests focused on the field
@@ -27,6 +27,47 @@ describe("computeStatbarSignals", () => {
   const now = new Date(2026, 3, 15, 14, 30, 0).getTime();
   const HOUR = 3600 * 1000;
   const MIN = 60 * 1000;
+
+  test("quick billing follows block boundaries, ignoring future and non-Claude records", () => {
+    const start = now - 5 * HOUR;
+    const records = [
+      r({ timestamp: now + 1 }),
+      r({ timestamp: now, provider: "codex" }),
+      r({ timestamp: start - 5 * HOUR - 2 }),
+      r({ timestamp: start }),
+    ];
+    const order = records.slice();
+    expect(activeBillingBlock(records, now - 1000)?.elapsedPct).toBeCloseTo(99.9944);
+    expect(activeBillingBlock(records, now - 999)).toBeNull();
+    expect(activeBillingBlock(records, now)).toBeNull();
+    expect(activeBillingBlock(records, now + 1)?.elapsedPct).toBe(0);
+    expect(records).toEqual(order);
+  });
+
+  test("context uses the last regular turn on ties and the earliest three inputs for its session", () => {
+    const turn = (age: number, inputTokens: number, sourceFile = "a") =>
+      r({ timestamp: now - age, inputTokens, sourceFile });
+    const records = [
+      turn(1, 25, "b"),
+      turn(2, 1),
+      turn(5, 90),
+      turn(3, 60),
+      turn(4, 70),
+      turn(1, 200),
+      { ...turn(0, 1000), kind: "compaction" as const },
+      turn(-1, 3),
+    ];
+    expect(computeStatbarSignals(records, now).contextPressure).toMatchObject({
+      turnCount: 5,
+      currentInputTokens: 200,
+      baselineInputTokens: 60,
+    });
+    expect(computeStatbarSignals([records[6]], now).contextPressure).toMatchObject({
+      turnCount: 1,
+      currentInputTokens: 1000,
+      baselineInputTokens: 1000,
+    });
+  });
 
   test("returns zeros and a hidden ribbon when no records exist", () => {
     const s = computeStatbarSignals([], now);

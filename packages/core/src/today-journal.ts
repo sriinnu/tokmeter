@@ -52,7 +52,7 @@ import {
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isValidRecord, recordFingerprint } from "./aggregates.js";
-import { localDateKey } from "./date-utils.js";
+import { endOfLocalDay, localDateKey, startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
 import type { ProviderId, TokenRecord } from "./types.js";
@@ -441,9 +441,23 @@ export class TodayJournal {
     const today = localDateKey(now);
     if (this.date !== today) this.startDay(today);
 
+    const start = startOfLocalDay(now);
+    const nextDay = endOfLocalDay(now) + 1;
     const liveByUnit = new Map<string, TokenRecord[]>();
+    // Keep provider namespaces distinct without allocating a composite string per record.
+    const liveIds = new Map<ProviderId, Set<string>>();
+    const sharedFilesRead = new Set<string>();
     for (const r of live) {
-      if (localDateKey(r.timestamp) !== today) continue;
+      if (r.threadKey && r.sourceFile) sharedFilesRead.add(sharedFileOf(r));
+      if (r.apiCallId) {
+        let ids = liveIds.get(r.provider);
+        if (!ids) {
+          ids = new Set();
+          liveIds.set(r.provider, ids);
+        }
+        ids.add(r.apiCallId);
+      }
+      if (!(r.timestamp >= start && r.timestamp < nextDay)) continue;
       const unit = unitOf(r);
       if (unit === null) continue;
       const list = liveByUnit.get(unit);
@@ -453,8 +467,7 @@ export class TodayJournal {
     // A thread missing from a shared file counts as deleted only if that file
     // was read this tick; an unreadable database (locked, schema moved) or
     // Cursor switching to its CSVs must not look like every thread deleted.
-    const sharedFilesRead = new Set<string>();
-    for (const r of [...live, ...alsoScanned]) {
+    for (const r of alsoScanned) {
       if (r.threadKey && r.sourceFile) sharedFilesRead.add(sharedFileOf(r));
     }
 
@@ -481,13 +494,11 @@ export class TodayJournal {
     // process's own parse): a restored snapshot may predate a parser upgrade
     // that renamed ids. An id still anywhere in the live scan (a Codex fork's
     // winner moved files) is not gone.
-    const liveIds = new Set<string>();
-    for (const r of live) if (r.apiCallId) liveIds.add(`${r.provider}|${r.apiCallId}`);
     for (const [unit, records] of this.lastSeen) {
       if (!liveByUnit.has(unit)) continue;
       for (const r of records) {
         if (!r.apiCallId || !STABLE_RECORD_IDS.has(r.provider)) continue;
-        if (liveIds.has(`${r.provider}|${r.apiCallId}`)) continue;
+        if (liveIds.get(r.provider)?.has(r.apiCallId)) continue;
         const key = `${unit}${GONE}${r.apiCallId}`;
         if (this.carried.has(key)) continue;
         this.carried.set(key, [r]);
@@ -505,7 +516,7 @@ export class TodayJournal {
       if (this.carried.delete(unit)) returned.push(unit);
     }
     for (const [key, [r]] of this.carried) {
-      if (key.includes(GONE) && liveIds.has(`${r!.provider}|${r!.apiCallId}`)) {
+      if (key.includes(GONE) && r!.apiCallId && liveIds.get(r!.provider)?.has(r!.apiCallId)) {
         this.carried.delete(key);
         returned.push(key);
       }

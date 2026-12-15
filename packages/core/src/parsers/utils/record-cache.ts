@@ -189,7 +189,7 @@ function cacheHomeKey(homeDir?: string): string {
  *      tags subagent cascades (`parent_cascade_id`, `subagent_type`, or
  *      `root_cascade_id !== cascade_id`) with `isSubagent: true`.
  */
-const CACHE_VERSION = 35;
+const CACHE_VERSION = 36;
 
 function loadRecordCache(homeDir?: string): RecordCacheStore {
   const key = cacheHomeKey(homeDir);

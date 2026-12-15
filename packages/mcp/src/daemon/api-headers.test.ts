@@ -30,10 +30,6 @@ test("every HTTP response carries both API version headers and exposes both to b
     DAEMON_HOST: "127.0.0.1",
     DAEMON_URL: "ws://127.0.0.1:0",
   }));
-  vi.doMock("node:os", async () => ({
-    ...(await vi.importActual<object>("node:os")),
-    setPriority: vi.fn(),
-  }));
   vi.doMock("./identity.js", async () => ({
     ...(await vi.importActual<object>("./identity.js")),
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
