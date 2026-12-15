@@ -78,7 +78,7 @@ you from your own programs: anything running as you can read the token and call
 the daemon. It can then read your usage and trigger a rescan or a price refresh.
 
 **The daemon can't delete anything.** It has no cleanup or restore route.
-Deleting and restoring run from the terminal or the TUI, and the 22 MCP tools
+Deleting and restoring run from the terminal or the TUI. All [MCP tools](mcp-tools.md)
 are read-only. Releases before 1.21.0 had token-gated POST routes for cleanup and
 restore that nothing in the repository called.
 
