@@ -29,6 +29,11 @@ beforeEach(() => {
         route("ollama-cloud", "deepseek-v4.1-flash", 0.15, 0.6),
         route("openrouter", "deepseek/deepseek-v4.1-flash:batch", 0.05, 0.15),
         route("openrouter", "deepseek/deepseek-v4.1-flash", 0.016, 0.89),
+        {
+          ...route("kunavo", "small", 1, 3),
+          originPricing: { inputPerMillion: 5, outputPerMillion: 15 },
+        },
+        { providerId: "kunavo", modelId: "text" },
       ],
     })
   );
@@ -66,6 +71,18 @@ describe("splitServedBy", () => {
 });
 
 describe("pricing a model by who served it", () => {
+  it("uses the listed Kunavo price and leaves a model without a known rate unpriced", async () => {
+    const pricing = pricingService();
+    expect(await pricing.getPricingWithSource("small@kunavo")).toMatchObject({
+      pricing: { inputPerMillion: 1, outputPerMillion: 3 },
+      source: { tier: "kosha-provider", matchedId: "kunavo:small" },
+    });
+    expect(await pricing.getPricingWithSource("text@kunavo")).toMatchObject({
+      pricing: null,
+      source: { tier: "unpriced" },
+    });
+  });
+
   it("bills each route at its own provider's rate", async () => {
     const pricing = pricingService();
     const ollama = await pricing.getPricingWithSource("deepseek-v4.1-flash:1017@ollama-cloud");
@@ -91,6 +108,52 @@ describe("pricing a model by who served it", () => {
     expect(p.pricing).toMatchObject({ inputPerMillion: 0.3, outputPerMillion: 1.2 });
     expect(p.source.tier).toBe("kosha-exact");
   });
+
+  it("resolves one missing route once while pricing a batch at distinct tiers", async () => {
+    const pricing = pricingService();
+    pricing.seedPricing("batch-model", {
+      inputPerMillion: 1,
+      outputPerMillion: 3,
+      bands: [{ aboveInputTokens: 10, inputPerMillion: 2, outputPerMillion: 6 }],
+    });
+    const lookup = vi.spyOn(pricing as any, "lookupServedBy");
+    const prices = await Promise.all(
+      Array.from({ length: 64 }, (_, i) =>
+        pricing.calculateCost("batch-model@missing", i % 2 ? 11 : 10, 0)
+      )
+    );
+    expect(lookup).toHaveBeenCalledTimes(1);
+    for (const [i, price] of prices.entries()) {
+      expect(price).toBeCloseTo((i % 2 ? 22 : 10) / 1e6, 12);
+    }
+  });
+
+  it("does not follow a missing provider route back through its own alias", async () => {
+    const pricing = pricingService();
+    pricing.seedPriceAs("alias", "alias@missing");
+    expect(await pricing.getPricingWithSource("alias")).toEqual({
+      pricing: null,
+      source: { tier: "unpriced" },
+    });
+  });
+
+  it("keeps an explicit route available when its bare name points to that route", async () => {
+    const pricing = pricingService();
+    pricing.seedPriceAs("small", "small@kunavo");
+    expect((await pricing.getPricing("small"))?.inputPerMillion).toBe(1);
+  });
+
+  it.each([false, true])(
+    "applies the one-hop limit even when a fallback is cached (%s)",
+    async (warm) => {
+      const pricing = pricingService();
+      pricing.seedPriceAs("entry", "middle@missing");
+      pricing.seedPriceAs("middle", "deepseek-v4.1-flash");
+      if (warm) await pricing.getPricing("middle@missing");
+      expect(await pricing.getPricing("entry")).toBeNull();
+      expect((await pricing.getPricing("middle@missing"))?.inputPerMillion).toBe(0.3);
+    }
+  );
 
   it("lets an override name the exact route", async () => {
     const pricing = pricingService();

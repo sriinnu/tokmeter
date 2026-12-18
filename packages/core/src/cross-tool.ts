@@ -22,8 +22,9 @@
  */
 
 import type { DailyAggregate } from "./aggregates.js";
-import type { PricingService } from "./pricing.js";
-import type { ModelSummary, ProviderId } from "./types.js";
+import { flatCard } from "./day-prices.js";
+import { costFromCard, type PriceCard, type PricingService } from "./pricing.js";
+import type { ModelSummary, ProviderId, TokenRecord } from "./types.js";
 
 export interface CrossToolComparison {
   todayActualCost: number;
@@ -43,10 +44,59 @@ export interface CrossToolComparison {
   }>;
 }
 
+type Alternative = Pick<ModelSummary, "model" | "provider">;
+
+function hasTiers(card: PriceCard | null) {
+  return Boolean(card?.bands?.length || card?.longContextThresholdTokens);
+}
+
+/** Project at peak rates. A sum of prompts cannot select a context tier. */
+export async function projectModelCosts(
+  pricing: PricingService,
+  models: readonly Alternative[],
+  totals: CrossToolComparison["todayTokens"],
+  getRequests: () => readonly TokenRecord[] | undefined
+): Promise<CrossToolComparison["projections"]> {
+  const cards = await Promise.all(models.map((m) => pricing.getPricing(m.model)));
+  const requests = cards.some(hasTiers) ? getRequests() : undefined;
+  return models.map(({ model, provider }, i) => {
+    const card = cards[i];
+    if (!card) return { model, provider, projectedCost: 0 };
+    let projectedCost = 0;
+    if (requests && hasTiers(card)) {
+      for (const r of requests) {
+        projectedCost += costFromCard(
+          model,
+          card,
+          r.inputTokens,
+          r.outputTokens,
+          r.cacheReadTokens,
+          r.cacheWriteTokens,
+          r.reasoningTokens,
+          r.cacheWrite1hTokens
+        );
+      }
+    } else {
+      projectedCost = costFromCard(
+        model,
+        hasTiers(card) ? flatCard(card) : card,
+        totals.input,
+        totals.output,
+        totals.cacheRead,
+        totals.cacheWrite,
+        totals.reasoning,
+        totals.cacheWrite1h
+      );
+    }
+    return { model, provider, projectedCost };
+  });
+}
+
 export async function computeCrossToolComparison(
   pricing: PricingService,
   today: DailyAggregate | null,
-  topModels: ModelSummary[]
+  topModels: readonly Alternative[],
+  recent?: readonly TokenRecord[]
 ): Promise<CrossToolComparison> {
   const totals = {
     input: today?.inputTokens ?? 0,
@@ -56,24 +106,13 @@ export async function computeCrossToolComparison(
     cacheWrite1h: today?.cacheWrite1hTokens ?? 0,
     reasoning: today?.reasoningTokens ?? 0,
   };
-  const projections = await Promise.all(
-    topModels.map(async (m) => ({
-      model: m.model,
-      provider: m.provider,
-      // Same TTL split the actual spend was billed at — otherwise every
-      // alternative looks cheaper than reality by the 1h uplift, and the
-      // model you already ran can appear to undercut itself.
-      projectedCost: await pricing.calculateCost(
-        m.model,
-        totals.input,
-        totals.output,
-        totals.cacheRead,
-        totals.cacheWrite,
-        totals.reasoning,
-        totals.cacheWrite1h
-      ),
-    }))
-  );
+  const projections = await projectModelCosts(pricing, topModels, totals, () => {
+    if (!today || !recent) return;
+    const records = recent.filter(
+      (r) => r.timestamp >= today.firstUsed && r.timestamp <= today.lastUsed
+    );
+    return records.length === today.recordCount ? records : undefined;
+  });
   projections.sort((a, b) => a.projectedCost - b.projectedCost);
   return {
     todayActualCost: today?.cost ?? 0,

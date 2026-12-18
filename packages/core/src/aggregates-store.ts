@@ -52,9 +52,9 @@ import {
   type TokenBuckets,
   toNullMap,
 } from "./aggregates.js";
+import { contextPricing } from "./context-pricing.js";
 import { localDateKey } from "./date-utils.js";
 import type { DayPrice, DayPrices } from "./day-prices.js";
-import type { PriceCard } from "./pricing.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
 import type { TokenRecord } from "./types.js";
 
@@ -434,6 +434,8 @@ function assertValidAggregate(day: DailyAggregate, expectedDate: string): void {
       }
       assertFiniteNonnegative(price.card.inputPerMillion, `prices.${model}.card.inputPerMillion`);
       assertFiniteNonnegative(price.card.outputPerMillion, `prices.${model}.card.outputPerMillion`);
+      if (!contextPricing(price.card))
+        throw new Error(`prices.${model}.card has invalid pricing tiers`);
     }
   }
 }
@@ -756,18 +758,6 @@ export class DailyAccumulator {
   }
 }
 
-function clonePriceCard(card: PriceCard): PriceCard {
-  if (!card.schedule) return { ...card };
-  return {
-    ...card,
-    schedule: {
-      ...card.schedule,
-      peakWindows: card.schedule.peakWindows.map((w) => ({ ...w, days: [...w.days] })),
-      offPeak: { ...card.schedule.offPeak },
-    },
-  };
-}
-
 /** Deep-clone a DailyAggregate while preserving null-prototype maps on every dictionary. */
 function cloneAggregate(agg: DailyAggregate): DailyAggregate {
   const models = nullMap<ModelDayBucket>();
@@ -790,7 +780,11 @@ function cloneAggregate(agg: DailyAggregate): DailyAggregate {
   if (agg.prices) {
     prices = nullMap<DayPrice>();
     for (const [k, v] of Object.entries(agg.prices)) {
-      prices[k] = { ...v, card: clonePriceCard(v.card) };
+      const { card } = v;
+      prices[k] = {
+        ...v,
+        card: card.bands || card.schedule || card.cacheWrites ? structuredClone(card) : { ...card },
+      };
     }
   }
   return {

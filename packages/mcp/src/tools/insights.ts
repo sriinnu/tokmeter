@@ -599,21 +599,15 @@ export function registerInsightTools(server: McpServer): void {
       const pricedCards = rateResp.models.filter(
         (c) => c.rates.input.perMillion !== null && c.rates.output.perMillion !== null
       );
-      const projections = await Promise.all(
-        pricedCards.map(async (card) => ({
-          model: card.model,
-          projected: await pricingCore.calculateModelCost(
-            card.model,
-            sumInput,
-            sumOutput,
-            sumCacheRead,
-            sumCacheWrite,
-            sumReasoning,
-            0
-          ),
-        }))
-      );
-      projections.sort((a, b) => a.projected - b.projected);
+      const projections = await pricingCore.projectModelCosts(pricedCards, {
+        input: sumInput,
+        output: sumOutput,
+        cacheRead: sumCacheRead,
+        cacheWrite: sumCacheWrite,
+        reasoning: sumReasoning,
+        cacheWrite1h: 0,
+      });
+      projections.sort((a, b) => a.projectedCost - b.projectedCost);
 
       if (projections.length > 0) {
         lines.push(
@@ -624,17 +618,17 @@ export function registerInsightTools(server: McpServer): void {
         );
         const projHeaders = ["Model", "Projected Total", "Delta vs Actual", "Ratio"];
         const projRows = projections.slice(0, 15).map((p) => {
-          const delta = p.projected - totalActual;
+          const delta = p.projectedCost - totalActual;
           const deltaStr = delta >= 0 ? `+${fmtCost(delta)}` : `-${fmtCost(Math.abs(delta))}`;
-          const ratioStr = totalActual > 0 ? `${(p.projected / totalActual).toFixed(2)}x` : "—";
-          return [p.model, fmtCost(p.projected), deltaStr, ratioStr];
+          const ratioStr = totalActual > 0 ? `${(p.projectedCost / totalActual).toFixed(2)}x` : "—";
+          return [p.model, fmtCost(p.projectedCost), deltaStr, ratioStr];
         });
         lines.push(formatTable(projHeaders, projRows, [false, true, true, true]));
         lines.push(
           "",
           separator(),
           `  Actual Total Spend: ${fmtCost(totalActual)}`,
-          "  Note: Assumes identical token counts at each model's live kosha card (no quality comparison).",
+          "  Estimates use base rates. Period totals lack request sizes and the one-hour cache write split.",
           ""
         );
       } else {
