@@ -65,12 +65,7 @@ export type UsageTelemetrySource =
  * - skipped: Tokmeter intentionally skipped calculating this bucket
  */
 export type UsageMetricProvenance =
-  | "direct"
-  | "normalized"
-  | "calculated"
-  | "estimated"
-  | "not_exposed"
-  | "skipped";
+  "direct" | "normalized" | "calculated" | "estimated" | "not_exposed" | "skipped";
 
 /** Provenance for each canonical usage bucket on a TokenRecord. */
 export interface UsageProvenance {

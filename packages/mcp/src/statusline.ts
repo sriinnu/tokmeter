@@ -689,8 +689,7 @@ export function parseStatuslineArgs(argv: string[]): StatuslineCliOptions {
 }
 
 type ContextRead =
-  | { state: "fresh" | "stale"; ctx: StatuslineContextResponse; ageMs: number }
-  | { state: "down" };
+  { state: "fresh" | "stale"; ctx: StatuslineContextResponse; ageMs: number } | { state: "down" };
 
 export function readLastGoodToday(path: string): { totals: TodayTotals; ts: number } | null {
   try {
