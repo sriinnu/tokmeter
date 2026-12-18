@@ -15,8 +15,7 @@ export interface DaemonIdentity {
 }
 
 export type DaemonInspection =
-  | { state: "verified"; identity: DaemonIdentity }
-  | { state: "absent" | "unverified" };
+  { state: "verified"; identity: DaemonIdentity } | { state: "absent" | "unverified" };
 
 /** Inspect only the requested PID. Commands are hashed before being stored. */
 export function readProcessEvidence(pid: number): ProcessEvidence | null {

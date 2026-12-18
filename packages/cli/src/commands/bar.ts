@@ -11,23 +11,10 @@ import { fetchDaemonJson, localDateKey, type QuotaWindow, TokmeterCore } from "@
 import type { CliArgs } from "../args.js";
 
 export type BarFormat =
-  | "plain"
-  | "ansi"
-  | "tmux"
-  | "starship"
-  | "waybar"
-  | "polybar"
-  | "powershell"
-  | "json";
+  "plain" | "ansi" | "tmux" | "starship" | "waybar" | "polybar" | "powershell" | "json";
 
 export type BarSnippetTarget =
-  | "tmux"
-  | "starship"
-  | "waybar"
-  | "polybar"
-  | "zsh"
-  | "fish"
-  | "powershell";
+  "tmux" | "starship" | "waybar" | "polybar" | "zsh" | "fish" | "powershell";
 
 export interface AmbientBarData {
   todayCost: number;
