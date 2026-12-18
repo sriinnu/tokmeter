@@ -274,7 +274,13 @@ export function toNullMap<T>(obj: Record<string, T> | undefined): Record<string,
  * identically to the day accumulated live. Fingerprints live only in memory.
  */
 export function recordFingerprint(r: TokenRecord): string {
-  return `${r.timestamp}|${r.provider}|${r.model}|${r.project}|${r.inputTokens}|${r.outputTokens}|${r.cacheReadTokens}|${r.cacheWriteTokens}|${r.reasoningTokens}`;
+  // OpenCode and Kilo share a message format. Parallel calls can have the
+  // same timestamp and counts, while a replay retains the same message ID.
+  const message =
+    (r.provider === "opencode" || r.provider === "kilo-cli") && r.apiCallId
+      ? `|${r.apiCallId}`
+      : "";
+  return `${r.timestamp}|${r.provider}|${r.model}|${r.project}|${r.inputTokens}|${r.outputTokens}|${r.cacheReadTokens}|${r.cacheWriteTokens}|${r.reasoningTokens}${message}`;
 }
 
 export function isValidRecord(r: TokenRecord): boolean {

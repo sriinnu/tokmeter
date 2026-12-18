@@ -6,6 +6,7 @@ import {
   subtractDailyAggregate,
   sumAggregates,
 } from "./aggregates.js";
+import { DailyAccumulator } from "./aggregates-store.js";
 import { createSummaryQuery } from "./summary-query.js";
 import type { TokenRecord } from "./types.js";
 
@@ -32,6 +33,37 @@ function ts(date: string): number {
 }
 
 describe("aggregateRecordsByDay — single pass roll-up", () => {
+  test.each(["opencode", "kilo-cli"] as const)(
+    "%s keeps distinct messages in the same millisecond and folds a replay once",
+    (provider) => {
+      const date = "2026-05-22";
+      const a = r({
+        timestamp: ts(date),
+        provider,
+        apiCallId: "a",
+        inputTokens: 120,
+        outputTokens: 27,
+        cost: 0.1,
+      });
+      const b = { ...a, apiCallId: "b" };
+      const replay = { ...a, sourceFile: "another-store", cost: 0.2 };
+      const live = new DailyAccumulator(date);
+      expect([a, b, replay].map((record) => live.fold(record))).toEqual([true, true, false]);
+      const [sealed] = aggregateRecordsByDay([a, b, replay]);
+      for (const day of [live.toAggregate(), sealed]) {
+        expect(day).toMatchObject({ recordCount: 2, totalTokens: 294, cost: 0.2 });
+      }
+    }
+  );
+
+  test("retains content deduplication for legacy messages without IDs and Codex fork copies", () => {
+    const timestamp = ts("2026-05-22");
+    const legacy = r({ timestamp, provider: "opencode", inputTokens: 10 });
+    const fork = r({ timestamp, provider: "codex", inputTokens: 10, apiCallId: "a" });
+    const [day] = aggregateRecordsByDay([legacy, { ...legacy }, fork, { ...fork, apiCallId: "b" }]);
+    expect(day).toMatchObject({ recordCount: 2, totalTokens: 20 });
+  });
+
   test("empty input → empty output", () => {
     expect(aggregateRecordsByDay([])).toEqual([]);
   });

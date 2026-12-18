@@ -227,20 +227,19 @@ describe("TodayJournal", () => {
     expect(sum(j.reconcile([desk], NOON + 17000))).toBe(5017);
   });
 
-  test("an OpenCode session deleted from the database is carried", () => {
-    const j = new TodayJournal(home);
-    const db = "/oc/opencode.db";
-    const m1 = rec({ provider: "opencode", sourceFile: db, apiCallId: "msg1", threadKey: "msg1" });
-    const m2 = rec({
-      provider: "opencode",
-      sourceFile: db,
-      apiCallId: "msg2",
-      threadKey: "msg2",
-      timestamp: NOON + 1,
-    });
-    j.reconcile([m1, m2], NOON + 5000);
-    expect(j.reconcile([m2], NOON + 17000)).toEqual([m2, m1]);
-  });
+  test.each(["opencode", "kilo-cli"] as const)(
+    "%s carries a deleted message alongside an identical same-time call across restart",
+    (provider) => {
+      const journal = new TodayJournal(home);
+      const a = rec({ provider, sourceFile: "/data/messages.db", apiCallId: "a", threadKey: "a" });
+      const b = { ...a, apiCallId: "b", threadKey: "b" };
+      journal.reconcile([a, b], NOON);
+      expect(journal.reconcile([b], NOON + 1000)).toEqual([b, a]);
+      const restored = new TodayJournal(home);
+      expect(restored.reconcile([b], NOON + 2000)).toEqual([b, a]);
+      expect(restored.reconcile([a, b], NOON + 3000)).toEqual([a, b]);
+    }
+  );
 
   test("OpenCode's JSON store (a file per message) carries as files", () => {
     const j = new TodayJournal(home);
