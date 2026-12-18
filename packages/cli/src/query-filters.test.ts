@@ -51,6 +51,14 @@ vi.mock("@sriinnu/tokmeter", async () => {
       }
       async scan(options: ScanOptions) {
         state.scans(options);
+        if (options?.today) {
+          this.recentRecords = records;
+          this.pricing.seedPricing("fixture-model", { inputPerMillion: 10, outputPerMillion: 1 });
+          return source.filterByProject(
+            source.filterByDate(records, options),
+            options.project ?? ""
+          );
+        }
         return [];
       }
     },
@@ -74,6 +82,18 @@ afterEach(() => {
 const COLD_IMPORT_TIMEOUT_MS = 30_000;
 
 describe("convenience helpers", () => {
+  test("routes prices only today's selected project", {
+    timeout: COLD_IMPORT_TIMEOUT_MS,
+  }, async () => {
+    vi.setSystemTime(new Date(2026, 8, 7, 18));
+    const { runRoutes } = await import("./commands/routes.js");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runRoutes({ json: true, project: "app" });
+    const result = JSON.parse(log.mock.calls[0]![0]);
+    expect(result.totals.input).toBe(20);
+    expect(result.projections[0].projectedCost).toBeCloseTo(0.0002, 10);
+  });
+
   test("filters each projection while retaining sealed history", {
     timeout: COLD_IMPORT_TIMEOUT_MS,
   }, async () => {

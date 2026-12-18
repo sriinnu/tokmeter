@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Tokmeter now applies Kosha's context tiers to each request and uses the off-peak input price for writes billed as input. Rebuilds use the day's saved rates. Existing flat-rate days keep their original prices.
+- `tokmeter routes --project` respects the selected project. Route and menu bar estimates apply tiers per request. The MCP model advisor labels its base-rate projection when it only has period totals.
+- Requests on the same provider route share a price lookup during a scan. A pricing alias that points back to itself through a missing route now stays unpriced.
+
 ## [1.29.2] - 2026-12-15
 
 ### Fixed

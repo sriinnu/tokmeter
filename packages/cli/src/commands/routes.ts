@@ -5,8 +5,7 @@
 export async function runRoutes(options: { json: boolean; project?: string }): Promise<void> {
   const { TokmeterCore } = await import("@sriinnu/tokmeter");
   const core = new TokmeterCore();
-  await core.scan({ today: true, project: options.project });
-  const records = core.getRecords();
+  const records = await core.scan({ today: true, project: options.project });
   const totals = {
     input: 0,
     output: 0,
@@ -47,23 +46,7 @@ export async function runRoutes(options: { json: boolean; project?: string }): P
   }
 
   const lifetime = core.getModelCosts();
-  const projectionsRaw = await Promise.all(
-    lifetime.map(async (m) => ({
-      model: m.model,
-      provider: m.provider,
-      projectedCost: await (
-        core as unknown as { pricing: { calculateCost(...args: unknown[]): Promise<number> } }
-      ).pricing.calculateCost(
-        m.model,
-        totals.input,
-        totals.output,
-        totals.cacheRead,
-        totals.cacheWrite,
-        totals.reasoning,
-        totals.cacheWrite1h
-      ),
-    }))
-  );
+  const projectionsRaw = await core.projectModelCosts(lifetime, totals, records);
   // Drop $0 projections — models with no kosha pricing.
   const projections = projectionsRaw
     .filter((p) => p.projectedCost > 0.0001)

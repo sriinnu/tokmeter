@@ -26,7 +26,6 @@ import {
   type PriceCard,
   type PricingService,
   type PricingSourceTier,
-  ratesAt,
 } from "./pricing.js";
 import type { TokenRecord } from "./types.js";
 
@@ -59,15 +58,12 @@ const RATE_FIELDS = [
 ] as const satisfies readonly (keyof PriceCard)[];
 
 /** Only the rates billing reads — kosha entries carry batch rates and more. */
-function billingCard(p: PriceCard, scale = 1): PriceCard {
+export function flatCard(p: PriceCard, scale = 1): PriceCard {
   const out = { inputPerMillion: 0, outputPerMillion: 0 } as PriceCard;
   for (const k of RATE_FIELDS) {
     const v = p[k];
     if (typeof v === "number" && Number.isFinite(v)) out[k] = v * scale;
   }
-  // A scaled card is an implied one: a flat level that already reproduces the
-  // day's cost. An off-peak discount on top would bill that day twice over.
-  if (p.schedule && scale === 1) out.schedule = p.schedule;
   return out;
 }
 
@@ -81,7 +77,13 @@ export async function priceCardsFor(
     const { pricing: card, source } = await pricing.getPricingWithSource(model);
     if (!card) continue;
     out[model] = {
-      card: billingCard(card),
+      card: {
+        ...flatCard(card),
+        ...(card.schedule ? { schedule: card.schedule } : {}),
+        ...(card.bands ? { bands: card.bands } : {}),
+        ...(card.cacheWrites ? { cacheWrites: card.cacheWrites } : {}),
+        ...(card.cacheWriteBilling ? { cacheWriteBilling: card.cacheWriteBilling } : {}),
+      },
       source: source.tier,
       ...(source.matchedId ? { matchedId: source.matchedId } : {}),
     };
@@ -116,7 +118,8 @@ export async function impliedPrices(day: DailyAggregate, pricing: CardSource): P
   const out: DayPrices = {};
   for (const [model, b] of Object.entries(day.models)) {
     if (!(b.cost > 0)) continue;
-    const card = (await pricing.getPricingWithSource(model)).pricing ?? UNIT_CARD;
+    // A daily total has neither request boundaries nor timestamps. Infer one flat rate.
+    const card = flatCard((await pricing.getPricingWithSource(model)).pricing ?? UNIT_CARD);
     const base = costFromCard(
       model,
       card,
@@ -129,7 +132,7 @@ export async function impliedPrices(day: DailyAggregate, pricing: CardSource): P
     );
     if (!(base > 0)) continue;
     out[model] = {
-      card: billingCard({ ...card, schedule: undefined }, b.cost / base),
+      card: flatCard(card, b.cost / base),
       source: "implied",
     };
   }
@@ -148,13 +151,14 @@ export async function pricesForRebuild(
 export function priceWithCard(r: TokenRecord, card: PriceCard): void {
   r.cost = costFromCard(
     r.model,
-    ratesAt(card, r.timestamp),
+    card,
     r.inputTokens,
     r.outputTokens,
     r.cacheReadTokens,
     r.cacheWriteTokens,
     r.reasoningTokens,
-    r.cacheWrite1hTokens ?? 0
+    r.cacheWrite1hTokens ?? 0,
+    r.timestamp
   );
   if (r.usage) r.usage.cost = "calculated";
 }

@@ -4,8 +4,18 @@
 // is frozen. (Sealed day files are also immutable on disk; see the
 // round-trip/snapshot coverage in aggregates-store.test.ts + relay-loader.test.ts.)
 
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { localDateKey } from "./date-utils.js";
+import {
+  getCachedKoshaMtime,
+  peekCachedRecords,
+  saveRecordCacheToDisk,
+  setCachedKoshaMtime,
+  setCachedRecords,
+} from "./parsers/utils/record-cache.js";
 import { todayPricingStale } from "./pricing.js";
 import { selectRecordsToPrice } from "./scan-pipeline.js";
 import type { TokenRecord } from "./types.js";
@@ -58,6 +68,29 @@ describe("frozen-cost gate — selectRecordsToPrice", () => {
     const picked = selectRecordsToPrice([rec(REF - DAY + 1000, 0), today], "today", REF);
     expect(picked).toEqual([today]);
   });
+});
+
+test("upgrading pricing expires only the old rate stamp and reuses parsed records", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tokmeter-price-cache-"));
+  try {
+    const records = [rec(REF - DAY, 1), rec(REF, 2)];
+    const path = join(home, "session");
+    const file = join(".cache", "tokmeter", "scan-cache.json");
+    await setCachedRecords(path, records, { mtimeMs: 1, sizeBytes: 2 }, home);
+    setCachedKoshaMtime(1000, home);
+    saveRecordCacheToDisk(home, { force: true });
+    const cache = JSON.parse(readFileSync(join(home, file), "utf8"));
+    for (const kind of ["current", "legacy"]) {
+      const reader = join(home, kind);
+      mkdirSync(join(reader, ".cache", "tokmeter"), { recursive: true });
+      if (kind === "legacy") delete cache.pricingVersion;
+      writeFileSync(join(reader, file), JSON.stringify(cache));
+      expect(peekCachedRecords(path, reader)).toEqual(records);
+      expect(getCachedKoshaMtime(reader)).toBe(kind === "legacy" ? 0 : 1000);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 describe("today reprice trigger — todayPricingStale", () => {

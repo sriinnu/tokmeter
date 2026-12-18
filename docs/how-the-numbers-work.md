@@ -46,7 +46,11 @@ Limits:
 | Tool-reported cost | A numeric cost exposed by the local tool | That the provider actually charged that amount |
 | Unavailable | Missing rates, missing breakdown, skipped pricing, or absent provenance | That usage was free |
 
-An explicit zero from the tool or a known zero pricing rate is retained. Two zeros are treated as reported rather than unavailable because they are facts: an OpenCode response on an explicit free tier (`-free` / `:free` model, which OpenCode's own catalog prices at zero), and a custom-source response served by a local runtime (Ollama, LM Studio, llama.cpp, MLX). A coding-plan or subscription zero is not one of these; it is still estimated at API rates. Missing optional cache-read rates currently fall back to 10% of input; reasoning uses output rates unless a dedicated rate exists. Cache writes made with the 1-hour TTL (Claude Code reports the split per response) are billed at the registry's `cacheWrite1hPerMillion` when present, else at 2× input when the model id contains `claude` — Anthropic's published 1h rule — and at the ordinary write rate otherwise. Anthropic models logged without `claude` in the id (for example `fable-5-1`) therefore currently get the ordinary write rate for their 1-hour writes, which understates those writes. These are estimation rules, not provider billing guarantees. Long-context tiers, service tiers, negotiated discounts, and other fees are not fully modeled by the current calculator.
+Tokmeter keeps explicit zero rates. It also honors a reported zero for an OpenCode free model (`-free` or `:free`) or a custom source served locally (Ollama, LM Studio, llama.cpp or MLX). For a coding plan or subscription, Tokmeter estimates the equivalent API cost.
+
+If a cache read has no listed rate, the estimate uses 10% of the input rate. Reasoning uses the output rate unless the catalog lists a dedicated rate. For one-hour cache writes, Tokmeter uses `cacheWrite1hPerMillion` when available. Otherwise, when writes are billable, it uses twice the input rate for model IDs containing `claude` and the ordinary write rate for other models. This can understate one-hour writes for Anthropic models whose IDs omit `claude`, such as `fable-5-1`.
+
+Service tiers, negotiated discounts and other fees can change the invoice.
 
 Tokmeter uses kosha's catalog and optional `~/.tokmeter/pricing-overrides.json` overrides. A gateway's rate can be used when a usable origin rate is absent. This is another reason to read the result as an estimate.
 
@@ -57,6 +61,16 @@ Tokmeter uses kosha's catalog and optional `~/.tokmeter/pricing-overrides.json` 
 Today exposes cost provenance in `/api/statbar-signals`: the estimated and reported amounts, unavailable count, and per-model breakdown. Model/project cost totals may combine different bases. Existing historical rollups do not contain enough provenance for a reliable retrospective split, so normal refreshes retain their original values.
 
 **DeepSeek is billed by the time of each response (since 1.20.1).** DeepSeek charges half price outside 01:00–04:00 and 06:00–10:00 UTC on weekdays. Each response is priced at the rate of its own timestamp, so two responses in one day can bill differently. A projection has no timestamp, so it uses the peak rate. Chinese public holidays are also off-peak for DeepSeek, but that calendar isn't modelled, so a weekday holiday bills at the peak rate during peak hours. Kosha curates these rates and windows by hand.
+
+**Context pricing applies to one request at a time.** When Kosha lists context tiers, Tokmeter adds uncached input, cache reads and cache writes to choose the rate. One-hour writes already count toward total writes. Output and reasoning do not affect that choice. Each token category then uses its own rate for the selected tier, including any explicit zero.
+
+For example, with a higher rate **above** 272,000 tokens, 271,000 uncached tokens plus 1,000 reads stay at the base rate. One more input token puts that request in the higher tier. Two separate 150,000-token requests both stay at the base rate.
+
+When a provider bills cache writes as ordinary input, the write rate follows the input rate at the time of the request.
+
+**Model comparisons use peak rates.** `tokmeter routes --project <name>` projects today's requests for that project. The menu bar uses today's requests across projects. Both apply context tiers to individual requests when the complete request list is available. If only totals remain, the comparison uses base rates. The MCP tool `tokmeter_model_advisor` works from period totals, so its estimates also use base rates and assume the shorter cache write duration.
+
+The daily file keeps the tiers used that day. A rebuild applies them to individual requests. Older days with a flat price keep it. A day with only totals has too little information to recover individual thresholds, so Tokmeter derives a flat rate from its recorded cost. Tool-reported costs stay unchanged.
 
 ### Free models
 

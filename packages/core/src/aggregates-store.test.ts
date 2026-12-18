@@ -115,14 +115,35 @@ describe("per-day store — write/read/list", () => {
     );
   });
 
-  test("a poisoned sealed price card is rejected before a rebuild can use it", () => {
+  test.each([
+    { inputPerMillion: -1, outputPerMillion: 15 },
+    {
+      inputPerMillion: 2,
+      outputPerMillion: 15,
+      schedule: {
+        peakWindows: [],
+        offPeak: { inputPerMillion: -1, outputPerMillion: 10 },
+        source: "",
+      },
+    },
+    {
+      inputPerMillion: 2,
+      outputPerMillion: 15,
+      bands: [{ aboveInputTokens: 100, inputPerMillion: -1, outputPerMillion: 20 }],
+    },
+    {
+      inputPerMillion: 2,
+      outputPerMillion: 15,
+      cacheWrites: [{ ttlSeconds: 300, perMillion: -1 }],
+    },
+  ])("a poisoned sealed price card is rejected before a rebuild can use it", (card) => {
     const [day] = aggregateRecordsByDay([r({ timestamp: ts("2026-05-20"), cost: 1 })]);
     const poisoned = {
       ...day,
       prices: {
         "claude-sonnet-4-5": {
           source: "seeded" as const,
-          card: { inputPerMillion: -1, outputPerMillion: 15 },
+          card,
         },
       },
     };

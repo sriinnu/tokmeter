@@ -63,37 +63,22 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { ModelPricing } from "@sriinnu/kosha-discovery";
+import {
+  pricingForSchedule,
+  resolvePricing,
+  syncWriteMirrors,
+} from "@sriinnu/kosha-discovery/pricing-resolve";
+import { contextPricing, isValidRate, roundRate } from "./context-pricing.js";
 
 // ─── Types ──────────────────────────────────────────────────────────
-
-/**
- * Full pricing shape used internally — alias of kosha's ModelPricing including
- * reasoning fields. Kosha results are spread into this shape after resolution.
- */
-type FullPricing = ModelPricing & {
-  /**
-   * 1-hour-TTL cache write rate. Not in kosha's ModelPricing yet — read when
-   * a registry entry or user override carries it; calculateCost falls back to
-   * 2× input (Anthropic's documented 1h ratio) otherwise.
-   */
-  cacheWrite1hPerMillion?: number;
-};
 
 /**
  * The rates a card charges at a moment. A card's own rates are the peak ones;
  * outside its peak windows its off-peak rates replace them. A cost with no
  * moment (a projection, a what-if) stays at the card's own rates.
  */
-export function ratesAt(card: FullPricing, timestampMs?: number): FullPricing {
-  const schedule = card.schedule;
-  if (!schedule || timestampMs === undefined) return card;
-  const at = new Date(timestampMs);
-  const day = at.getUTCDay();
-  const hour = at.getUTCHours();
-  const isPeak = schedule.peakWindows.some(
-    (w) => w.days.includes(day) && hour >= w.startHourUtc && hour < w.endHourUtc
-  );
-  return isPeak ? card : { ...card, ...schedule.offPeak };
+export function ratesAt(card: ModelPricing, timestampMs?: number): ModelPricing {
+  return timestampMs === undefined ? card : pricingForSchedule(card, timestampMs);
 }
 
 /**
@@ -325,7 +310,7 @@ function userOverridesMtime(homeDir: string = homedir()): number {
  * never breaks pricing resolution.
  */
 export interface UserOverrides {
-  prices: Map<string, FullPricing>;
+  prices: Map<string, ModelPricing>;
   /** model id → the model id it is priced as */
   priceAs: Map<string, string>;
 }
@@ -341,7 +326,7 @@ function loadUserOverrides(homeDir: string = homedir()): UserOverrides {
 
 /** The pricing-overrides.json schema, validated; bad entries are skipped. */
 export function parseUserOverrides(parsed: unknown): UserOverrides {
-  const overrides = new Map<string, FullPricing>();
+  const overrides = new Map<string, ModelPricing>();
   const priceAs = new Map<string, string>();
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { prices: overrides, priceAs };
@@ -358,7 +343,7 @@ export function parseUserOverrides(parsed: unknown): UserOverrides {
     const isNum = (v: unknown): v is number =>
       typeof v === "number" && Number.isFinite(v) && v >= 0;
     if (!isNum(p.inputPerMillion) || !isNum(p.outputPerMillion)) continue;
-    const out: FullPricing = {
+    const out: ModelPricing = {
       inputPerMillion: p.inputPerMillion,
       outputPerMillion: p.outputPerMillion,
     };
@@ -374,12 +359,12 @@ export function parseUserOverrides(parsed: unknown): UserOverrides {
   return { prices: overrides, priceAs };
 }
 
-/** Cached pricing lookup: modelId → FullPricing or null. */
+/** Cached pricing lookup: modelId → ModelPricing or null. */
 export class PricingService {
-  private cache = new Map<string, FullPricing | null>();
+  private cache = new Map<string, ModelPricing | null>();
   /** Resolution tier per cached model id. Kept in step with `cache`. */
   private sources = new Map<string, PricingSource>();
-  private userOverrides = new Map<string, FullPricing>();
+  private userOverrides = new Map<string, ModelPricing>();
   private userPriceAs = new Map<string, string>();
   private userOverridesMtime = 0;
   private registry: any = null;
@@ -504,7 +489,7 @@ export class PricingService {
     this.cache.delete(modelId);
   }
 
-  seedPricing(modelId: string, pricing: FullPricing): void {
+  seedPricing(modelId: string, pricing: ModelPricing): void {
     this.cache.set(modelId, this.roundPricing(pricing));
     this.sources.set(modelId, { tier: "seeded" });
   }
@@ -547,13 +532,25 @@ export class PricingService {
    * except on a "-free"/":free" route (see `lookupServedBy`), and a free id
    * skips tiers 3 and 4, which would drop its tag and price the paid model.
    */
-  private setCached(modelId: string, pricing: FullPricing | null, source: PricingSource): void {
+  private setCached(modelId: string, pricing: ModelPricing | null, source: PricingSource): void {
     if (this.initInFlight !== null) return;
     this.cache.set(modelId, pricing);
     this.sources.set(modelId, source);
   }
 
-  async getPricing(modelId: string): Promise<FullPricing | null> {
+  async getPricing(modelId: string): Promise<ModelPricing | null> {
+    return this.resolveCard(modelId);
+  }
+
+  // Populate the route cache before yielding. Concurrent records in one scan
+  // would otherwise repeat both catalog lookups while awaiting the bare model.
+  private resolveCard(modelId: string, asTarget = false): ModelPricing | null {
+    if (asTarget) {
+      const source = this.sources.get(modelId);
+      if (this.userPriceAs.has(modelId) || (source?.tier === "override" && source.matchedId)) {
+        return null;
+      }
+    }
     if (this.cache.has(modelId)) return this.cache.get(modelId) ?? null;
 
     const { model: baseModel, servedBy } = splitServedBy(modelId);
@@ -575,7 +572,10 @@ export class PricingService {
         });
         return route.pricing;
       }
-      const bare = await this.getPricing(baseModel);
+      // An alias can name a real route on its own model. If the route is
+      // missing, the bare fallback must not follow that alias again.
+      if (asTarget) return this.resolveCard(baseModel, true);
+      const bare = this.resolveCard(baseModel);
       this.setCached(modelId, bare, this.sources.get(baseModel) ?? { tier: "unpriced" });
       return bare;
     }
@@ -672,7 +672,7 @@ export class PricingService {
    */
   async getPricingWithSource(
     modelId: string
-  ): Promise<{ pricing: FullPricing | null; source: PricingSource }> {
+  ): Promise<{ pricing: ModelPricing | null; source: PricingSource }> {
     const pricing = await this.getPricing(modelId);
     const source = this.sources.get(modelId) ?? { tier: pricing ? "kosha-exact" : "unpriced" };
     return { pricing, source };
@@ -690,7 +690,7 @@ export class PricingService {
    */
   private lookupFromRegistryManifest(
     modelId: string
-  ): { pricing: FullPricing; matchedId?: string } | null {
+  ): { pricing: ModelPricing; matchedId?: string } | null {
     const manifestModels = this.loadRegistryManifest();
     if (!manifestModels) return null;
     const lower = modelId.toLowerCase();
@@ -757,7 +757,7 @@ export class PricingService {
   private lookupServedBy(
     model: string,
     provider: string
-  ): { pricing: FullPricing; matchedId: string } | null {
+  ): { pricing: ModelPricing; matchedId: string } | null {
     const registryRows = this.loadRegistryManifest() ?? [];
 
     // A catalog's $0 is only a price when the id itself says free: on a coding
@@ -784,9 +784,9 @@ export class PricingService {
     return this.matchRoute(this.loadCatalogOnly() ?? [], model, provider);
   }
 
-  private async resolvePriceAs(modelId: string, priceAs: string): Promise<FullPricing | null> {
+  private resolvePriceAs(modelId: string, priceAs: string): ModelPricing | null {
     // One hop: the target resolves as itself, never through its own `as`.
-    const target = this.userPriceAs.has(priceAs) ? null : await this.getPricing(priceAs);
+    const target = this.resolveCard(priceAs, true);
     this.setCached(
       modelId,
       target,
@@ -810,7 +810,7 @@ export class PricingService {
 
   private lookupBareFree(
     modelId: string
-  ): { pricing: FullPricing; tier: PricingSourceTier; matchedId?: string } | null {
+  ): { pricing: ModelPricing; tier: PricingSourceTier; matchedId?: string } | null {
     // Only registry.json answers bare model names; catalog-only.json requires @provider.
     const freeInManifest = this.findExactFreeEntry(this.loadRegistryManifest() ?? [], modelId);
     if (freeInManifest) {
@@ -832,7 +832,7 @@ export class PricingService {
     }>,
     model: string,
     provider: string
-  ): { pricing: FullPricing; matchedId: string } | null {
+  ): { pricing: ModelPricing; matchedId: string } | null {
     const usable = (p: ModelPricing | null | undefined): p is ModelPricing =>
       !!p && (p.inputPerMillion ?? 0) > 0 && (p.outputPerMillion ?? 0) > 0;
     const entries = models.filter(
@@ -1039,13 +1039,14 @@ export class PricingService {
     if (!pricing) return 0;
     return costFromCard(
       modelId,
-      ratesAt(pricing, timestampMs),
+      pricing,
       inputTokens,
       outputTokens,
       cacheReadTokens,
       cacheWriteTokens,
       reasoningTokens,
-      cacheWrite1hTokens
+      cacheWrite1hTokens,
+      timestampMs
     );
   }
 
@@ -1067,7 +1068,7 @@ export class PricingService {
    * - Shorter base IDs preferred (less decorated)
    * - Normalizes hyphens↔dots, strips date and "-latest" suffixes
    */
-  private koshaFuzzyMatch(modelId: string): { pricing: FullPricing; id: string } | null {
+  private koshaFuzzyMatch(modelId: string): { pricing: ModelPricing; id: string } | null {
     const normalized = modelId
       .toLowerCase()
       .replace(DATE_SUFFIX_RE, "")
@@ -1122,11 +1123,7 @@ export class PricingService {
    * Round all pricing fields to 6 decimal places to eliminate float noise.
    * Returns null for invalid or negative rates (treat as unpriced).
    */
-  private roundPricing(p: FullPricing): FullPricing | null {
-    const r = (n: number) => Math.round(n * 1_000_000) / 1_000_000;
-    const isValidRate = (v: unknown): v is number =>
-      typeof v === "number" && Number.isFinite(v) && v >= 0;
-
+  private roundPricing(p: ModelPricing): ModelPricing | null {
     // Guard: if any required or defined rate field is non-finite or negative, bail.
     if (!isValidRate(p.inputPerMillion) || !isValidRate(p.outputPerMillion)) return null;
     const optionalTop = [
@@ -1140,79 +1137,28 @@ export class PricingService {
       if (v !== undefined && !isValidRate(v)) return null;
     }
 
-    let schedule: FullPricing["schedule"];
-    if (p.schedule !== undefined) {
-      if (
-        !p.schedule ||
-        typeof p.schedule !== "object" ||
-        !Array.isArray(p.schedule.peakWindows) ||
-        !p.schedule.offPeak ||
-        typeof p.schedule.offPeak !== "object"
-      ) {
-        return null;
-      }
-      const peakWindows = [];
-      for (const w of p.schedule.peakWindows) {
-        if (
-          !w ||
-          typeof w !== "object" ||
-          !Array.isArray(w.days) ||
-          !w.days.every((d) => typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 6) ||
-          typeof w.startHourUtc !== "number" ||
-          !Number.isFinite(w.startHourUtc) ||
-          typeof w.endHourUtc !== "number" ||
-          !Number.isFinite(w.endHourUtc)
-        ) {
-          return null;
-        }
-        peakWindows.push({
-          days: [...w.days],
-          startHourUtc: w.startHourUtc,
-          endHourUtc: w.endHourUtc,
-        });
-      }
-      const op = p.schedule.offPeak as Record<string, unknown>;
-      if (
-        !isValidRate(op.inputPerMillion) ||
-        !isValidRate(op.outputPerMillion) ||
-        (op.cacheReadPerMillion !== undefined && !isValidRate(op.cacheReadPerMillion))
-      ) {
-        return null;
-      }
-      const offPeak: NonNullable<FullPricing["schedule"]>["offPeak"] = {
-        inputPerMillion: r(op.inputPerMillion),
-        outputPerMillion: r(op.outputPerMillion),
-        ...(op.cacheReadPerMillion !== undefined
-          ? { cacheReadPerMillion: r(op.cacheReadPerMillion) }
-          : {}),
-      };
-      schedule = {
-        ...(p.schedule.source !== undefined ? { source: p.schedule.source } : { source: "" }),
-        peakWindows,
-        offPeak,
-      };
-    }
-
-    return {
-      ...(schedule ? { schedule } : {}),
-      inputPerMillion: r(p.inputPerMillion),
-      outputPerMillion: r(p.outputPerMillion),
+    const details = contextPricing(p);
+    if (!details) return null;
+    return syncWriteMirrors({
+      ...details,
+      inputPerMillion: roundRate(p.inputPerMillion),
+      outputPerMillion: roundRate(p.outputPerMillion),
       ...(p.cacheReadPerMillion !== undefined
-        ? { cacheReadPerMillion: r(p.cacheReadPerMillion) }
+        ? { cacheReadPerMillion: roundRate(p.cacheReadPerMillion) }
         : {}),
       ...(p.cacheWritePerMillion !== undefined
-        ? { cacheWritePerMillion: r(p.cacheWritePerMillion) }
+        ? { cacheWritePerMillion: roundRate(p.cacheWritePerMillion) }
         : {}),
       ...(p.cacheWrite1hPerMillion !== undefined
-        ? { cacheWrite1hPerMillion: r(p.cacheWrite1hPerMillion) }
+        ? { cacheWrite1hPerMillion: roundRate(p.cacheWrite1hPerMillion) }
         : {}),
       ...(p.reasoningInputPerMillion !== undefined
-        ? { reasoningInputPerMillion: r(p.reasoningInputPerMillion) }
+        ? { reasoningInputPerMillion: roundRate(p.reasoningInputPerMillion) }
         : {}),
       ...(p.reasoningOutputPerMillion !== undefined
-        ? { reasoningOutputPerMillion: r(p.reasoningOutputPerMillion) }
+        ? { reasoningOutputPerMillion: roundRate(p.reasoningOutputPerMillion) }
         : {}),
-    };
+    });
   }
 }
 
@@ -1221,7 +1167,7 @@ export class PricingService {
  * optional 1h cache-write rate. Sealed days store one per model so a later
  * rebuild bills that day at its own prices, never today's.
  */
-export type PriceCard = FullPricing;
+export type PriceCard = ModelPricing;
 
 /**
  * Cost of a token mix under a price card — the one definition of billing
@@ -1230,14 +1176,26 @@ export type PriceCard = FullPricing;
  */
 export function costFromCard(
   modelId: string,
-  pricing: PriceCard,
+  card: PriceCard,
   inputTokens: number,
   outputTokens: number,
   cacheReadTokens = 0,
   cacheWriteTokens = 0,
   reasoningTokens = 0,
-  cacheWrite1hTokens = 0
+  cacheWrite1hTokens = 0,
+  timestampMs?: number
 ): number {
+  // The one-hour count is already in writes. A projection has no clock and uses peak rates.
+  const pricing =
+    card.bands?.length || card.longContextThresholdTokens
+      ? resolvePricing(
+          timestampMs === undefined && card.schedule ? { ...card, schedule: undefined } : card,
+          {
+            promptTokens: inputTokens + cacheReadTokens + cacheWriteTokens,
+            at: timestampMs ?? 0,
+          }
+        )
+      : ratesAt(card, timestampMs);
   const perToken = (perMillion: number) => perMillion / 1_000_000;
 
   let cost = 0;

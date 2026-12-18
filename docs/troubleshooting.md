@@ -173,11 +173,14 @@ estimated at API rates.
 
 ### "The cost seems off"
 
-Estimated cost is **not a bill**. Where a tool reports its own cost, that's used;
-otherwise cost is derived from token counts and a public price catalog.
-Long-context tiers, negotiated rates and subscription plans are not modeled.
-Lifetime totals also mix pricing eras — prefer `today`/`week`/`month` when
-showing a number to a human.
+Tokmeter uses the tool's reported cost when available. Otherwise it estimates
+the API cost from token counts and public prices. When Kosha lists context
+tiers, Tokmeter selects a rate for **each request**. Two 150,000-token calls
+both stay below a 272,000-token threshold, even if they happen on the same day.
+
+Negotiated rates and subscription charges can differ from these estimates.
+Lifetime totals also mix pricing periods. Use `today`, `week` or `month` for
+a shorter comparison.
 
 ### Pricing shows as stale
 

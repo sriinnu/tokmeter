@@ -14,6 +14,7 @@ import {
   sealRolledOverDay,
   writeDayFile,
 } from "./aggregates-store.js";
+import { computeCrossToolComparison } from "./cross-tool.js";
 import {
   attachDayPrices,
   type CardSource,
@@ -121,7 +122,7 @@ describe("rebuilds bill a sealed day at its own prices", () => {
       home,
       sealed([rec("codex", "gpt-5", M, 2)], { "gpt-5": { card: card(2), source: "kosha-exact" } })
     );
-    kosha.cards["gpt-5"] = card(5);
+    kosha.cards["gpt-5"] = { ...card(5), bands: [{ aboveInputTokens: 10, ...card(10) }] };
     writeRollout(home, "gpt-5", [M, M]);
 
     const state = await rebuildRecentWindow(ctx, REF, [], 7);
@@ -130,6 +131,23 @@ describe("rebuilds bill a sealed day at its own prices", () => {
     expect(day?.cost).toBeCloseTo(4, 10); // 2M × $2, not 2M × $5 = $10
     expect(day?.prices?.["gpt-5"]?.card.inputPerMillion).toBe(2);
     expect(readDayFile(home, DAY_KEY)?.prices?.["gpt-5"]?.card.inputPerMillion).toBe(2);
+  });
+
+  test("a rebuild uses the frozen threshold separately for each call", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("gpt-5", {
+      ...card(1),
+      bands: [{ aboveInputTokens: 272_000, ...card(2) }],
+    });
+    const frozen = await priceCardsFor(["gpt-5"], prices);
+    writeDayFile(home, sealed([rec("codex", "gpt-5", 100_000, 0.1)], frozen));
+    kosha.cards["gpt-5"] = card(9);
+    writeRollout(home, "gpt-5", [100_000, 200_000, 300_000]);
+    await rebuildRecentWindow(ctx, REF, [], 7);
+    const day = readDayFile(home, DAY_KEY);
+    expect(day?.totalTokens).toBe(600_000);
+    expect(day?.cost).toBeCloseTo(0.1 + 0.2 + 0.6, 10);
+    expect(day?.prices).toEqual(frozen);
   });
 
   test("same tokens, prices moved: a forced rebuild leaves the cost exactly as sealed", async () => {
@@ -230,6 +248,110 @@ describe("rebuilds bill a sealed day at its own prices", () => {
     const day = readDayFile(home, DAY_KEY);
     expect(day?.providers.codex?.cost).toBeCloseTo(2, 10);
     expect(day?.cost).toBeCloseTo(4, 10);
+  });
+});
+
+describe("per-request context pricing", () => {
+  const long = {
+    aboveInputTokens: 272_000,
+    inputPerMillion: 2,
+    outputPerMillion: 6,
+    cacheReadPerMillion: 0.2,
+    cacheWritePerMillion: 2.5,
+  };
+  const base = { ...card(1, 3), cacheReadPerMillion: 0.1, cacheWritePerMillion: 1 };
+  const tiered = { ...base, bands: [long] };
+
+  test("projects each request at its own tier and ignores other days", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("m", tiered);
+    const small = rec("codex", "m", 150_000, 0.15);
+    const large = { ...rec("codex", "m", 271_001, 0.542202, 1), cacheReadTokens: 1_000 };
+    const previous = rec("codex", "m", M, 2, -86_400_000);
+    const day = sealed([small, large]);
+    const view = await computeCrossToolComparison(prices, day, [small], [previous, small, large]);
+    expect(view.projections[0]?.projectedCost).toBeCloseTo(0.692202, 10);
+    expect(view.todayActualCost).toBeCloseTo(0.692202, 10);
+  });
+
+  test("uses base rates when only aggregates or a partial request window survive", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("m", tiered);
+    const a = rec("codex", "m", 150_000, 0.15);
+    const b = rec("codex", "m", 150_000, 0.15, 1);
+    const day = sealed([a, b]);
+    for (const records of [undefined, [a]]) {
+      const view = await computeCrossToolComparison(prices, day, [a], records);
+      expect(view.projections[0]?.projectedCost).toBeCloseTo(0.3, 10);
+    }
+  });
+
+  test("counts uncached input, reads and writes once, excluding output and reasoning", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("m", tiered);
+    expect(await prices.calculateCost("m", 272_001, 1_000, 0, 1_000)).toBeCloseTo(0.552502, 10);
+    expect(await prices.calculateCost("m", 271_001, 1_000, 0, 1_000)).toBeCloseTo(0.550502, 10);
+    expect(await prices.calculateCost("m", 271_001, 1_000, 1_000)).toBeCloseTo(0.548202, 10);
+    expect(await prices.calculateCost("m", 271_000, 1_000, 0, 1_000, 1_000, 500)).toBeCloseTo(
+      0.278,
+      10
+    );
+  });
+
+  test("selects the highest matching tier, including zero rates and TTL-specific writes", async () => {
+    const prices = new PricingService();
+    const larger = {
+      ...long,
+      aboveInputTokens: 400_000,
+      inclusive: true,
+      inputPerMillion: 4,
+      cacheReadPerMillion: 0,
+      cacheWrites: [
+        { ttlSeconds: 300, perMillion: 0 },
+        { ttlSeconds: 3_600, perMillion: 7 },
+      ],
+    };
+    prices.seedPricing("m", { ...base, bands: [larger, long] });
+    expect(await prices.calculateCost("m", 397_000, 0, 1_000, 2_000, 0, 1_000)).toBeCloseTo(
+      1.595,
+      10
+    );
+    expect(await prices.calculateCost("m", 399_999, 0)).toBeCloseTo(0.799998, 10);
+    expect(await prices.calculateCost("m", 1_000, 0)).toBeCloseTo(0.001, 10);
+  });
+
+  test("normalizes the legacy threshold and scales unspecified cache rates", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("m", {
+      ...base,
+      longContextThresholdTokens: 100_000,
+      longContextInputPerMillion: 2,
+    });
+    expect(await prices.calculateCost("m", 100_000, 1_000, 1_000, 1_000)).toBeCloseTo(0.2052, 10);
+  });
+
+  test("never applies a threshold to the sum of small requests on a legacy day", async () => {
+    const prices = new PricingService();
+    prices.seedPricing("m", tiered);
+    const a = rec("codex", "m", 150_000, 0.15);
+    const b = rec("codex", "m", 150_000, 0.15, 1);
+    const implied = await impliedPrices(sealed([a, b]), prices);
+    expect(implied.m!.card.bands).toBeUndefined();
+    priceWithCard(a, implied.m!.card);
+    priceWithCard(b, implied.m!.card);
+    expect(a.cost + b.cost).toBeCloseTo(0.3, 10);
+  });
+
+  test.each([
+    { ...long, aboveInputTokens: -1 },
+    { ...long, inclusive: "false" },
+    { ...long, outputPerMillion: Number.NaN },
+    { ...long, cacheReadPerMillion: -1 },
+    { ...long, cacheWrites: [{ ttlSeconds: 300, perMillion: Infinity }] },
+  ])("rejects malformed tiers without billing a guessed price", async (band) => {
+    const prices = new PricingService();
+    prices.seedPricing("m", { ...base, bands: [band] } as PriceCard);
+    expect(await prices.getPricing("m")).toBeNull();
   });
 });
 
@@ -357,6 +479,33 @@ describe("time-of-day rates", () => {
 
   test("keeps the card's rates for a cost with no moment", () => {
     expect(ratesAt(card).inputPerMillion).toBe(0.3);
+  });
+
+  test("bills writes priced as input at the request's time, including on sealed days", async () => {
+    const ps = new PricingService();
+    ps.seedPricing("timed", {
+      ...card,
+      cacheWriteBilling: "as-input",
+      cacheWritePerMillion: card.inputPerMillion,
+      bands: [{ aboveInputTokens: 200_000, inputPerMillion: 0.6, outputPerMillion: 2.4 }],
+    });
+    const noon = Date.parse("2026-11-03T12:00:00Z");
+    const stored = (await priceCardsFor(["timed"], ps)).timed.card;
+    for (const writes of [100_000, 200_000]) {
+      const expected = writes === 100_000 ? 0.03 : 0.18;
+      const row = {
+        ...rec("codex", "timed", 100_000, 0),
+        timestamp: noon,
+        cacheWriteTokens: writes,
+      };
+      expect(await ps.calculateCost("timed", 100_000, 0, 0, writes, 0, 0, noon)).toBeCloseTo(
+        expected,
+        10
+      );
+      priceWithCard(row, stored);
+      expect(row.cost).toBeCloseTo(expected, 10);
+    }
+    expect(await ps.calculateCost("timed", 100_000, 0, 0, 100_000)).toBeCloseTo(0.06, 10);
   });
 
   test("a real PricingService bills by the time it's given", async () => {

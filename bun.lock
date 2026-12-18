@@ -30,7 +30,7 @@
       "name": "@sriinnu/tokmeter-core",
       "version": "1.29.2",
       "dependencies": {
-        "@sriinnu/kosha-discovery": "^1.18.2",
+        "@sriinnu/kosha-discovery": "^1.19.0",
       },
       "devDependencies": {
         "@types/node": "^25.9.13",
@@ -68,7 +68,7 @@
         "tokmeter-tui": "dist/tui/index.js",
       },
       "dependencies": {
-        "@sriinnu/kosha-discovery": "^1.18.2",
+        "@sriinnu/kosha-discovery": "^1.19.0",
         "chalk": "^6.0.1",
         "cli-table3": "^0.6.5",
         "ink": "^5.0.0",
@@ -335,7 +335,7 @@
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.2", "", {}, "sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA=="],
 
-    "@sriinnu/kosha-discovery": ["@sriinnu/kosha-discovery@1.18.2", "", { "dependencies": { "@hono/node-server": "^2.1.6", "hono": "^4.13.18" }, "bin": { "kosha": "dist/cli.js", "kosha-mcp": "dist/mcp-server.js" } }, "sha512-CEBslYVNjL42+YGeZyhweyB7LBBBRypo+xTjhLGW1BerLJnx0QV+BxjMP+9/pHJ2HscnEe1US8jdRT2eqkDjVA=="],
+    "@sriinnu/kosha-discovery": ["@sriinnu/kosha-discovery@1.19.0", "", { "dependencies": { "@hono/node-server": "^2.1.6", "hono": "^4.13.18" }, "bin": { "kosha": "dist/cli.js", "kosha-mcp": "dist/mcp-server.js" } }, "sha512-oqWWmja5Hp9T6VUweK4jMA61T1VNimEwj518o5HFNOoL42Prj1qJQZIHJ4XiO9CHJxPDsfNZbiWbCHuKJfAu6w=="],
 
     "@sriinnu/tokmeter": ["@sriinnu/tokmeter@workspace:packages/tokmeter"],
 

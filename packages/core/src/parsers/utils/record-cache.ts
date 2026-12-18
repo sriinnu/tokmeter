@@ -31,6 +31,7 @@ interface RecordCacheEntry {
 
 interface CacheFile {
   version: number;
+  pricingVersion?: number;
   createdAt: string;
   lastScanAt: string;
   /**
@@ -190,6 +191,8 @@ function cacheHomeKey(homeDir?: string): string {
  *      `root_cascade_id !== cascade_id`) with `isSubagent: true`.
  */
 const CACHE_VERSION = 36;
+// Invalidate today's estimates without discarding parsed records or reopening sealed days.
+const PRICING_VERSION = 1;
 
 function loadRecordCache(homeDir?: string): RecordCacheStore {
   const key = cacheHomeKey(homeDir);
@@ -229,7 +232,7 @@ function loadRecordCache(homeDir?: string): RecordCacheStore {
         return store;
       }
       store.createdAt = data.createdAt;
-      store.koshaMtime = data.koshaMtime ?? 0;
+      store.koshaMtime = data.pricingVersion === PRICING_VERSION ? (data.koshaMtime ?? 0) : 0;
       store.overridesMtime = data.overridesMtime ?? 0;
       for (const [k, v] of Object.entries(data.files)) {
         store.entries.set(k, v);
@@ -283,6 +286,7 @@ function saveRecordCacheStore(
     ensurePrivateDirectory(store.cacheDir);
     const data: CacheFile = {
       version: CACHE_VERSION,
+      pricingVersion: PRICING_VERSION,
       createdAt: store.createdAt || new Date().toISOString(),
       lastScanAt: new Date().toISOString(),
       koshaMtime: store.koshaMtime,

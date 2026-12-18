@@ -37,7 +37,11 @@ import {
   summarizeCoverage,
   writeCoverageReport,
 } from "./coverage-check.js";
-import { type CrossToolComparison, computeCrossToolComparison } from "./cross-tool.js";
+import {
+  type CrossToolComparison,
+  computeCrossToolComparison,
+  projectModelCosts,
+} from "./cross-tool.js";
 import { localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, priceCardsFor } from "./day-prices.js";
 import { computeHubActivity, type HubActivity, type HubActivityScope } from "./hub-activity.js";
@@ -1268,10 +1272,25 @@ export class TokmeterCore {
     );
   }
 
+  /** Supply records for the whole scope to apply per-request context tiers. */
+  async projectModelCosts(
+    models: readonly Pick<ModelSummary, "model" | "provider">[],
+    totals: CrossToolComparison["todayTokens"],
+    records?: readonly TokenRecord[]
+  ): Promise<CrossToolComparison["projections"]> {
+    if (!this.skipPricing) await this.pricing.init();
+    return projectModelCosts(this.pricing, models, totals, () => records);
+  }
+
   async getCrossToolComparison(todayDate?: string): Promise<CrossToolComparison> {
     if (!this.skipPricing) await this.pricing.init();
     const top = this.getModelCosts().slice(0, 6);
-    return computeCrossToolComparison(this.pricing, this.getTodayAggregate(todayDate), top);
+    return computeCrossToolComparison(
+      this.pricing,
+      this.getTodayAggregate(todayDate),
+      top,
+      this.recentRecords
+    );
   }
 
   getDailyBreakdown(options?: {
