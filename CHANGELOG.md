@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tokmeter now applies Kosha's context tiers to each request and uses the off-peak input price for writes billed as input. Rebuilds use the day's saved rates. Existing flat-rate days keep their original prices.
 - `tokmeter routes --project` respects the selected project. Route and menu bar estimates apply tiers per request. The MCP model advisor labels its base-rate projection when it only has period totals.
 - Requests on the same provider route share a price lookup during a scan. A pricing alias that points back to itself through a missing route now stays unpriced.
+- The daemon yields between batches of SQLite rows so the menu bar can refresh during a scan. It reuses OpenCode and Kilo results while their databases and write-ahead logs remain unchanged.
 
 ## [1.29.2] - 2026-12-15
 

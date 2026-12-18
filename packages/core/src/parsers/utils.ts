@@ -41,6 +41,7 @@ export {
   setCachedRecords,
 } from "./utils/record-cache.js";
 export {
+  cloneRecords,
   createRecord,
   extractProjectFromPath,
   fallbackRecordTime,
@@ -53,4 +54,5 @@ export {
   fileMtimeWithWal,
   openReadonlySqlite,
   type ReadonlySqlite,
+  visitRows,
 } from "./utils/sqlite.js";

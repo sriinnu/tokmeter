@@ -3,12 +3,31 @@
  */
 
 import { stat } from "node:fs/promises";
+import { setImmediate } from "node:timers/promises";
 
 /** Minimal read-only SQLite handle shared by the available runtime drivers. */
 export interface ReadonlySqlite {
+  iterate<T>(sql: string): Iterable<T>;
   get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T | undefined;
   all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T[];
   close(): void;
+}
+
+/** Hold one SQLite statement and let HTTP run between slices of decoding. */
+export async function visitRows<T>(
+  db: ReadonlySqlite,
+  sql: string,
+  visit: (row: T) => void
+): Promise<void> {
+  const sliceMs = 4;
+  let deadline = performance.now() + sliceMs;
+  for (const row of db.iterate<T>(sql)) {
+    visit(row);
+    if (performance.now() >= deadline) {
+      await setImmediate();
+      deadline = performance.now() + sliceMs;
+    }
+  }
 }
 
 /**
@@ -48,18 +67,19 @@ export async function fileMtimeWithWal(dbPath: string): Promise<number> {
   return maxMtime;
 }
 
-/** Cache key combining size + mtime for a SQLite DB and its `-wal` sidecar. */
+/** Include replacements and in-place WAL writes. An empty key disables reuse. */
 export async function dbFileStateKey(dbPath: string): Promise<string> {
-  const one = async (p: string, requireNonEmpty = false) => {
+  const one = async (path: string, wal = false) => {
     try {
-      const s = await stat(p);
-      if (requireNonEmpty && s.size === 0) return "-";
-      return `${s.size}:${s.mtimeMs}`;
-    } catch {
-      return "-";
+      const s = await stat(path, { bigint: true });
+      if (wal && s.size === 0n) return "-";
+      return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+    } catch (error) {
+      return wal && (error as NodeJS.ErrnoException).code === "ENOENT" ? "-" : "";
     }
   };
-  return `${await one(dbPath)}|${await one(`${dbPath}-wal`, true)}`;
+  const [db, wal] = await Promise.all([one(dbPath), one(`${dbPath}-wal`, true)]);
+  return db && wal ? `${db}|${wal}` : "";
 }
 
 /**
@@ -76,6 +96,10 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
       return withBusyTimeout({
         get: (sql, ...params) => db.query(sql).get(...params) as never,
         all: (sql, ...params) => db.query(sql).all(...params) as never,
+        iterate: (sql) => {
+          const stmt = db.query(sql);
+          return (stmt.iterate?.() ?? stmt.all()) as never;
+        },
         close: () => db.close(),
       });
     } catch (error) {
@@ -89,7 +113,11 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
         path: string,
         opts: { readOnly: boolean }
       ) => {
-        prepare(sql: string): { get(...p: unknown[]): unknown; all(...p: unknown[]): unknown[] };
+        prepare(sql: string): {
+          get(...p: unknown[]): unknown;
+          all(...p: unknown[]): unknown[];
+          iterate?(): Iterable<unknown>;
+        };
         close(): void;
       })
     | undefined;
@@ -108,6 +136,10 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
       return withBusyTimeout({
         get: (sql, ...params) => db.prepare(sql).get(...params) as never,
         all: (sql, ...params) => db.prepare(sql).all(...params) as never,
+        iterate: (sql) => {
+          const stmt = db.prepare(sql);
+          return (stmt.iterate?.() ?? stmt.all()) as never;
+        },
         close: () => db.close(),
       });
     } catch (error) {
@@ -123,6 +155,7 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
     return withBusyTimeout({
       get: (sql, ...params) => db.prepare(sql).get(...params),
       all: (sql, ...params) => db.prepare(sql).all(...params),
+      iterate: (sql) => db.prepare(sql).iterate(),
       close: () => db.close(),
     });
   } catch (error) {
