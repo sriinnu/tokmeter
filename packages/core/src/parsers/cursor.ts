@@ -33,6 +33,7 @@ import {
 } from "./cursor-turn-journal.js";
 import { parseCsv } from "./cursor-usage-csv.js";
 import {
+  cloneRecords,
   createRecord,
   dbFileStateKey,
   expandHome,
@@ -240,7 +241,7 @@ export class CursorParser implements SessionParser {
 
       const stateKey = await dbFileStateKey(dbPath);
       let read = this.localCache.get(dbPath);
-      if (!read || read.stateKey !== stateKey) {
+      if (!stateKey || !read || read.stateKey !== stateKey) {
         try {
           read = { stateKey, ...(await this.readLocalDatabase(dbPath)) };
           this.localCache.set(dbPath, read);
@@ -487,16 +488,6 @@ async function reportShadowTurns(homeDir: string, opts?: ScanFilterOptions): Pro
   opts.onNotice(
     `Cursor hook recorded ${total} turn${total === 1 ? "" : "s"} (${withUsage} with usage); not counted until its numbers are verified.`
   );
-}
-
-/**
- * Shallow-copies cached records (including the nested `usage` object) so
- * callers never share mutable references across scans — pricing enrichment
- * mutates `record.cost`/`record.usage.cost` in place, and cache hits must
- * not let one scan's enrichment bleed into another's.
- */
-function cloneRecords(records: TokenRecord[]): TokenRecord[] {
-  return records.map((r) => ({ ...r, usage: r.usage ? { ...r.usage } : undefined }));
 }
 
 function decodeCursorFileUri(uri: string): string {

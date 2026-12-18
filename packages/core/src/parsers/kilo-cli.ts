@@ -12,11 +12,12 @@
  */
 
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
-import { readOpenCodeDb } from "./opencode-db.js";
-import { expandHome, fileExists, fileMtimeWithWal, openReadonlySqlite } from "./utils.js";
+import { OpenCodeDatabase } from "./opencode-db.js";
+import { expandHome, fileExists, fileMtimeWithWal } from "./utils.js";
 
 export class KiloCliParser implements SessionParser {
   readonly providerId = "kilo-cli" as const;
+  private readonly database = new OpenCodeDatabase(this.providerId);
 
   /** Paths this parser reads; restore validates archive paths against them. */
   sessionRoots(homeDir: string): string[] {
@@ -39,12 +40,7 @@ export class KiloCliParser implements SessionParser {
     }
 
     try {
-      const db = await openReadonlySqlite(dbPath);
-      try {
-        return readOpenCodeDb(db, dbPath, "kilo-cli");
-      } finally {
-        db.close();
-      }
+      return await this.database.read(dbPath);
     } catch (error) {
       opts?.onWarning?.(
         `kilo-cli: failed read of ${dbPath}: ${error instanceof Error ? error.message : error}`,

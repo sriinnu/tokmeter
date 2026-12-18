@@ -28,7 +28,14 @@
 import { withServedBy } from "../pricing.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ProviderId, TokenRecord } from "../types.js";
-import { createRecord, type ReadonlySqlite } from "./utils.js";
+import {
+  cloneRecords,
+  createRecord,
+  dbFileStateKey,
+  openReadonlySqlite,
+  type ReadonlySqlite,
+  visitRows,
+} from "./utils.js";
 
 /** The JSON message shape, shared by the `message.data` blob and legacy storage files. */
 export interface OpenCodeMessageData {
@@ -167,15 +174,39 @@ export function isFreeTierModel(model: string): boolean {
   return /[-:]free$/i.test(model);
 }
 
-/**
- * Reads every assistant response from an OpenCode-family database. Throws on
- * a schema it does not recognise so the caller can fall back.
- */
-export function readOpenCodeDb(
+/** Keep only the last stable DB read. The scan pipeline mutates prices and provenance. */
+export class OpenCodeDatabase {
+  private last?: { path: string; key: string; records: TokenRecord[] };
+
+  constructor(private readonly provider: ProviderId) {}
+
+  async read(path: string): Promise<TokenRecord[]> {
+    const key = await dbFileStateKey(path);
+    if (key && this.last?.path === path && this.last.key === key) {
+      return cloneRecords(this.last.records);
+    }
+
+    this.last = undefined;
+    const db = await openReadonlySqlite(path);
+    let records: TokenRecord[];
+    try {
+      records = await readOpenCodeDb(db, path, this.provider);
+    } finally {
+      db.close();
+    }
+    if (key && key === (await dbFileStateKey(path))) {
+      this.last = { path, key, records };
+      return cloneRecords(records);
+    }
+    return records;
+  }
+}
+
+async function readOpenCodeDb(
   db: ReadonlySqlite,
   dbPath: string,
   provider: ProviderId
-): TokenRecord[] {
+): Promise<TokenRecord[]> {
   const hasV2 =
     hasTable(db, "session_message") &&
     ["data", "type", "session_id", "time_created"].every((c) =>
@@ -192,8 +223,8 @@ export function readOpenCodeDb(
       }
       records.push(rec);
     };
-    if (hasV2) for (const rec of readSessionMessages(db, dbPath, provider)) add(rec);
-    if (hasV1) for (const rec of readJsonMessages(db, dbPath, provider)) add(rec);
+    if (hasV2) await readSessionMessages(db, dbPath, provider, add);
+    if (hasV1) await readJsonMessages(db, dbPath, provider, add);
     return records;
   }
   if (hasTable(db, "messages")) {
@@ -212,22 +243,20 @@ function parseBlob<T>(provider: ProviderId, id: string, data: string): T {
   }
 }
 
-function readSessionMessages(
+async function readSessionMessages(
   db: ReadonlySqlite,
   dbPath: string,
-  provider: ProviderId
-): TokenRecord[] {
+  provider: ProviderId,
+  add: (record: TokenRecord) => void
+): Promise<void> {
   const joinSession = hasTable(db, "session_v2");
-  const rows = db.all<SessionMessageRow>(
-    `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}
+  const sql = `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}
        FROM session_message m
        ${joinSession ? "LEFT JOIN session_v2 s ON s.id = m.session_id" : ""}
-      WHERE m.type = 'assistant'`
-  );
-  const records: TokenRecord[] = [];
-  for (const row of rows) {
+      WHERE m.type = 'assistant'`;
+  await visitRows<SessionMessageRow>(db, sql, (row) => {
     const msg = parseBlob<SessionMessageData | null>(provider, row.id, row.data);
-    if (!msg || typeof msg !== "object") continue;
+    if (!msg || typeof msg !== "object") return;
     const rec = openCodeMessageToRecord(
       {
         id: row.id,
@@ -243,63 +272,68 @@ function readSessionMessages(
       dbPath,
       { id: row.id, timestamp: row.time_created, cwd: row.directory }
     );
-    if (rec) records.push(rec);
-  }
-  return records;
+    if (rec) add(rec);
+  });
 }
 
-function readJsonMessages(db: ReadonlySqlite, dbPath: string, provider: ProviderId): TokenRecord[] {
+async function readJsonMessages(
+  db: ReadonlySqlite,
+  dbPath: string,
+  provider: ProviderId,
+  add: (record: TokenRecord) => void
+): Promise<void> {
   const joinSession = hasTable(db, "session");
   const joinProject = joinSession && hasTable(db, "project");
-  const rows = db.all<MessageRow>(
-    `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}${joinProject ? ", p.worktree" : ""}
+  const sql = `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}${joinProject ? ", p.worktree" : ""}
        FROM message m
        ${joinSession ? "LEFT JOIN session s ON s.id = m.session_id" : ""}
-       ${joinProject ? "LEFT JOIN project p ON p.id = s.project_id" : ""}`
-  );
-
-  const records: TokenRecord[] = [];
-  for (const row of rows) {
+       ${joinProject ? "LEFT JOIN project p ON p.id = s.project_id" : ""}`;
+  await visitRows<MessageRow>(db, sql, (row) => {
     const msg = parseBlob<OpenCodeMessageData>(provider, row.id, row.data);
     const rec = openCodeMessageToRecord(msg, provider, dbPath, {
       id: row.id,
       timestamp: row.time_created,
       cwd: row.directory || row.worktree,
     });
-    if (rec) records.push(rec);
-  }
-  return records;
+    if (rec) add(rec);
+  });
 }
 
-function readFlatMessages(db: ReadonlySqlite, dbPath: string, provider: ProviderId): TokenRecord[] {
+async function readFlatMessages(
+  db: ReadonlySqlite,
+  dbPath: string,
+  provider: ProviderId
+): Promise<TokenRecord[]> {
   const sessionProjects = new Map<string, string>();
   if (hasTable(db, "sessions")) {
-    for (const s of db.all<FlatSessionRow>("SELECT id, title, path, cwd FROM sessions")) {
+    await visitRows<FlatSessionRow>(db, "SELECT id, title, path, cwd FROM sessions", (s) => {
       const project = s.path || s.cwd || s.title;
       if (project) sessionProjects.set(s.id, canonicalizeProjectName(project, provider));
-    }
+    });
   }
 
   const idColumn = hasColumn(db, "messages", "id") ? "id, " : "";
   const providerColumn = hasColumn(db, "messages", "provider_id") ? "provider_id, " : "";
-  const rows = db.all<FlatMessageRow>(
-    `SELECT ${idColumn}${providerColumn}model_id, input_tokens, output_tokens, reasoning_tokens, cache_read, cache_write, created_at, session_id
-       FROM messages WHERE role = 'assistant'`
-  );
-  return rows.map((row) =>
-    createRecord({
-      timestamp: row.created_at ?? undefined,
-      provider,
-      model: withServedBy(row.model_id || "unknown", row.provider_id),
-      project: (row.session_id && sessionProjects.get(row.session_id)) || provider,
-      sourceFile: dbPath,
-      apiCallId: row.id,
-      ...(row.id ? { threadKey: row.id } : {}),
-      inputTokens: row.input_tokens ?? 0,
-      outputTokens: row.output_tokens ?? 0,
-      reasoningTokens: row.reasoning_tokens ?? 0,
-      cacheReadTokens: row.cache_read ?? 0,
-      cacheWriteTokens: row.cache_write ?? 0,
-    })
-  );
+  const sql = `SELECT ${idColumn}${providerColumn}model_id, input_tokens, output_tokens, reasoning_tokens, cache_read, cache_write, created_at, session_id
+       FROM messages WHERE role = 'assistant'`;
+  const records: TokenRecord[] = [];
+  await visitRows<FlatMessageRow>(db, sql, (row) => {
+    records.push(
+      createRecord({
+        timestamp: row.created_at ?? undefined,
+        provider,
+        model: withServedBy(row.model_id || "unknown", row.provider_id),
+        project: (row.session_id && sessionProjects.get(row.session_id)) || provider,
+        sourceFile: dbPath,
+        apiCallId: row.id,
+        ...(row.id ? { threadKey: row.id } : {}),
+        inputTokens: row.input_tokens ?? 0,
+        outputTokens: row.output_tokens ?? 0,
+        reasoningTokens: row.reasoning_tokens ?? 0,
+        cacheReadTokens: row.cache_read ?? 0,
+        cacheWriteTokens: row.cache_write ?? 0,
+      })
+    );
+  });
+  return records;
 }

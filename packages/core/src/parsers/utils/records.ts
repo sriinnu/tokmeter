@@ -166,6 +166,15 @@ function mergeUsageProvenance(
   };
 }
 
+/** Isolate cached SQLite rows before pricing updates cost and usage in place. */
+export function cloneRecords(records: TokenRecord[]): TokenRecord[] {
+  return records.map((r) => {
+    const usage = r.usage && { ...r.usage };
+    if (usage?.notes) usage.notes = [...usage.notes];
+    return { ...r, usage };
+  });
+}
+
 /** Per-file creation times, read once per file. */
 const fallbackTimes = new Map<string, number>();
 const FALLBACK_TIMES_MAX = 20_000;

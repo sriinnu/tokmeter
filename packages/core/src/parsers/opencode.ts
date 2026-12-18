@@ -12,9 +12,9 @@
 
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
 import {
+  OpenCodeDatabase,
   type OpenCodeMessageData,
   openCodeMessageToRecord,
-  readOpenCodeDb,
 } from "./opencode-db.js";
 import {
   expandHome,
@@ -22,12 +22,12 @@ import {
   fileMtimeWithWal,
   filterFilesByMtime,
   findFiles,
-  openReadonlySqlite,
   readJsonFile,
 } from "./utils.js";
 
 export class OpenCodeParser implements SessionParser {
   readonly providerId = "opencode" as const;
+  private readonly database = new OpenCodeDatabase(this.providerId);
 
   /** Paths this parser reads; restore validates archive paths against them. */
   sessionRoots(homeDir: string): string[] {
@@ -54,19 +54,13 @@ export class OpenCodeParser implements SessionParser {
       records.push(rec);
     };
 
-    // bun:sqlite under Bun; node:sqlite, then better-sqlite3, under Node.
     if (
       (await fileExists(dbPath)) &&
       (opts?.modifiedSinceMs === undefined ||
         (await fileMtimeWithWal(dbPath)) >= opts.modifiedSinceMs)
     ) {
       try {
-        const db = await openReadonlySqlite(dbPath);
-        try {
-          for (const rec of readOpenCodeDb(db, dbPath, "opencode")) add(rec);
-        } finally {
-          db.close();
-        }
+        for (const rec of await this.database.read(dbPath)) add(rec);
       } catch (error) {
         opts?.onWarning?.(
           `opencode: failed read of ${dbPath}: ${error instanceof Error ? error.message : error}`,

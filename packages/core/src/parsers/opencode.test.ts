@@ -7,13 +7,23 @@
  * on this schema, so every DB-era message was silently dropped.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execSql } from "../test-sqlite.js";
 import { KiloCliParser } from "./kilo-cli.js";
 import { OpenCodeParser } from "./opencode.js";
+import { openReadonlySqlite, visitRows } from "./utils.js";
 
 let home: string;
 
@@ -56,7 +66,104 @@ const assistant = (id: string, extra: object = {}) => ({
   ...extra,
 });
 
+function openCodePath() {
+  const dir = join(home, ".local/share/opencode");
+  mkdirSync(dir, { recursive: true });
+  return join(dir, "opencode.db");
+}
+
 describe("OpenCodeParser", () => {
+  it("services queued work between slices without restarting the SQL statement", async () => {
+    const path = join(home, "opencode.db");
+    const writer = new DatabaseSync(path);
+    writer.exec(
+      "PRAGMA journal_mode=WAL; CREATE TABLE message (id INTEGER PRIMARY KEY); INSERT INTO message VALUES (1), (2);"
+    );
+    const reader = await openReadonlySqlite(path);
+    const events: (string | number)[] = [];
+    let queued: NodeJS.Immediate | undefined;
+    let ms = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => ms);
+    try {
+      await visitRows<{ id: number }>(reader, "SELECT id FROM message ORDER BY id", ({ id }) => {
+        events.push(id);
+        if (id === 1) {
+          queued = setImmediate(() => {
+            writer.exec("INSERT INTO message VALUES (3)");
+            events.push("commit");
+          });
+          ms += 100;
+        }
+      });
+      expect(events).toEqual([1, "commit", 2]);
+      expect(reader.get<{ count: number }>("SELECT COUNT(*) AS count FROM message")?.count).toBe(3);
+    } finally {
+      clearImmediate(queued);
+      clock.mockRestore();
+      reader.close();
+      writer.close();
+    }
+  });
+
+  it("reuses unchanged reads, isolates mutable prices and sees commits still in the WAL", async () => {
+    const path = openCodePath();
+    seedDb(path, [{ id: "m", session: "s1", data: assistant("m", { cost: 0.1 }) }]);
+    const writer = new DatabaseSync(path);
+    const parser = new OpenCodeParser();
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    try {
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+      const update = writer.prepare("UPDATE message SET data = ?");
+      update.run(JSON.stringify(assistant("m", { cost: 0.2 })));
+      const first = await parser.scan(home);
+      expect(first[0].cost).toBe(0.2);
+      first[0].cost = 99;
+      if (first[0].usage) {
+        first[0].usage.cost = "calculated";
+        first[0].usage.notes?.push("changed after reading");
+      }
+      prepare.mockClear();
+      const next = await parser.scan(home);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(next[0]).toMatchObject({ cost: 0.2, usage: { cost: "direct" } });
+      expect(next[0].usage?.notes ?? []).not.toContain("changed after reading");
+      const before = statSync(path);
+      update.run(JSON.stringify(assistant("m", { cost: 0.3 })));
+      expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
+      expect((await parser.scan(home))[0].cost).toBe(0.3);
+    } finally {
+      prepare.mockRestore();
+      writer.close();
+    }
+  });
+
+  it("drops a cached read when a same-size database is replaced with the same mtime", async () => {
+    const path = openCodePath();
+    const parser = new OpenCodeParser();
+    const replacement = `${path}.new`;
+    for (const id of ["a", "b"]) {
+      seedDb(replacement, [{ id, session: "s1", data: assistant(id) }]);
+      utimesSync(replacement, 1700000000, 1700000000);
+      renameSync(replacement, path);
+      expect((await parser.scan(home)).map((r) => r.apiCallId)).toEqual([id]);
+    }
+  });
+
+  it("reports a broken read instead of returning or caching partial usage, then retries", async () => {
+    const path = openCodePath();
+    seedDb(path, [{ id: "ok", session: "s1", data: assistant("ok") }]);
+    const parser = new OpenCodeParser();
+    expect(await parser.scan(home)).toHaveLength(1);
+    execSql(path, "INSERT INTO message VALUES ('bad', 's1', 1, 1, '{')");
+    const onWarning = vi.fn();
+    expect(await parser.scan(home, { onWarning })).toEqual([]);
+    expect(await parser.scan(home, { onWarning })).toEqual([]);
+    expect(onWarning).toHaveBeenCalledTimes(2);
+    expect(onWarning.mock.calls[0][0]).toContain("Malformed opencode message bad");
+    execSql(path, "DELETE FROM message WHERE id='bad'");
+    expect(await parser.scan(home)).toHaveLength(1);
+  });
+
   it("reads assistant messages from the current message.data schema", async () => {
     const dir = join(home, ".local/share/opencode");
     mkdirSync(dir, { recursive: true });
@@ -126,7 +233,7 @@ describe("OpenCodeParser", () => {
     seedDb(dbPath, [{ id: "msg_old", session: "s1", data: assistant("msg_old") }]);
     // Shape copied from a live OpenCode install: model nested, no role/path,
     // role carried by the `type` column.
-    const v2 = (id: string, model: string, provider: string) => ({
+    const v2 = (model: string, provider: string) => ({
       time: { created: 1790000002000, completed: 1790000003000 },
       agent: "build",
       model: { id: model, providerID: provider, variant: "default" },
@@ -136,7 +243,7 @@ describe("OpenCodeParser", () => {
     });
     const rows: Array<[string, string, string, object]> = [
       ["msg_old", "s2", "assistant", assistant("msg_old")],
-      ["msg_new", "s2", "assistant", v2("msg_new", "gemini-4-carbon", "google")],
+      ["msg_new", "s2", "assistant", v2("gemini-4-carbon", "google")],
       ["msg_user", "s2", "user", { time: { created: 1790000001000 } }],
     ];
     execSql(
