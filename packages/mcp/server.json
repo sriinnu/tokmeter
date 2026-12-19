@@ -8,13 +8,13 @@
     "url": "https://github.com/sriinnu/tokmeter",
     "source": "github"
   },
-  "version": "1.29.2",
+  "version": "1.29.3",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sriinnu/tokmeter-mcp",
-      "version": "1.29.2",
+      "version": "1.29.3",
       "transport": {
         "type": "stdio"
       },
