@@ -7,6 +7,7 @@ import { setImmediate } from "node:timers/promises";
 
 /** Minimal read-only SQLite handle shared by the available runtime drivers. */
 export interface ReadonlySqlite {
+  beginRead(): void;
   iterate<T>(sql: string): Iterable<T>;
   get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T | undefined;
   all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T[];
@@ -94,6 +95,9 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
       const { Database } = await import("bun:sqlite");
       const db = new Database(path, { readonly: true });
       return withBusyTimeout({
+        beginRead: () => {
+          db.exec("BEGIN");
+        },
         get: (sql, ...params) => db.query(sql).get(...params) as never,
         all: (sql, ...params) => db.query(sql).all(...params) as never,
         iterate: (sql) => {
@@ -113,6 +117,7 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
         path: string,
         opts: { readOnly: boolean }
       ) => {
+        exec(sql: string): void;
         prepare(sql: string): {
           get(...p: unknown[]): unknown;
           all(...p: unknown[]): unknown[];
@@ -134,6 +139,9 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
     try {
       const db = new BuiltinDatabaseSync(path, { readOnly: true });
       return withBusyTimeout({
+        beginRead: () => {
+          db.exec("BEGIN");
+        },
         get: (sql, ...params) => db.prepare(sql).get(...params) as never,
         all: (sql, ...params) => db.prepare(sql).all(...params) as never,
         iterate: (sql) => {
@@ -153,6 +161,9 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
     const { default: Database } = await import("better-sqlite3");
     const db = new Database(path, { readonly: true });
     return withBusyTimeout({
+      beginRead: () => {
+        db.exec("BEGIN");
+      },
       get: (sql, ...params) => db.prepare(sql).get(...params),
       all: (sql, ...params) => db.prepare(sql).all(...params),
       iterate: (sql) => db.prepare(sql).iterate(),

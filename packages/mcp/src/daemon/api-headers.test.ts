@@ -35,6 +35,9 @@ test("every HTTP response carries both API version headers and exposes both to b
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
   }));
   vi.doMock("@sriinnu/tokmeter", () => ({
+    getReaderMetrics: () => ({}),
+    readCoverageReports: async () => [],
+    relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
     localDateKey: () => "2026-09-08",
     pollAntigravityLiveStatus: vi.fn(),
@@ -127,6 +130,8 @@ test("every HTTP response carries both API version headers and exposes both to b
     return { status, body };
   };
   expect((await request("GET", "/api/ready")).status).toBe(200);
+  expect(JSON.parse((await request("GET", "/api/ready")).body)).toHaveProperty("liveScanned");
+  expect((await request("GET", "/api/diagnostics")).status).toBe(401);
   expect((await request("GET", "/api/live")).status).toBe(401);
   expect((await request("GET", "/api/summary")).status).toBe(401);
   expect((await request("POST", "/api/rescan")).status).toBe(401);
@@ -135,6 +140,14 @@ test("every HTTP response carries both API version headers and exposes both to b
   for (const route of ["/api/cleanup/preview", "/api/cleanup/execute", "/api/restore"]) {
     expect((await request("POST", route, `Bearer ${token}`)).status, route).toBe(404);
   }
+  const diagnostics = await request("GET", "/api/diagnostics", `Bearer ${token}`);
+  expect(diagnostics.status).toBe(200);
+  expect(JSON.parse(diagnostics.body)).toMatchObject({
+    relay: {},
+    coverage: [],
+    readers: { cumulative: {} },
+    refresh: { durationMs: { p95: expect.anything() } },
+  });
   const live = await request("GET", "/api/live", `Bearer ${token}`);
   expect(live.status, errors.join("\n")).toBe(200);
   expect(JSON.parse(live.body)).toHaveProperty("aggregated");

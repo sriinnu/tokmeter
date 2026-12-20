@@ -330,7 +330,7 @@ struct HubSidebar: View {
         if let burn = loader.statbarSignals?.burnRate.costPerHour, burn >= 0.01 {
             facts.append("Burn " + Fmt.costPerHour(burn))
         }
-        if let cache = loader.statbarSignals?.cacheHitToday.canonicalRate, cache > 0 {
+        if let today = loader.statbarSignals?.cacheHitToday, today.measured, let cache = today.canonicalRate {
             facts.append("Cache \(Int((cache * 100).rounded()))%")
         }
         return facts
@@ -390,7 +390,7 @@ struct HubSidebar: View {
                             tint: theme.burnRateColor(burn)
                         )
                     }
-                    if let cache = loader.statbarSignals?.cacheHitToday.canonicalRate, cache > 0 {
+                    if let today = loader.statbarSignals?.cacheHitToday, today.measured, let cache = today.canonicalRate {
                         miniPill(
                             icon: "bolt.horizontal.fill",
                             text: "\(Int((cache * 100).rounded()))%",

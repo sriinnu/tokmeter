@@ -23,8 +23,13 @@ import {
   priceCardsFor,
   priceWithCard,
 } from "./day-prices.js";
+import { saveRateSnapshot } from "./price-snapshots.js";
 import { costFromCard, type PriceCard, PricingService, ratesAt } from "./pricing.js";
-import { backfillProviderIntoRelay, rebuildRecentWindow } from "./relay-loader.js";
+import {
+  backfillProviderIntoRelay,
+  rebuildRecentWindow,
+  refreshFromRelay,
+} from "./relay-loader.js";
 import type { ScanContext } from "./scan-pipeline.js";
 import type { ScanWarning, TokenRecord } from "./types.js";
 
@@ -116,6 +121,14 @@ describe("rebuilds bill a sealed day at its own prices", () => {
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
 
+  test("a restart after midnight bills an unsealed day from its live snapshot", async () => {
+    saveRateSnapshot(home, DAY_KEY, { "gpt-5": { card: card(2), source: "kosha-exact" } });
+    kosha.cards["gpt-5"] = card(9);
+    writeRollout(home, "gpt-5", [M]);
+    const state = await refreshFromRelay(ctx, REF, [], false);
+    expect(state.aggregates.get(DAY_KEY)?.cost).toBeCloseTo(2, 10);
+    expect(readDayFile(home, DAY_KEY)?.prices?.["gpt-5"]?.card.inputPerMillion).toBe(2);
+  });
   test("a grown day is billed at the card it sealed with, not today's rate", async () => {
     // Sealed at $2/M with 1M tokens; kosha has since moved to $5/M; raw shows 2M.
     writeDayFile(

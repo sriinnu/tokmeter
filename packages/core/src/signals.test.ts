@@ -120,6 +120,22 @@ describe("computeStatbarSignals", () => {
     expect(s.cacheHitToday.totalInputTokens).toBe(1200);
   });
 
+  test("context growth needs the same conversation and stops at compaction", () => {
+    const first = r({ timestamp: now - 5 * MIN, inputTokens: 10 });
+    const last = r({ timestamp: now, inputTokens: 5000 });
+    expect(computeStatbarSignals([first, last], now).contextPressure.dragTokens).toBe(0);
+    const turns = [
+      { ...first, threadKey: "one" },
+      { ...last, threadKey: "one" },
+    ];
+    expect(computeStatbarSignals(turns, now).contextPressure.dragTokens).toBe(4990);
+    expect(
+      computeStatbarSignals(
+        [...turns, { ...first, kind: "compaction", threadKey: "one", timestamp: now - MIN }],
+        now
+      ).contextPressure.dragTokens
+    ).toBe(0);
+  });
   test("project context today ranks projects by fresh input and drag pressure", () => {
     const records = [
       r({

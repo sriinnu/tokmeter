@@ -1,3 +1,17 @@
+import { cacheEconomics } from "./cache-economics.js";
+import { preloadRecordCache, saveRecordCacheAsync } from "./parsers/utils/record-cache.js";
+import { readRateSnapshot, saveRateSnapshot } from "./price-snapshots.js";
+import {
+  addLateReceipts,
+  changeDay,
+  keysByDay,
+  lateDates,
+  losesKnownUsage,
+  markRelay,
+  rememberReceipts,
+  storeProof,
+} from "./relay-integrity.js";
+import { reconcileResponseRecords } from "./response-identity.js";
 /**
  * @sriinnu/tokmeter-core — Main TokmeterCore class.
  *
@@ -27,7 +41,6 @@ import {
   loadAggregates,
   readDayFile,
   sealRolledOverDay,
-  writeDayFile,
 } from "./aggregates-store.js";
 import { filterByDate, filterByProject, filterByProvider } from "./aggregator.js";
 import { type AliasMap, loadAliases } from "./alias-service.js";
@@ -63,6 +76,7 @@ import {
   enrichCosts,
   markPricingSkipped,
   resetCalculatedCosts,
+  toErrorMessage,
   type UnpricedTracker,
 } from "./pricing-enrichment.js";
 import {
@@ -235,6 +249,7 @@ export class TokmeterCore {
       pricing: this.pricing,
       skipPricing: this.skipPricing,
       parsers: this.parsers,
+      sealedPrices: (date) => this.aggregates.get(date)?.prices,
     };
   }
 
@@ -251,7 +266,7 @@ export class TokmeterCore {
 
   private async scanUnlocked(options?: ScanOptions): Promise<TokenRecord[]> {
     this.reloadAliases();
-
+    await preloadRecordCache(this.homeDir);
     const referenceTimestamp = Date.now();
     const historyWarnings: ScanWarning[] = [];
     const todayWarnings: ScanWarning[] = [];
@@ -354,7 +369,7 @@ export class TokmeterCore {
       const latestKoshaMtime = this.pricing.getRegistryMtime();
       if (latestKoshaMtime > 0) setCachedKoshaMtime(latestKoshaMtime, this.homeDir);
       setCachedOverridesMtime(this.pricing.getOverridesMtime(), this.homeDir);
-      saveRecordCacheToDisk(this.homeDir, { force: true });
+      await saveRecordCacheAsync(this.homeDir, { force: true });
     }
 
     // recentRecords accumulates FORWARD — it is never re-derived from a raw
@@ -540,7 +555,7 @@ export class TokmeterCore {
       const mtime = this.pricing.getRegistryMtime();
       if (mtime > 0) setCachedKoshaMtime(mtime, this.homeDir);
       setCachedOverridesMtime(this.pricing.getOverridesMtime(), this.homeDir);
-      saveRecordCacheToDisk(this.homeDir, { force: true });
+      await saveRecordCacheAsync(this.homeDir, { force: true });
     }
 
     const todayUnpriced: UnpricedTracker = this.skipPricing
@@ -604,9 +619,20 @@ export class TokmeterCore {
     if (this.skipPricing || !acc || acc.isEmpty()) return;
     try {
       const models = Object.keys(acc.toAggregate().models);
-      this.lastPricedCards = { date: acc.date, prices: await priceCardsFor(models, this.pricing) };
+      const prices = await priceCardsFor(models, this.pricing);
+      if (
+        this.lastPricedCards?.date === acc.date &&
+        JSON.stringify(this.lastPricedCards.prices) === JSON.stringify(prices)
+      )
+        return;
+      saveRateSnapshot(this.homeDir, acc.date, prices);
+      this.lastPricedCards = { date: acc.date, prices };
     } catch {
-      /* keep the previous capture; a seal falls back to no cards */
+      this.scanMeta.warnings.push({
+        scope: "cache",
+        message:
+          "Could not persist rates for " + acc.date + ". Keeping the previous price snapshot.",
+      });
     }
   }
 
@@ -667,6 +693,7 @@ export class TokmeterCore {
     const prev = this.todayAccumulator;
     if (!prev || this.skipPricing) return undefined;
     if (prev.date >= localDateKey(referenceTimestamp)) return undefined;
+    if (this.lastPricedCards?.date === prev.date) return this.lastPricedCards.prices;
     if (koshaChanged) {
       // The registry moved since the outgoing day was last priced, so the
       // current cards can't vouch for its costs — but the cards captured at
@@ -782,6 +809,7 @@ export class TokmeterCore {
             if (missingModels.size > 0) {
               try {
                 const extra = await priceCardsFor(missingModels, this.pricing);
+                for (const price of Object.values(extra)) price.estimated = true;
                 held.prices = { ...held.prices, ...extra };
               } catch {
                 /* keep existing held cards; straggler cost is already calculated */
@@ -790,14 +818,26 @@ export class TokmeterCore {
           }
         }
       }
-      const records = [...recentForDate, ...stragglersForDate];
+      const records = reconcileResponseRecords([...recentForDate, ...stragglersForDate]);
       const derived = aggregateRecordsByDay(records).find((d) => d.date === date);
       const ran = held.acc.toAggregate();
       const day = new DailyAccumulator(date);
       // Grow-only: a day held past the recent window keeps only its late
       // records in memory, and those alone would seal it short.
-      day.hydrate(derived && derived.totalTokens >= ran.totalTokens ? derived : ran);
+      const useDerived =
+        derived && derived.totalTokens >= ran.totalTokens && !losesKnownUsage(ran, derived);
+      day.hydrate(useDerived ? derived : ran);
+      if (derived && !useDerived && losesKnownUsage(derived, ran)) {
+        markRelay(this.homeDir, date, "conflict");
+        warnings.push({
+          scope: "history",
+          message: `Incompatible rollover records for ${date}. Kept the prior day in memory for reconciliation.`,
+        });
+        this.aggregates.set(date, ran);
+        continue;
+      }
       if (!canSeal(date)) {
+        markRelay(this.homeDir, date, "blocked");
         // A fault may hide some of this day's records. Holding the seal used
         // to hold today too: the accumulator stayed on the outgoing day, so
         // "today" read yesterday's numbers and today's usage went uncounted
@@ -806,7 +846,22 @@ export class TokmeterCore {
         this.aggregates.set(date, day.toAggregate());
         continue;
       }
-      const sealed = sealRolledOverDay(this.homeDir, day, todayKey, held.prices);
+      let sealed: DailyAggregate | null;
+      try {
+        if (!day.isEmpty()) markRelay(this.homeDir, date, "pending");
+        const written = sealRolledOverDay(this.homeDir, day, todayKey, held.prices);
+        sealed = written ?? readDayFile(this.homeDir, date);
+        if (written && useDerived)
+          storeProof(this.homeDir, written, keysByDay(records).get(date) ?? new Map());
+        markRelay(this.homeDir, date, undefined);
+      } catch (error) {
+        this.aggregates.set(date, day.toAggregate());
+        warnings.push({
+          scope: "cache",
+          message: `Could not seal ${date}, will retry: ${toErrorMessage(error)}`,
+        });
+        continue;
+      }
       if (sealed) {
         this.aggregates.set(sealed.date, sealed);
         sealedNow.push(sealed.date);
@@ -816,6 +871,37 @@ export class TokmeterCore {
       this.heldSeals.delete(date);
     }
 
+    for (const date of lateDates(this.homeDir, this.aggregates, stragglers)) {
+      if (this.heldSeals.has(date)) continue;
+      try {
+        const existing = this.aggregates.get(date);
+        const updated =
+          existing && canSeal(date)
+            ? addLateReceipts(this.homeDir, existing, stragglers, this.skipPricing)
+            : undefined;
+        if (updated) {
+          this.aggregates.set(date, updated);
+          warnings.push({
+            scope: "history",
+            notice: true,
+            message: `Added ${updated.recordCount - existing!.recordCount} confirmed late responses for ${date}. Original retained.`,
+          });
+          continue;
+        }
+        markRelay(this.homeDir, date, "late");
+      } catch (error) {
+        warnings.push({
+          scope: "cache",
+          message: `Retained ${date} after a reconciliation failure: ${toErrorMessage(error)}`,
+        });
+        continue;
+      }
+      warnings.push({
+        scope: "today",
+        notice: true,
+        message: `Late usage detected for ${date}. Sealed totals preserved for review.`,
+      });
+    }
     // Never let a day live in BOTH the sealed-aggregates map and the live
     // accumulator: if the wall clock steps backward across midnight (NTP step,
     // VM snapshot restore, suspend/resume, manual set) todayKey can equal a
@@ -833,6 +919,17 @@ export class TokmeterCore {
   }
 
   // ─── Read API — delegators to aggregate-consumers + signals ──────────────
+
+  getCacheEconomics(records: readonly TokenRecord[]) {
+    return cacheEconomics(records, (r) => {
+      const date = localDateKey(r.timestamp);
+      return (
+        this.lastPricedCards?.date === date
+          ? this.lastPricedCards.prices
+          : this.aggregates.get(date)?.prices
+      )?.[r.model];
+    });
+  }
 
   getDailyAggregates(): DailyAggregate[] {
     return [...this.aggregates.values()].sort((a, b) =>
@@ -962,6 +1059,7 @@ export class TokmeterCore {
         continue; // never overwrite a quarantined day file
       }
 
+      const retainedRates = existing?.prices ?? readRateSnapshot(this.homeDir, date);
       const diskForDate = allRaw
         .filter((r) => localDateKey(r.timestamp) === date)
         .map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
@@ -973,7 +1071,7 @@ export class TokmeterCore {
           "history",
           warnings,
           undefined,
-          (r) => existing?.prices?.[r.model]?.card
+          (r) => retainedRates?.[r.model]?.card
         );
       } else if (this.skipPricing) {
         markPricingSkipped(diskForDate);
@@ -989,12 +1087,13 @@ export class TokmeterCore {
       if (!hasAgedOutProvider) {
         if (!this.skipPricing) {
           try {
-            await attachDayPrices(fromDisk, this.pricing, existing?.prices);
+            await attachDayPrices(fromDisk, this.pricing, retainedRates);
           } catch {
             if (existing?.prices) fromDisk.prices = existing.prices;
           }
         }
-        writeDayFile(this.homeDir, fromDisk);
+        rememberReceipts(fromDisk, keysByDay(diskForDate).get(date) ?? new Map());
+        changeDay(this.homeDir, date, existing, fromDisk);
         this.aggregates.set(date, fromDisk);
       } else if (existing) {
         const newlyAdded = diskForDate.filter(
@@ -1012,7 +1111,8 @@ export class TokmeterCore {
           }
         }
         const merged = mergeDailyAggregate(existing, deltaNew);
-        writeDayFile(this.homeDir, merged);
+        rememberReceipts(merged, keysByDay(newlyAdded).get(date) ?? new Map());
+        changeDay(this.homeDir, date, existing, merged, { additive: true });
         this.aggregates.set(date, merged);
       }
     }

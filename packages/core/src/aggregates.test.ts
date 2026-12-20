@@ -56,12 +56,34 @@ describe("aggregateRecordsByDay — single pass roll-up", () => {
     }
   );
 
-  test("retains content deduplication for legacy messages without IDs and Codex fork copies", () => {
+  test("retains content deduplication for legacy messages but preserves distinct Codex ids", () => {
     const timestamp = ts("2026-05-22");
     const legacy = r({ timestamp, provider: "opencode", inputTokens: 10 });
     const fork = r({ timestamp, provider: "codex", inputTokens: 10, apiCallId: "a" });
     const [day] = aggregateRecordsByDay([legacy, { ...legacy }, fork, { ...fork, apiCallId: "b" }]);
-    expect(day).toMatchObject({ recordCount: 2, totalTokens: 20 });
+    expect(day).toMatchObject({ recordCount: 3, totalTokens: 30 });
+  });
+
+  test("reconciles one response with partial bucket updates by maxima", () => {
+    const timestamp = ts("2026-05-22");
+    const base = r({
+      timestamp,
+      provider: "claude-code",
+      apiCallId: "response-1",
+      inputTokens: 28,
+      outputTokens: 4,
+    });
+    const [day] = aggregateRecordsByDay([
+      base,
+      { ...base, inputTokens: 20, outputTokens: 9, cacheReadTokens: 11 },
+    ]);
+    expect(day).toMatchObject({
+      recordCount: 1,
+      inputTokens: 28,
+      outputTokens: 9,
+      cacheReadTokens: 11,
+      totalTokens: 48,
+    });
   });
 
   test("empty input → empty output", () => {

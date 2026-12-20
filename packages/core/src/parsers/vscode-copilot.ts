@@ -28,6 +28,7 @@ import {
   getCachedRecords,
   getConfiguredProviderPaths,
   readJsonFile,
+  recordReaderBytes,
   setCachedRecords,
   vscodeFamilyUserDirs,
 } from "./utils.js";
@@ -247,15 +248,24 @@ async function cachedSessionRecords(
   parse: () => Promise<TokenRecord[]>,
   homeDir: string
 ): Promise<TokenRecord[]> {
-  const cached = await getCachedRecords(file, homeDir);
+  const cached = await getCachedRecords(file, homeDir, "vscode-copilot");
   if (cached.hit) return cached.records;
-  let before: { mtimeMs: number; sizeBytes: number } | undefined;
+  let before:
+    | { mtimeMs: number; sizeBytes: number; dev: number; ino: number; ctimeMs: number }
+    | undefined;
   try {
     const s = await stat(file);
-    before = { mtimeMs: s.mtimeMs, sizeBytes: s.size };
+    before = {
+      mtimeMs: s.mtimeMs,
+      sizeBytes: s.size,
+      dev: s.dev,
+      ino: s.ino,
+      ctimeMs: s.ctimeMs,
+    };
   } catch {}
   const records = await parse();
-  if (before) await setCachedRecords(file, records, before, homeDir);
+  if (before) recordReaderBytes("vscode-copilot", before.sizeBytes);
+  if (before) await setCachedRecords(file, records, before, homeDir, "vscode-copilot");
   return records;
 }
 

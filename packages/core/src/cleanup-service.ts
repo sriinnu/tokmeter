@@ -1,3 +1,4 @@
+import { changeDay } from "./relay-integrity.js";
 /**
  * @sriinnu/tokmeter-core — CleanupService.
  *
@@ -29,7 +30,7 @@ import {
 import { homedir, platform, tmpdir, userInfo } from "node:os";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { aggregateRecordsByDay, subtractDailyAggregate } from "./aggregates.js";
-import { deleteDayFile, readDayFile, writeDayFile } from "./aggregates-store.js";
+import { readDayFile } from "./aggregates-store.js";
 import { filterByDate, filterByProject, filterByProvider } from "./aggregator.js";
 import { type AliasMap, loadAliases, saveAliases } from "./alias-service.js";
 import { getCleaners } from "./cleaners/index.js";
@@ -498,8 +499,7 @@ export class CleanupService {
       const [delta] = aggregateRecordsByDay(pricedForDay);
       if (!delta) continue;
       const updated = subtractDailyAggregate(existing, delta);
-      if (updated === null) deleteDayFile(this.homeDir, date);
-      else writeDayFile(this.homeDir, updated);
+      changeDay(this.homeDir, date, existing, updated, { allowRemoval: true });
       affectedPastDates.push(date);
     }
 

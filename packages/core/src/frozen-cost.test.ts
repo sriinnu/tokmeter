@@ -76,7 +76,8 @@ test("upgrading pricing expires only the old rate stamp and reuses parsed record
     const records = [rec(REF - DAY, 1), rec(REF, 2)];
     const path = join(home, "session");
     const file = join(".cache", "tokmeter", "scan-cache.json");
-    await setCachedRecords(path, records, { mtimeMs: 1, sizeBytes: 2 }, home);
+    writeFileSync(path, "{}", "utf8");
+    await setCachedRecords(path, records, undefined, home);
     setCachedKoshaMtime(1000, home);
     saveRecordCacheToDisk(home, { force: true });
     const cache = JSON.parse(readFileSync(join(home, file), "utf8"));

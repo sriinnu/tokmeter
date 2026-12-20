@@ -416,6 +416,11 @@ struct BurnRate: Codable, Equatable {
 }
 
 struct CacheHitToday: Codable, Equatable {
+    var hasCacheTelemetry: Bool? = nil
+    var measured: Bool {
+        let activity = cacheReadTokens + (cacheWriteTokens ?? 0)
+        return (hasCacheTelemetry ?? (activity > 0)) && (activity + inputTokens > 0)
+    }
     /// 0…1 — legacy read share: cacheRead / (input + cacheRead).
     let rate: Double
     /// 0…1 — cache reads divided by canonical total input today.

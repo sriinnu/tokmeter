@@ -3,6 +3,26 @@ export class RefreshCoordinator<T> {
   private flight: { full: boolean; promise: Promise<T> } | null = null;
   private queuedFull: Promise<T> | null = null;
 
+  private samples: { durationMs: number; waitMs: number; full: boolean; failed: boolean }[] = [];
+  diagnostics() {
+    const summarize = (values: number[]) => {
+      values.sort((a, b) => a - b);
+      return {
+        p50: values[Math.ceil(values.length * 0.5) - 1] ?? null,
+        p95: values[Math.ceil(values.length * 0.95) - 1] ?? null,
+      };
+    };
+    return {
+      busy: this.busy,
+      queuedFull: !!this.queuedFull,
+      samples: this.samples.length,
+      failed: this.samples.filter((s) => s.failed).length,
+      durationMs: summarize(this.samples.map((s) => s.durationMs)),
+      queueWaitMs: summarize(this.samples.map((s) => s.waitMs)),
+      last: this.samples.at(-1) ?? null,
+    };
+  }
+
   constructor(private readonly refresh: (full: boolean) => Promise<T>) {}
 
   get busy(): boolean {
@@ -16,7 +36,10 @@ export class RefreshCoordinator<T> {
     if (this.queuedFull) return this.queuedFull;
     if (this.flight) {
       if (!full || this.flight.full) return this.flight.promise;
-      const queued = this.flight.promise.catch(() => undefined).then(() => this.start(true));
+      const requested = performance.now();
+      const queued = this.flight.promise
+        .catch(() => undefined)
+        .then(() => this.start(true, requested));
       const result = queued.finally(() => {
         if (this.queuedFull === result) this.queuedFull = null;
       });
@@ -37,10 +60,23 @@ export class RefreshCoordinator<T> {
     return current;
   }
 
-  private start(full: boolean): Promise<T> {
+  private start(full: boolean, requested = performance.now()): Promise<T> {
+    const started = performance.now();
+    let failed = false;
     const promise = Promise.resolve()
       .then(() => this.refresh(full))
+      .catch((error) => {
+        failed = true;
+        throw error;
+      })
       .finally(() => {
+        this.samples.push({
+          full,
+          failed,
+          waitMs: Math.round(started - requested),
+          durationMs: Math.round(performance.now() - started),
+        });
+        if (this.samples.length > 128) this.samples.shift();
         if (this.flight?.promise === promise) this.flight = null;
       });
     this.flight = { full, promise };

@@ -10,11 +10,15 @@ import {
 } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
+  getReaderMetrics,
   localDateKey,
   pollAntigravityLiveStatus,
   type QuotaWindow,
+  readCoverageReports,
   refreshKoshaRegistry,
+  relayIssues,
   TokmeterCore,
   type TokmeterSummary,
 } from "@sriinnu/tokmeter";
@@ -130,7 +134,27 @@ function isLiveScanned(): boolean {
   return Boolean(_httpCore && !_httpCore.hydratedOnly);
 }
 
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+type Readers = ReturnType<typeof getReaderMetrics>;
+let lastReaders: { kind: "full" | "today"; providers: Readers } | null = null;
+function delta(before: Readers, after: Readers) {
+  for (const [provider, values] of Object.entries(after)) {
+    for (const k of Object.keys(values) as (keyof typeof values)[])
+      values[k] -= before[provider]?.[k] ?? 0;
+  }
+  return after;
+}
+function freshness() {
+  return {
+    liveScanned: isLiveScanned(),
+    snapshotAgeMs: _httpCore ? Math.max(0, Date.now() - _httpCore.ts) : null,
+    lastSuccessfulLiveScanAt: isLiveScanned() ? _httpCore?.ts : null,
+    lastRefreshFailed: !!_lastRefreshFailure,
+  };
+}
 const coreRefresh = new RefreshCoordinator<TokmeterCore>(async (full) => {
+  const kind = full || !_httpCore ? "full" : "today";
+  const before = getReaderMetrics();
   const wasLiveScanned = _hasCompletedLiveScan;
   const startedAt = Date.now();
   try {
@@ -143,6 +167,7 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>(async (full) => {
       core = new TokmeterCore();
       await core.scan();
     }
+    lastReaders = { kind, providers: delta(before, getReaderMetrics()) };
     const finishedAt = Date.now();
     const todayKey = localDateKey(finishedAt);
     _httpCore = {
@@ -248,6 +273,9 @@ export function flushHttpCoreRecordCache(): void {
 }
 
 export function closeHttpApi(): void {
+  loopDelay.disable();
+  loopDelay.reset();
+  lastReaders = null;
   _onCoreEvent = null;
   _lastCompletedLocalDate = null;
   _hasCompletedLiveScan = false;
@@ -305,6 +333,7 @@ export interface HttpApiHandlers {
 }
 
 export function startHttpApi(handlers: HttpApiHandlers): void {
+  loopDelay.enable();
   _onCoreEvent = handlers.onCoreEvent ?? null;
   httpServer = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     setCorsHeaders(req, res);
@@ -343,6 +372,29 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             ready: _httpCoreReady,
             warming: coreRefresh.busy,
             apiVersion: API_VERSION,
+            ...freshness(),
+          });
+          return;
+        }
+        if (pathname === "/api/diagnostics") {
+          const home = _httpCore?.core.getHomeDir?.() ?? homedir();
+          const reports = await readCoverageReports(home, 7);
+          json(res, {
+            ready: _httpCoreReady,
+            ...freshness(),
+            refresh: coreRefresh.diagnostics(),
+            eventLoopDelayMs: loopDelay.count
+              ? { p50: loopDelay.percentile(50) / 1e6, p95: loopDelay.percentile(95) / 1e6 }
+              : null,
+            readers: { cumulative: getReaderMetrics(), lastRefresh: lastReaders },
+            relay: Object.fromEntries(
+              [...relayIssues(home)].filter(([, issue]) => issue !== "empty")
+            ),
+            coverage: reports.map(({ date, partial, unread }) => ({
+              date,
+              partial,
+              unread: unread.length,
+            })),
           });
           return;
         }

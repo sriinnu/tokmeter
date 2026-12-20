@@ -274,6 +274,28 @@ describe("DailyAccumulator — the live leg of the relay", () => {
     expect(acc.toAggregate().recordCount).toBe(0);
   });
 
+  test("reconciles repeated trusted ids by per-bucket maxima", () => {
+    const acc = new DailyAccumulator("2026-05-22");
+    const base = r({
+      timestamp: ts("2026-05-22"),
+      provider: "claude-code",
+      apiCallId: "resp-1",
+      inputTokens: 28,
+      outputTokens: 4,
+    });
+    expect(acc.fold(base)).toBe(true);
+    expect(acc.fold({ ...base, inputTokens: 20, outputTokens: 9, cacheReadTokens: 11 })).toBe(true);
+    expect(acc.fold({ ...base })).toBe(false);
+    expect(acc.stableResponseKeys()).toHaveLength(1);
+    expect(acc.toAggregate()).toMatchObject({
+      recordCount: 1,
+      inputTokens: 28,
+      outputTokens: 9,
+      cacheReadTokens: 11,
+      totalTokens: 48,
+    });
+  });
+
   test("fold adds a record, updates totals at every level", () => {
     const acc = new DailyAccumulator("2026-05-22");
     const added = acc.fold(

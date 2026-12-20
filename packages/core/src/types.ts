@@ -176,6 +176,12 @@ export interface TokenRecord {
    */
   apiCallId?: string;
   /**
+   * Opaque digest of an upstream receipt's issuer, account, response and
+   * optional attempt. This proves cross-writer identity without retaining
+   * account or receipt identifiers in snapshots or dashboard payloads.
+   */
+  upstreamReceiptKey?: string;
+  /**
    * Whether this record came from a subagent JSONL (path contains
    * `/subagents/`). Claude Code's Task tool spawns subagents that write to a
    * separate file; previously the parser's depth-3 cap missed them entirely
@@ -197,6 +203,8 @@ export interface TokenRecord {
 
 /** Summary of token usage for a single model within a context. */
 export interface ModelSummary {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   model: string;
   provider: ProviderId;
   inputTokens: number;
@@ -224,6 +232,8 @@ export interface ProviderSummary {
 
 /** A single day's aggregated usage. */
 export interface DailyEntry {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   date: string; // YYYY-MM-DD
   totalTokens: number;
   inputTokens: number;
@@ -237,6 +247,8 @@ export interface DailyEntry {
 
 /** Full summary for a project. */
 export interface ProjectSummary {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   project: string;
   totalTokens: number;
   totalCost: number;
@@ -337,6 +349,8 @@ export interface ScanMeta {
 
 /** Overall usage stats returned by TokmeterCore. */
 export interface TokmeterStats {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   totalTokens: number;
   totalCost: number;
   inputTokens: number;
@@ -396,6 +410,7 @@ export interface StatbarSignals {
     /** 0..1 — legacy read share: cacheRead / (input + cacheRead). */
     rate: number;
     /** 0..1 — cache reads divided by total canonical input, including writes. */
+    hasCacheTelemetry?: boolean;
     canonicalRate?: number;
     /** Alias of rate, kept explicit for consumers comparing both denominators. */
     readShare?: number;
@@ -432,7 +447,7 @@ export interface StatbarSignals {
     /** Minutes between the first and latest record in the active session group. */
     sessionAgeMinutes: number;
     /** How Tokmeter grouped the records to infer the active session. */
-    source: "sourceFile" | "project_provider_model" | "none";
+    source: "sourceFile" | "threadKey" | "project_provider_model" | "none";
     provider?: ProviderId;
     model?: string;
     project?: string;

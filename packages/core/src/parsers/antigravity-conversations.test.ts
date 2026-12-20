@@ -18,11 +18,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localDateKey } from "../date-utils.js";
 import { execSql } from "../test-sqlite.js";
 import { AntigravityParser } from "./antigravity.js";
-import { canonicalizeAntigravityModel } from "./antigravity-conversations.js";
+import { canonicalizeAntigravityModel, readConversationDb } from "./antigravity-conversations.js";
 
 let home: string;
 
@@ -169,7 +170,84 @@ function seedConversation(
 
 const T0 = new Date(2026, 10, 17, 12, 0, 0).getTime();
 
+// Commit from a second connection at a deterministic point in the first read.
+function onQuery(fragment: string, commit: () => void) {
+  const prepare = DatabaseSync.prototype.prepare;
+  let pending = true;
+  return vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+    this: DatabaseSync,
+    sql: string
+  ) {
+    if (pending && sql.includes(fragment)) {
+      pending = false;
+      commit();
+    }
+    return prepare.call(this, sql);
+  });
+}
+
 describe("Antigravity conversation databases", () => {
+  it("keeps step timestamps and usage on one WAL snapshot", async () => {
+    const make = (input: number) =>
+      generation({
+        calls: [{ input, response: 1, thinking: 0, id: "wal-hit" }],
+        lastStep: 0,
+      });
+    const path = seedConversation("working", [make(3)], [{ idx: 0, ms: T0 }]);
+    const writer = new DatabaseSync(path);
+    writer.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE keep_wal (id INTEGER)");
+    const metadata = msg(bf(1, stamp(T0 + 1000)));
+    const write = writer.prepare("UPDATE gen_metadata SET data = ?");
+    const retime = writer.prepare("UPDATE steps SET metadata = ?");
+    const commit = vi.fn(() => {
+      writer.exec("BEGIN");
+      retime.run(metadata);
+      write.run(make(9));
+      writer.exec("COMMIT");
+    });
+    const reads = onQuery("idx, data FROM gen_metadata", commit);
+    try {
+      const first = await readConversationDb(path);
+      expect(commit).toHaveBeenCalledOnce();
+      expect(first).toMatchObject([{ timestamp: T0, inputTokens: 3 }]);
+      expect(await readConversationDb(path)).toMatchObject([
+        { timestamp: T0 + 1000, inputTokens: 9 },
+      ]);
+    } finally {
+      reads.mockRestore();
+      writer.close();
+    }
+  });
+
+  it("streams conversation rows and invalidates model names written during a read", async () => {
+    const make = (id: string, modelId?: string) =>
+      generation({
+        calls: [{ input: 3, thinking: 1, response: 2, id }],
+        modelEnum: "M97",
+        modelId,
+        lastStep: 1,
+      });
+    const names = seedConversation("names", [make("a", "gemini-2.5-pro")], [{ idx: 1, ms: T0 }]);
+    const active = seedConversation("recent", [make("b")], [{ idx: 1, ms: T0 }]);
+    const writer = new DatabaseSync(names);
+    writer.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE keep_wal (id INTEGER)");
+    const update = writer.prepare("UPDATE gen_metadata SET data = ?");
+    const reads = onQuery("SELECT data FROM gen_metadata", () => {
+      update.run(make("a", "gemini-2.5-flash"));
+    });
+    const allRows = vi.spyOn(StatementSync.prototype, "all");
+    try {
+      const result = await readConversationDb(active, home);
+      expect(result).toMatchObject([{ apiCallId: "b", model: "gemini-2.5-pro", timestamp: T0 }]);
+      expect(await readConversationDb(active, home)).toMatchObject([{ model: "gemini-2.5-flash" }]);
+      expect(allRows).not.toHaveBeenCalled();
+    } finally {
+      allRows.mockRestore();
+      reads.mockRestore();
+      writer.close();
+    }
+  });
+
   it("counts every call of a retried generation once, by response id", async () => {
     seedConversation(
       "cascade-a",

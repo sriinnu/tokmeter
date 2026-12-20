@@ -17,10 +17,18 @@
  * clearRecordCache() — it unlinks the user's real ~/.cache/tokmeter cache.
  */
 
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeCodeParser, dedupAcrossFiles } from "./claude-code.js";
 import { peekCachedRecords } from "./utils.js";
 
@@ -82,6 +90,28 @@ const turnB = [assistantLine("B", "2026-09-18T10:01:00.000Z", [{ type: "text" }]
 const turnC = [assistantLine("C", "2026-09-18T10:02:00.000Z", [{ type: "text" }], usage(42))];
 
 describe("ClaudeCodeParser — one record per API response", () => {
+  it("accepts a transcript family larger than the JS argument limit", async () => {
+    const parser = new ClaudeCodeParser();
+    const row = {
+      provider: "claude-code" as const,
+      apiCallId: "repeated",
+      timestamp: Date.now(),
+      model: "m",
+      project: "p",
+      inputTokens: 1,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+    };
+    vi.spyOn(parser, "scanStreaming").mockImplementation(async (_home, _opts, onFile) => {
+      await onFile(new Array(150000).fill(row));
+    });
+    const data = await parser.scan(home);
+    expect(data.length).toBeGreaterThan(0);
+    expect(data[0]?.inputTokens).toBe(1);
+  });
   it("folds the per-content-block lines of a turn into a single record", async () => {
     writeFileSync(file, `${[...turnA, ...turnB, ...turnC].join("\n")}\n`);
     const records = await new ClaudeCodeParser().scan(home);
@@ -339,6 +369,80 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     );
     const records = await new ClaudeCodeParser().scan(home);
     expect(records.map((r) => r.outputTokens)).toEqual([100, 200]);
+  });
+
+  it("replays a malformed usage warning on warm scans instead of caching a partial read", async () => {
+    writeFileSync(
+      file,
+      `${[
+        assistantLine("M1", "2026-10-21T10:00:00.000Z", [{ type: "text" }], usage(100)),
+        '{"type":"assistant","message":{"usage":',
+      ].join("\n")}\n`
+    );
+    const parser = new ClaudeCodeParser();
+    for (let pass = 0; pass < 2; pass++) {
+      const warnings: string[] = [];
+      expect(
+        await parser.scan(home, { onWarning: (message) => warnings.push(message) })
+      ).toHaveLength(1);
+      expect(warnings.some((message) => /malformed.*carrying usage/.test(message))).toBe(true);
+      expect(peekCachedRecords(file, home)).toBeNull();
+    }
+    vi.resetModules();
+    const { ClaudeCodeParser: RestartedClaudeCodeParser } = await import("./claude-code.js");
+    const restartedWarnings: string[] = [];
+    expect(
+      await new RestartedClaudeCodeParser().scan(home, {
+        onWarning: (message) => restartedWarnings.push(message),
+      })
+    ).toHaveLength(1);
+    expect(restartedWarnings.some((message) => /malformed.*carrying usage/.test(message))).toBe(
+      true
+    );
+  });
+
+  it("replays an unrecoverable oversized assistant warning on warm scans", async () => {
+    const padding = "x".repeat(5 * 1024 * 1024);
+    writeFileSync(
+      file,
+      `{"type":"assistant","message":{"content":"${padding}","usage":{"output_tokens":9},"padding":"${padding}"}}\n`
+    );
+    const parser = new ClaudeCodeParser();
+    for (let pass = 0; pass < 2; pass++) {
+      const warnings: string[] = [];
+      expect(await parser.scan(home, { onWarning: (message) => warnings.push(message) })).toEqual(
+        []
+      );
+      expect(
+        warnings.some((message) => /assistant line.*without recoverable usage/.test(message))
+      ).toBe(true);
+      expect(peekCachedRecords(file, home)).toBeNull();
+    }
+  }, 30_000);
+
+  it("fully reparses a larger same-inode rewrite instead of treating it as append", async () => {
+    const originalTime = new Date("2026-10-21T10:00:00.000Z");
+    writeFileSync(
+      file,
+      `${assistantLine("OLD", originalTime.toISOString(), [{ type: "text" }], usage(100))}\n`
+    );
+    utimesSync(file, originalTime, originalTime);
+    const inode = statSync(file).ino;
+    const parser = new ClaudeCodeParser();
+    expect((await parser.scan(home)).map((record) => record.apiCallId)).toEqual(["msg_OLD"]);
+    writeFileSync(
+      file,
+      `${[
+        assistantLine("NEW1", "2026-10-21T10:01:00.000Z", [{ type: "text" }], usage(200)),
+        assistantLine("NEW2", "2026-10-21T10:02:00.000Z", [{ type: "text" }], usage(300)),
+      ].join("\n")}\n`
+    );
+    utimesSync(file, originalTime, originalTime);
+    expect(statSync(file).ino).toBe(inode);
+    expect((await parser.scan(home)).map((record) => record.apiCallId)).toEqual([
+      "msg_NEW1",
+      "msg_NEW2",
+    ]);
   });
 
   it("captures verbatim msg.cwd for hyphenated repos and leaves cwd undefined when absent", async () => {

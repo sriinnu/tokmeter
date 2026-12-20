@@ -7,7 +7,7 @@
  */
 
 import type { ScanOptions, TokenRecord } from "@sriinnu/tokmeter";
-import { sumUsage, TokmeterCore } from "@sriinnu/tokmeter";
+import { type CacheEconomics, cacheActivity, sumUsage, TokmeterCore } from "@sriinnu/tokmeter";
 import chalk from "chalk";
 import Table from "cli-table3";
 
@@ -144,6 +144,7 @@ function renderDigest(
   period: "today" | "week" | "month",
   currentStart: Date,
   currentEnd: Date,
+  economics: CacheEconomics,
   projectFilter?: string
 ) {
   const totalCost = currentRecords.reduce((s, r) => s + r.cost, 0);
@@ -151,7 +152,7 @@ function renderDigest(
   const currentUsage = sumUsage(currentRecords);
   const totalCacheRead = currentUsage.cacheReadTokens;
   const totalCacheWrite = currentUsage.cacheWriteTokens;
-  const canonicalCacheHitRate = currentUsage.cacheHitRate * 100;
+  const measured = currentUsage.hasCacheTelemetry && currentUsage.totalInputTokens > 0;
 
   // Daily breakdown for busiest-day detection
   const dailyMap = new Map<string, number>();
@@ -244,36 +245,29 @@ function renderDigest(
   console.log(chalk.cyan.bold("  Cache Efficiency"));
   console.log(chalk.dim(`  ${"\u2500".repeat(42)}`));
 
-  const cacheHitRate = currentUsage.cacheReadShare * 100;
+  const cacheHitRate = currentUsage.cacheHitRate * 100;
 
-  // Estimate savings: cache reads are ~90% cheaper than regular input
-  const avgInputCostPerToken =
-    currentUsage.totalInputTokens > 0
-      ? currentRecords.reduce((s, r) => {
-          const totalTok = r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens;
-          return totalTok > 0 ? s + (r.cost * r.inputTokens) / totalTok : s;
-        }, 0) / currentUsage.totalInputTokens
-      : 0;
-  const estimatedSavings = totalCacheRead * avgInputCostPerToken * 0.9;
-
-  const writeReadRatio =
-    totalCacheWrite > 0 && totalCacheRead > 0 ? totalCacheWrite / totalCacheRead : 0;
-  const cacheWriteWaste =
-    writeReadRatio > 1
-      ? "High \u2014 writes exceed reads"
-      : writeReadRatio > 0.5
-        ? "Moderate"
-        : "Low \u2014 reads outpace writes";
+  const mix = cacheActivity(totalCacheRead, totalCacheWrite, measured);
+  const savings =
+    economics.netUsd === null
+      ? "Unavailable"
+      : formatCost(economics.netUsd) +
+        " (" +
+        formatNumber(economics.pricedTokens) +
+        " of " +
+        formatNumber(economics.cacheTokens) +
+        " cache tokens priced)";
 
   const cacheColor =
     cacheHitRate >= 80 ? chalk.green : cacheHitRate >= 50 ? chalk.yellow : chalk.red;
-  console.log(`  ${chalk.dim("Cache Hit Rate:")}  ${cacheColor(`${cacheHitRate.toFixed(1)}%`)}`);
   console.log(
-    `  ${chalk.dim("Total Input Hit:")} ${cacheColor(`${canonicalCacheHitRate.toFixed(1)}%`)}`
+    `  ${chalk.dim("Cache Hit Rate:")}  ${measured ? cacheColor(`${cacheHitRate.toFixed(1)}%`) : "Unavailable"}`
   );
-  console.log(`  ${chalk.dim("Fresh Input:")}     ${formatNumber(currentUsage.freshInputTokens)}`);
-  console.log(`  ${chalk.dim("Est. Savings:")}    ${chalk.green(formatCost(estimatedSavings))}`);
-  console.log(`  ${chalk.dim("Write Waste:")}     ${cacheWriteWaste}`);
+  console.log(
+    `  ${chalk.dim("Uncached input:")}     ${formatNumber(currentUsage.uncachedInputTokens)}`
+  );
+  console.log(`  ${chalk.dim("Est. net savings:")}    ${savings}`);
+  console.log(`  ${chalk.dim("Read/write mix:")}  ${mix}`);
   console.log(`  ${chalk.dim("Read Tokens:")}     ${formatNumber(totalCacheRead)}`);
   console.log(`  ${chalk.dim("Write Tokens:")}    ${formatNumber(totalCacheWrite)}`);
   console.log("");
@@ -310,14 +304,16 @@ function renderDigest(
       ? Math.min(100, (recordsPerDay / 5) * 100)
       : Math.max(40, 100 - (recordsPerDay - 30) * 2);
 
-  const overallScore = cacheScore * 0.4 + modelScore * 0.35 + disciplineScore * 0.25;
+  const overallScore =
+    ((measured ? cacheScore * 0.4 : 0) + modelScore * 0.35 + disciplineScore * 0.25) /
+    (measured ? 1 : 0.6);
   const grade = letterGrade(overallScore);
 
   console.log(
     `  ${chalk.dim("Overall Grade:")}   ${colorGrade(grade)} ${chalk.dim(`(${overallScore.toFixed(0)}/100)`)}`
   );
   console.log(
-    `  ${chalk.dim("Cache:")}           ${letterGrade(cacheScore)} ${chalk.dim(`(${cacheScore.toFixed(0)})`)}`
+    `  ${chalk.dim("Cache:")}           ${measured ? letterGrade(cacheScore) + " " + chalk.dim(`(${cacheScore.toFixed(0)})`) : "Unavailable"}`
   );
   console.log(
     `  ${chalk.dim("Model Selection:")} ${letterGrade(modelScore)} ${chalk.dim(`(${modelScore.toFixed(0)})`)}`
@@ -345,11 +341,11 @@ function renderDigest(
     );
   }
 
-  if (cacheHitRate < 50) {
+  if (measured && cacheHitRate < 50) {
     tips.push(
       `Cache hit rate is ${chalk.red(`${cacheHitRate.toFixed(0)}%`)} \u2014 long gaps between messages can evict context. Try keeping conversations tighter.`
     );
-  } else if (cacheHitRate < 80) {
+  } else if (measured && cacheHitRate < 80) {
     tips.push(
       `Cache hit rate is ${chalk.yellow(`${cacheHitRate.toFixed(0)}%`)}. Shorter intervals between messages help keep context cached.`
     );
@@ -381,14 +377,14 @@ function renderDigest(
     }
   }
 
-  if (writeReadRatio > 1) {
+  if (totalCacheWrite > totalCacheRead) {
     tips.push(
-      `Cache writes (${formatNumber(totalCacheWrite)}) exceed reads (${formatNumber(totalCacheRead)}). This means context is being written but evicted before reuse.`
+      `Cache writes (${formatNumber(totalCacheWrite)}) exceed reads (${formatNumber(totalCacheRead)}). Later requests may still reuse these writes.`
     );
   }
 
   if (tips.length === 0) {
-    tips.push("Looking good! Cache efficiency is solid and model mix is reasonable.");
+    tips.push("No additional recommendations for this period.");
   }
 
   for (const tip of tips.slice(0, 3)) {
@@ -406,12 +402,13 @@ function buildDigestJSON(
   period: string,
   currentStart: Date,
   currentEnd: Date,
+  economics: CacheEconomics,
   projectFilter?: string
 ) {
   const totalCost = currentRecords.reduce((s, r) => s + r.cost, 0);
   const prevTotalCost = prevRecords.reduce((s, r) => s + r.cost, 0);
   const currentUsage = sumUsage(currentRecords);
-  const cacheHitRate = currentUsage.cacheReadShare * 100;
+  const cacheHitRate = currentUsage.cacheHitRate * 100;
 
   const modelMap = new Map<string, { tokens: number; cost: number; model: string }>();
   for (const r of currentRecords) {
@@ -458,7 +455,9 @@ function buildDigestJSON(
         percentOfTotal: totalCost > 0 ? (m.cost / totalCost) * 100 : 0,
       })),
     cache: {
-      hitRate: cacheHitRate,
+      hitRate: currentUsage.hasCacheTelemetry ? cacheHitRate : null,
+      hasCacheTelemetry: currentUsage.hasCacheTelemetry,
+      economics,
       canonicalHitRate: currentUsage.cacheHitRate * 100,
       readShare: currentUsage.cacheReadShare * 100,
       missRate: currentUsage.cacheMissRate * 100,
@@ -533,6 +532,7 @@ export async function runDigest(opts: DigestArgs): Promise<void> {
           period,
           currentStart,
           currentEnd,
+          core.getCacheEconomics(currentRecords),
           opts.project
         ),
         null,
@@ -540,6 +540,14 @@ export async function runDigest(opts: DigestArgs): Promise<void> {
       )
     );
   } else {
-    renderDigest(currentRecords, prevRecords, period, currentStart, currentEnd, opts.project);
+    renderDigest(
+      currentRecords,
+      prevRecords,
+      period,
+      currentStart,
+      currentEnd,
+      core.getCacheEconomics(currentRecords),
+      opts.project
+    );
   }
 }

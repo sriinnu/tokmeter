@@ -1,3 +1,7 @@
+import { recordReaderFault } from "./parsers/utils/reader-metrics.js";
+import { capturedRates, readRateSnapshot } from "./price-snapshots.js";
+import { reconcileResponseRecords } from "./response-identity.js";
+
 /**
  * @sriinnu/tokmeter-core — Per-day relay store loader + v2 migration.
  *
@@ -24,7 +28,6 @@ import {
   listDaysOnDisk,
   loadAggregates,
   migrateMonolithSnapshotIfNeeded,
-  writeDayFile,
 } from "./aggregates-store.js";
 import { isBeforeToday, localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, pricesForRebuild, priceWithCard } from "./day-prices.js";
@@ -32,6 +35,15 @@ import { getParsers } from "./parsers/index.js";
 import { settleInferredTimes } from "./parsers/utils.js";
 import type { PriceCard } from "./pricing.js";
 import { enrichCosts, toErrorMessage } from "./pricing-enrichment.js";
+import {
+  changeDay,
+  keysByDay,
+  markRelay,
+  recoverAbsentSeals,
+  relayIssues,
+  relayWarnings,
+  rememberReceipts,
+} from "./relay-integrity.js";
 import {
   inferredTimesNotice,
   providerFault,
@@ -62,6 +74,9 @@ async function withPrices(
   if (ctx.skipPricing) return;
   try {
     await attachDayPrices(day, ctx.pricing, kept);
+    for (const [model, price] of Object.entries(day.prices ?? {})) {
+      if (!kept?.[model]) price.estimated = true;
+    }
   } catch (error) {
     warnings.push({
       scope: "history",
@@ -83,12 +98,15 @@ function faultedProviders(warnings: readonly ScanWarning[]): string[] {
 function loadRelay(
   homeDir: string,
   warnings: ScanWarning[],
-  quarantined?: Set<string>
+  quarantined = new Set<string>()
 ): Map<string, DailyAggregate> {
-  return loadAggregates(homeDir, {
+  recoverAbsentSeals(homeDir, warnings);
+  const days = loadAggregates(homeDir, {
     onWarning: (message) => warnings.push({ scope: "history", message }),
     quarantined,
   });
+  for (const date of quarantined) markRelay(homeDir, date, "quarantined");
+  return days;
 }
 
 /**
@@ -116,21 +134,29 @@ export async function refreshFromRelay(
 
   if (maxOnDisk === null) return rebuildHistoricalFromScratch(ctx, referenceTimestamp, warnings);
 
-  // Fast path: the relay is current through yesterday → no scan at all. This is
-  // the bounded-cold-start guarantee the aggregate cutover exists for (months
-  // of history read as ~few MB, no lifetime rescan). MUST stay a cheap
-  // short-circuit — do NOT try to detect interior holes here: a day the user
-  // simply didn't use Claude is never written to disk and is indistinguishable
-  // from a real hole, so scanning back to it would re-parse the whole corpus on
-  // every cold start. Interior holes from a rare transient write failure are
-  // recovered by an explicit `rescanHistory`, not here.
-  if (maxOnDisk >= yesterday) return { aggregates, historySource: "snapshot" };
-
-  // Trailing gap only: fill from the day after the newest on-disk day. Bounded
-  // to the gap (typically 0–1 days). Watermark at that day's LOCAL midnight
-  // (startOfLocalDay is DST-safe; a fixed +86_400_000 could land an hour late
-  // on a spring-forward day and prune an early-morning file).
-  const gapStart = nextDayKey(maxOnDisk);
+  // Idle dates need no scan. Explicitly unfinished writes must survive a
+  // later day advancing the high-water mark, even across a process restart.
+  const issues = relayIssues(ctx.homeDir);
+  const retry = new Set(
+    [...issues]
+      .filter(
+        ([d, state]) =>
+          d <= yesterday &&
+          !aggregates.has(d) &&
+          (state === "pending" || state === "blocked" || state === "failed")
+      )
+      .map(([d]) => d)
+  );
+  for (const [d, state] of issues) {
+    if (aggregates.has(d) && ["pending", "blocked", "failed"].includes(state))
+      markRelay(ctx.homeDir, d, undefined);
+  }
+  if (maxOnDisk >= yesterday && !retry.size) {
+    warnings.push(...relayWarnings(ctx.homeDir));
+    return { aggregates, historySource: "snapshot" };
+  }
+  const trailingStart = nextDayKey(maxOnDisk);
+  const gapStart = [trailingStart, ...retry].sort()[0]!;
   const floorMs = startOfLocalDay(new Date(`${gapStart}T00:00:00`).getTime());
   const warnBefore = warnings.length;
   const raw = await scanRawRecords(ctx, undefined, "history", warnings, floorMs);
@@ -160,30 +186,66 @@ export async function refreshFromRelay(
   // journal: fold in what was deleted while it ran, or while it was down.
   const carried: TokenRecord[] = [];
   for (let date = gapStart; date < todayKey; date = nextDayKey(date)) {
-    carried.push(...carriedRecordsFor(ctx.homeDir, date));
+    for (const item of carriedRecordsFor(ctx.homeDir, date)) carried.push(item);
   }
 
+  const captured = ctx.skipPricing
+    ? new Map<string, DayPrices>()
+    : capturedRates(ctx.homeDir, gapStart);
+  const gapRecords = withCarried(raw, carried);
+  for (const record of gapRecords) {
+    const card = captured.get(localDateKey(record.timestamp))?.[record.model]?.card;
+    if (card && record.costEligible !== false && record.usage?.cost !== "direct")
+      priceWithCard(record, card);
+  }
+  const gapKeys = keysByDay(gapRecords);
   const onDiskSet = new Set(onDisk);
-  for (const day of aggregateRecordsByDay(withCarried(raw, carried))) {
+  const requested = (date: string) => date >= trailingStart || retry.has(date);
+  const observed = new Set<string>();
+  if (heldFrom) markRelay(ctx.homeDir, heldFrom, "blocked");
+  for (const day of aggregateRecordsByDay(gapRecords)) {
     // Never seal today; never overwrite an already-sealed (immutable) day.
     // Never seal a day BEFORE the gap either: the mtime watermark admits
     // multi-day session files whose early records predate gapStart, but those
     // records are only the slice living in still-fresh files — sealing an
     // interior-hole day from them freezes a partial day permanently. Interior
     // holes are recovered by an explicit rescan, not the gap fill.
-    if (day.date >= todayKey || day.date < gapStart || onDiskSet.has(day.date)) continue;
-    if (heldFrom && day.date >= heldFrom) continue;
-    await withPrices(ctx, day, warnings);
+    if (
+      day.date >= todayKey ||
+      day.date < gapStart ||
+      !requested(day.date) ||
+      onDiskSet.has(day.date)
+    )
+      continue;
+    observed.add(day.date);
+    if (heldFrom && day.date >= heldFrom) {
+      markRelay(ctx.homeDir, day.date, "blocked");
+      continue;
+    }
+    await withPrices(ctx, day, warnings, captured.get(day.date));
     try {
-      writeDayFile(ctx.homeDir, day);
+      rememberReceipts(day, gapKeys.get(day.date) ?? new Map());
+      changeDay(ctx.homeDir, day.date, null, day);
       aggregates.set(day.date, day);
     } catch (error) {
+      markRelay(ctx.homeDir, day.date, "failed");
       warnings.push({
         scope: "cache",
         message: `Failed to persist day ${day.date} to relay: ${toErrorMessage(error)}`,
       });
     }
   }
+  for (const date of retry) {
+    // No remaining source is never proof a previously failed day was empty.
+    if (!observed.has(date))
+      warnings.push({
+        scope: "history",
+        message: `No raw records left for unresolved relay day ${date}.`,
+      });
+  }
+  if (!heldFrom && !observed.has(yesterday) && !issues.has(yesterday) && !onDiskSet.has(yesterday))
+    markRelay(ctx.homeDir, yesterday, "empty");
+  warnings.push(...relayWarnings(ctx.homeDir));
   return { aggregates, historySource: "extended" };
 }
 
@@ -247,7 +309,7 @@ async function foldRawIntoDays(
     }
     for (const r of records) {
       if (journaled.has(localDateKey(r.timestamp))) journaledRaw.push(r);
-      foldOne(r);
+      else foldOne(r);
     }
   };
 
@@ -279,6 +341,7 @@ async function foldRawIntoDays(
         warnings.push(inferredTimesNotice(parser.providerId, "history", inferredTimes));
       }
     } catch (error) {
+      recordReaderFault(parser.providerId);
       warnings.push({
         scope: "provider",
         provider: parser.providerId,
@@ -289,8 +352,9 @@ async function foldRawIntoDays(
 
   if (journaled.size > 0) {
     const carried: TokenRecord[] = [];
-    for (const date of journaled) carried.push(...carriedRecordsFor(ctx.homeDir, date));
-    const extra = withCarried(journaledRaw, carried).slice(journaledRaw.length);
+    for (const date of journaled)
+      for (const item of carriedRecordsFor(ctx.homeDir, date)) carried.push(item);
+    const extra = withCarried(journaledRaw, carried);
     if (extra.length > 0) {
       if (!ctx.skipPricing) {
         try {
@@ -306,7 +370,10 @@ async function foldRawIntoDays(
   const days = new Map<string, DailyAggregate>();
   for (const [date, acc] of dayAccs) {
     if (date >= todayKey) continue;
-    days.set(date, acc.seal());
+    const keys = keysByDay(acc.stableResponseRecords()).get(date) ?? new Map();
+    const sealed = acc.seal();
+    rememberReceipts(sealed, keys);
+    days.set(date, sealed);
   }
   return days;
 }
@@ -345,6 +412,7 @@ async function rebuildHistoricalFromScratch(
     // unreadable file a fresh install never got history, and redid the full
     // rebuild on every start.
     if (warningsBlockDay(rebuildWarnings, date)) {
+      if (!existing.has(date)) markRelay(ctx.homeDir, date, "blocked");
       held.push(date);
       continue;
     }
@@ -358,7 +426,7 @@ async function rebuildHistoricalFromScratch(
     }
     await withPrices(ctx, day, warnings, kept.get(date));
     try {
-      writeDayFile(ctx.homeDir, day);
+      changeDay(ctx.homeDir, date, sealed, day);
       aggregates.set(date, day);
     } catch (error) {
       warnings.push({
@@ -405,8 +473,8 @@ async function keptPrices(
   warnings: ScanWarning[],
   floorKey?: string
 ): Promise<Map<string, DayPrices>> {
-  const kept = new Map<string, DayPrices>();
-  if (ctx.skipPricing) return kept;
+  if (ctx.skipPricing) return new Map();
+  const kept = capturedRates(ctx.homeDir, floorKey);
   // Load kosha before implying cards. scanRawRecords inits pricing, but it runs
   // after this, and on a fresh core (`tokmeter backfill`) nothing had loaded
   // kosha's runtime yet: no aliases, no fuzzy matches, so a sealed model such
@@ -419,7 +487,7 @@ async function keptPrices(
   for (const [date, day] of aggregates) {
     if (floorKey !== undefined && date < floorKey) continue;
     try {
-      kept.set(date, await pricesForRebuild(day, ctx.pricing));
+      kept.set(date, { ...kept.get(date), ...(await pricesForRebuild(day, ctx.pricing)) });
     } catch (error) {
       warnings.push({
         scope: "history",
@@ -478,6 +546,7 @@ export async function rebuildRecentWindow(
     // broken read: a day a faulting file may hold is left as sealed, since a
     // new provider bucket for it may itself be partial.
     if (warningsBlockDay(rebuildWarnings, date)) {
+      if (!existing) markRelay(ctx.homeDir, date, "blocked");
       warnings.push({
         scope: "history",
         message: `Rebuild of ${date} not persisted: a file that may hold its records could not be fully read.`,
@@ -501,7 +570,7 @@ export async function rebuildRecentWindow(
     }
     await withPrices(ctx, day, warnings, kept.get(date));
     try {
-      writeDayFile(ctx.homeDir, day);
+      changeDay(ctx.homeDir, date, existing, day, { force });
       aggregates.set(date, day);
     } catch (error) {
       warnings.push({
@@ -556,7 +625,7 @@ export async function backfillProviderIntoRelay(
   // so a malformed or duplicated line can never poison an immutable sealed day.
   const byDate = new Map<string, TokenRecord[]>();
   const seenFingerprints = new Set<string>();
-  for (const r of raw) {
+  for (const r of reconcileResponseRecords(raw)) {
     if (r.provider !== providerId) continue;
     if (!isValidRecord(r)) continue;
     const date = localDateKey(r.timestamp);
@@ -596,7 +665,7 @@ export async function backfillProviderIntoRelay(
       // Bill the added provider at this day's prices where the day has a card
       // for the model (another provider used it that day); today's otherwise.
       const next = cloneDay(existing);
-      const kept = next.prices;
+      const kept = { ...readRateSnapshot(ctx.homeDir, date), ...next.prices };
       for (const r of records) {
         const card = kept?.[r.model]?.card;
         if (card && r.costEligible !== false && r.usage?.cost !== "direct") priceWithCard(r, card);
@@ -605,7 +674,8 @@ export async function backfillProviderIntoRelay(
       finalizeDay(next); // recompute totalTokens rollups after the fold
       await withPrices(ctx, next, warnings, kept);
       try {
-        writeDayFile(ctx.homeDir, next);
+        rememberReceipts(next, keysByDay(records).get(date) ?? new Map());
+        changeDay(ctx.homeDir, date, existing, next, { additive: true });
         aggregates.set(date, next);
         added++;
       } catch (error) {
@@ -616,11 +686,17 @@ export async function backfillProviderIntoRelay(
       }
     } else {
       // No sealed day for this date yet — this provider is the only activity.
+      const saved = ctx.skipPricing ? undefined : readRateSnapshot(ctx.homeDir, date);
+      for (const r of records) {
+        const card = saved?.[r.model]?.card;
+        if (card && r.costEligible !== false && r.usage?.cost !== "direct") priceWithCard(r, card);
+      }
       const fresh = aggregateRecordsByDay(records)[0];
       if (!fresh) continue;
-      await withPrices(ctx, fresh, warnings);
+      await withPrices(ctx, fresh, warnings, saved);
       try {
-        writeDayFile(ctx.homeDir, fresh);
+        rememberReceipts(fresh, keysByDay(records).get(date) ?? new Map());
+        changeDay(ctx.homeDir, date, null, fresh);
         aggregates.set(date, fresh);
         added++;
       } catch (error) {

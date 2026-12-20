@@ -36,9 +36,7 @@ struct HubPulseCard: View {
                     // truth is "no data flowed through that path." Em-dash is
                     // the honest signal: nothing to report, not a failure.
                     let burnActive = signals.burnRate.recordsInWindow > 0
-                    let cacheActive = signals.cacheHitToday.cacheReadTokens
-                        + signals.cacheHitToday.inputTokens
-                        + (signals.cacheHitToday.cacheWriteTokens ?? 0) > 0
+                    let cacheActive = signals.cacheHitToday.measured
                     let compActive = signals.compactionToday.events > 0
                     let reasonActive = signals.reasoningToday.records > 0
                     let cacheHit = signals.cacheHitToday.canonicalRate ?? signals.cacheHitToday.rate
@@ -65,7 +63,7 @@ struct HubPulseCard: View {
                             : "—",
                         sub: cacheActive
                             ? "miss \(pct(cacheMiss))% · write \(pct(cacheWrite))%"
-                            : "no cache-eligible calls",
+                            : "cache telemetry unavailable",
                         icon: "tray.full.fill",
                         accent: c.secondary,
                         active: cacheActive,

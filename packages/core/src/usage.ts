@@ -8,6 +8,8 @@
 import type { TokenRecord } from "./types.js";
 
 export interface UsageBreakdown {
+  unclassifiedTokens?: number;
+  hasCacheTelemetry?: boolean;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -16,6 +18,7 @@ export interface UsageBreakdown {
 }
 
 export interface DerivedUsage {
+  unclassifiedTokens?: number;
   /** Canonical non-cache-read input. */
   uncachedInputTokens: number;
   /** Input that had to be processed freshly: uncached input + cache writes. */
@@ -64,7 +67,12 @@ export function deriveUsage(breakdown: UsageBreakdown): DerivedUsage {
   const totalInputTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens;
   const legacyReadDenominator = uncachedInputTokens + cacheReadTokens;
   const ledgerTotalTokens =
-    uncachedInputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + reasoningTokens;
+    uncachedInputTokens +
+    outputTokens +
+    cacheReadTokens +
+    cacheWriteTokens +
+    reasoningTokens +
+    positive(breakdown.unclassifiedTokens);
 
   return {
     uncachedInputTokens,
@@ -76,16 +84,19 @@ export function deriveUsage(breakdown: UsageBreakdown): DerivedUsage {
     reasoningTokens,
     visibleOutputTokensApprox: reasoningTokens > 0 ? outputTokens : undefined,
     ledgerTotalTokens,
+    ...(breakdown.unclassifiedTokens ? { unclassifiedTokens: breakdown.unclassifiedTokens } : {}),
     cacheHitRate: totalInputTokens > 0 ? cacheReadTokens / totalInputTokens : 0,
     cacheMissRate: totalInputTokens > 0 ? uncachedInputTokens / totalInputTokens : 0,
     freshInputShare: totalInputTokens > 0 ? freshInputTokens / totalInputTokens : 0,
     cacheReadShare: legacyReadDenominator > 0 ? cacheReadTokens / legacyReadDenominator : 0,
     cacheWriteShare: totalInputTokens > 0 ? cacheWriteTokens / totalInputTokens : 0,
-    hasCacheTelemetry: cacheReadTokens > 0 || cacheWriteTokens > 0,
+    hasCacheTelemetry: breakdown.hasCacheTelemetry ?? (cacheReadTokens > 0 || cacheWriteTokens > 0),
   };
 }
 
 export function sumUsage(records: TokenRecord[]): DerivedUsage {
+  let unclassifiedTokens = 0;
+  let observed = false;
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
@@ -94,13 +105,23 @@ export function sumUsage(records: TokenRecord[]): DerivedUsage {
 
   for (const record of records) {
     inputTokens += record.inputTokens;
-    outputTokens += record.outputTokens;
+    if (record.provider === "codex-desktop") unclassifiedTokens += record.outputTokens;
+    else outputTokens += record.outputTokens;
+    if (
+      record.usage &&
+      [record.usage.cacheReadTokens, record.usage.cacheWriteTokens].some(
+        (p) => p === "direct" || p === "normalized"
+      )
+    )
+      observed = true;
     cacheReadTokens += record.cacheReadTokens;
     cacheWriteTokens += record.cacheWriteTokens;
     reasoningTokens += record.reasoningTokens;
   }
 
   return deriveUsage({
+    unclassifiedTokens,
+    hasCacheTelemetry: observed || cacheReadTokens > 0 || cacheWriteTokens > 0,
     inputTokens,
     outputTokens,
     cacheReadTokens,

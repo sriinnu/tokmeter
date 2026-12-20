@@ -138,25 +138,34 @@ function estimateContextPressure(
   }
 
   const latestInput = totalInputForRecord(latest);
-  const hasSourceFile = Boolean(latest.sourceFile);
-  const fallbackKey = `${latest.project}|${latest.provider}|${latest.model}`;
-
-  const activeRecords = normal
-    ? inputs
-        .filter((r) =>
-          hasSourceFile
-            ? r.sourceFile === latest.sourceFile
-            : `${r.project}|${r.provider}|${r.model}` === fallbackKey
-        )
-        .sort((a, b) => a.timestamp - b.timestamp)
-    : [latest];
+  // Project/model alone cannot tell simultaneous conversations apart.
+  const source = latest.threadKey ? "threadKey" : latest.sourceFile ? "sourceFile" : "none";
+  const sameSession = (r: TokenRecord) =>
+    r.provider === latest.provider &&
+    r.model === latest.model &&
+    r.project === latest.project &&
+    !!r.isSubagent === !!latest.isSubagent &&
+    (latest.threadKey
+      ? r.threadKey === latest.threadKey
+      : !!latest.sourceFile && r.sourceFile === latest.sourceFile && !r.threadKey);
+  let reset = -Infinity;
+  for (const r of records) {
+    if (r.kind === "compaction" && r.timestamp < latest.timestamp && sameSession(r))
+      reset = Math.max(reset, r.timestamp);
+  }
+  const activeRecords =
+    normal && source !== "none"
+      ? inputs
+          .filter((r) => r.timestamp > reset && sameSession(r))
+          .sort((a, b) => a.timestamp - b.timestamp)
+      : [latest];
   const baselineInput = Math.min(...activeRecords.slice(0, 3).map(totalInputForRecord));
   const dragTokens = Math.max(0, latestInput - baselineInput);
   const dragShare = latestInput > 0 ? dragTokens / latestInput : 0;
   const first = activeRecords[0];
   const sessionAgeMinutes = Math.max(0, Math.round((latest.timestamp - first.timestamp) / 60_000));
   const status = contextPressureStatus(dragShare, latestInput, activeRecords.length);
-  const source = hasSourceFile ? "sourceFile" : "project_provider_model";
+
   const reason =
     activeRecords.length <= 1
       ? "Only one active-session record is available, so Tokmeter cannot see much session growth yet."
@@ -174,7 +183,7 @@ function estimateContextPressure(
     provider: latest.provider,
     model: latest.model,
     project: resolveProjectName(latest.project, aliases),
-    provenance: "estimated",
+    provenance: source === "none" ? "not_exposed" : "estimated",
     reason,
   };
 }
@@ -363,6 +372,7 @@ export function computeStatbarSignals(
   );
   const todayUsage = sumUsage(todayRecords);
   const cacheHitToday = {
+    hasCacheTelemetry: todayUsage.hasCacheTelemetry,
     rate: todayUsage.cacheReadShare,
     canonicalRate: todayUsage.cacheHitRate,
     readShare: todayUsage.cacheReadShare,

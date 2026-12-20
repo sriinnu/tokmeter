@@ -7,6 +7,7 @@
 import { type AliasMap, isProjectHidden, resolveProjectName } from "./alias-service.js";
 import { toDateStr } from "./parsers/utils.js";
 import { projectNameIncludes } from "./project-name.js";
+import { reconcileResponseRecords } from "./response-identity.js";
 import type {
   DailyEntry,
   ModelSummary,
@@ -128,7 +129,8 @@ function groupBy<K>(records: TokenRecord[], keyFn: (r: TokenRecord) => K): Map<K
 function sumTokens(records: TokenRecord[]) {
   return {
     input: records.reduce((s, r) => s + r.inputTokens, 0),
-    output: records.reduce((s, r) => s + r.outputTokens, 0),
+    output: records.reduce((s, r) => s + (r.provider === "codex-desktop" ? 0 : r.outputTokens), 0),
+    unknown: records.reduce((s, r) => s + (r.provider === "codex-desktop" ? r.outputTokens : 0), 0),
     cacheRead: records.reduce((s, r) => s + r.cacheReadTokens, 0),
     cacheWrite: records.reduce((s, r) => s + r.cacheWriteTokens, 0),
     reasoning: records.reduce((s, r) => s + r.reasoningTokens, 0),
@@ -155,6 +157,7 @@ function sumTokens(records: TokenRecord[]) {
  * via `aggregator.sum*` callers that work on the raw record set).
  */
 export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): ProjectSummary[] {
+  records = reconcileResponseRecords(records);
   const resolve = aliases ? (p: string) => resolveProjectName(p, aliases) : (p: string) => p;
 
   const grouped = groupBy(records, (r) => resolve(r.project));
@@ -198,6 +201,7 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
         totalCost: sums.cost,
         inputTokens: sums.input,
         outputTokens: sums.output,
+        ...(sums.unknown ? { unclassifiedTokens: sums.unknown } : {}),
         cacheReadTokens: sums.cacheRead,
         cacheWriteTokens: sums.cacheWrite,
         reasoningTokens: sums.reasoning,
@@ -216,6 +220,7 @@ export function aggregateByProject(records: TokenRecord[], aliases?: AliasMap): 
 
 /** Aggregate records into per-model summaries. */
 export function aggregateByModel(records: TokenRecord[], totalCost?: number): ModelSummary[] {
+  records = reconcileResponseRecords(records);
   // Use a composite key that handles model names containing colons
   const SEP = "\u0000";
   const grouped = groupBy(records, (r) => `${r.provider}${SEP}${r.model}`);
@@ -246,6 +251,7 @@ export function aggregateByModel(records: TokenRecord[], totalCost?: number): Mo
         provider: provider as ProviderId,
         inputTokens: sums.input,
         outputTokens: sums.output,
+        ...(sums.unknown ? { unclassifiedTokens: sums.unknown } : {}),
         cacheReadTokens: sums.cacheRead,
         cacheWriteTokens: sums.cacheWrite,
         reasoningTokens: sums.reasoning,
@@ -262,6 +268,7 @@ export function aggregateByModel(records: TokenRecord[], totalCost?: number): Mo
 
 /** Aggregate records into per-provider summaries. */
 export function aggregateByProvider(records: TokenRecord[], totalCost?: number): ProviderSummary[] {
+  records = reconcileResponseRecords(records);
   const grouped = groupBy(records, (r) => r.provider);
   const total = totalCost ?? records.reduce((s, r) => s + r.cost, 0);
 
@@ -282,6 +289,7 @@ export function aggregateByProvider(records: TokenRecord[], totalCost?: number):
 
 /** Aggregate records into daily entries. */
 export function aggregateByDate(records: TokenRecord[]): DailyEntry[] {
+  records = reconcileResponseRecords(records);
   const grouped = groupBy(records, (r) => toDateStr(r.timestamp));
 
   return Array.from(grouped.entries())
@@ -292,6 +300,7 @@ export function aggregateByDate(records: TokenRecord[]): DailyEntry[] {
         totalTokens: sums.total,
         inputTokens: sums.input,
         outputTokens: sums.output,
+        ...(sums.unknown ? { unclassifiedTokens: sums.unknown } : {}),
         cacheReadTokens: sums.cacheRead,
         cacheWriteTokens: sums.cacheWrite,
         reasoningTokens: sums.reasoning,

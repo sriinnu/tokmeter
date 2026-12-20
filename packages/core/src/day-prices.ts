@@ -30,6 +30,8 @@ import {
 import type { TokenRecord } from "./types.js";
 
 export interface DayPrice {
+  /** Historical rate unavailable when this model was first reconstructed. */
+  estimated?: boolean;
   /** Per-million rates the day's calculated cost used for this model. */
   card: PriceCard;
   /**

@@ -1,3 +1,4 @@
+import { getReaderMetrics } from "./utils/reader-metrics.js";
 /**
  * Codex parser regression tests.
  *
@@ -339,8 +340,10 @@ describe("CodexParser", () => {
     // Watermark AFTER the file's newest event; mtime (just written = now) still
     // passes the mtime filter, so only the event-date guard can skip it.
     const watermark = new Date("2026-04-10T00:00:00.000Z").getTime();
+    const before = getReaderMetrics().codex?.skippedFiles ?? 0;
     const records = await parser.scan(tmpDir, { modifiedSinceMs: watermark });
     expect(records.length).toBe(0);
+    expect(getReaderMetrics().codex?.skippedFiles).toBe(before + 1);
   });
 
   it("today-scan KEEPS a file whose newest event is at/after the watermark", async () => {

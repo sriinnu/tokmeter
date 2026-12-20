@@ -11,8 +11,8 @@ system that, when it went wrong, re-priced frozen history and exhausted RAM.
 
 The one-line mental model, which the rest of this doc expands:
 
-> **A scan reads today's live files (raw) + the sealed relay (aggregates).
-> Nothing else. Past days are never re-parsed except by an explicit rescan.**
+> A normal scan combines active files with sealed daily totals. The relay
+> retries unfinished dates and checks late responses found in active files.
 
 ---
 
@@ -23,11 +23,13 @@ Tokmeter never trusts a single in-memory pass. It composes on-disk stores under
 
 | Store | Path | Holds | Job |
 |---|---|---|---|
-| **Relay** | `aggregates/YYYY-MM-DD.json` | one sealed, immutable per-day rollup (totals + per-model/project/provider buckets + a 24-slot intraday `costByHour` curve + the rates each model was billed at, `prices`) | the history source of truth; months of history in a few MB |
+| **Relay** | `aggregates/YYYY-MM-DD.json` | one sealed per-day rollup (totals + per-model/project/provider buckets + a 24-slot intraday `costByHour` curve + the captured rates used for estimates, `prices`) | the history source of truth; months of history in a few MB |
 | **Today journal** | `today/YYYY-MM-DD.json` | the last records of every session file (or database thread) that vanished today, plus a snapshot of what was seen, saved every 5 minutes | keeps a deleted or archived thread in the day it ran in, across restarts and a daemon that was down at midnight |
 | **Running-total baselines** | `cumulative-baselines.json` | per Zed thread / Mux session, its running total at the start of the day it was last used | turns a running total into that day's growth |
 | **Coverage reports** | `coverage/YYYY-MM-DD.json` | session files that changed on a sealed day, carry usage, and fed no record | the morning-after check that a day isn't missing a source |
-| **Record cache** | `scan-cache.json` | parsed `TokenRecord[]` per source file, keyed by `(path, mtime, size)` | skip re-parsing unchanged session files (used by Claude Code's append-offset reads; Codex streams and does not cache) |
+| **Daily rates** | `daily-rates/YYYY-MM-DD.json` | cards captured while a day was live | preserve prices across a restart at midnight |
+| **Relay state** | `relay-state/` | retry markers, confirmed copies, original revisions, keyed response digests and bucket counts | recover missing seals and check proposed additions |
+| **Record cache** | `scan-cache.json` and in-process caches | parsed records with file identity and freshness checks | reuse unchanged inputs and validate Claude append offsets. Codex reuse is process-local |
 | **Summary cache** | `summary-cache.json` | the last computed summary payload | offline fallback for readers when the daemon is down - **not** a reason to re-scan |
 
 The relay is the immutability anchor: a completed day is a small frozen file, so
@@ -45,9 +47,11 @@ yesterday's numbers cannot move under a normal scan. Today lives only in memory
 
 ## 2. Immutability: the past is frozen, only today is live
 
-The invariant, stated plainly: **anything already sealed is history and is never
-overwritten.** Yesterday's tokens, cost, and usage are settled. Only *today* -
-still in flight - re-prices when kosha pricing changes.
+**A sealed day keeps its recorded usage and prices.** Kosha catalog changes can
+reprice the open day. An older day can grow when a new receipt proves an
+addition. Treat the relay state and daily rates as part of the private ledger.
+Back them up together with aggregates, coverage and journals, including the
+local receipt key. Keep these files private and separate from session exports.
 
 How the code enforces it:
 
@@ -56,9 +60,12 @@ How the code enforces it:
   it sealed - including a legitimate `$0` (a model absent from kosha that day
   stays `$0` forever).
 - **Seal on rollover.** When the daemon runs across midnight,
-  `refreshTodayAccumulator` freezes the outgoing day into the relay (deduping
-  any late "straggler" records via fingerprint), so the day survives even if its
-  raw JSONL is later deleted.
+  the core reconciles stragglers using provider response IDs and per-bucket
+  maxima where available. It keeps disputed days pending. Custom JSONL
+  writers can share an upstream receipt using `upstream_issuer`,
+  `upstream_account` and `upstream_response_id`. Include `upstream_attempt_id`
+  for retries that reuse an ID. Matching counts alone cannot prove shared
+  ownership across writers.
 - **Today only grows (since 1.17.1).** Today is re-read every tick from the
   files present now, so a thread deleted before midnight used to fall out of
   its day, and the smaller day was what sealed. `TodayJournal`
@@ -70,25 +77,31 @@ How the code enforces it:
   isn't counted twice. codex-desktop is never carried. The journal is on
   disk, so a restart keeps it, and the cold-start gap fill folds it in when
   the daemon missed midnight.
-- **Gap-fill, bounded.** On cold start `refreshFromRelay` loads the sealed days
-  and, if the newest on-disk day is older than yesterday, fills only the
-  *trailing gap* from raw - it never re-parses interior days (a day the user
-  simply didn't use is indistinguishable from a hole and must not trigger a
-  full-corpus scan).
+- **Gap fill and recovery.** Cold starts fill the trailing gap and retry
+  explicitly unfinished dates behind it. An empty date alone triggers no
+  repair. A missing primary can be restored from a verified confirmed copy.
+  A damaged primary is quarantined for review.
+- **Late arrivals.** A scan can add a new response once when the sealed
+  receipt set is complete, the local proof is valid and the cost can be
+  established under that day's pricing policy. Ambiguous changes and
+  detected late records on older days without receipts need review.
+  A scan can only detect arrivals in sources it sees.
 - **Coverage check after the seal.** Once a day seals, the daemon walks each
   tool's whole data folder (all of `~/.codex`, not just the `sessions` folder
   the parser reads) for files that changed that day, carry a real token count,
   and fed no record (`coverage-check.ts`). It uses the source files of the
   records it already holds, so it re-parses nothing, and it skips databases,
   caches, logs and git checkouts. Findings become a warning and a report.
-- **The only exception is an explicit rescan** (`rescanHistory` / the Hub's Deep
-  Rescan). That is the sole path allowed to re-derive and overwrite sealed days,
-  and it bills each day at the rates stored on it (`prices`), never today's.
-  Both are grow-only: a sealed day is replaced only when the rebuild carries at
-  least as much data, in total and for every provider. A day whose raw has aged
-  out keeps its sealed copy. Shrinking a day (a parser fix that removes
-  phantom records) takes a forced window rebuild (`tokmeter backfill --days N
-  --force`), after a backup of `~/.cache/tokmeter/aggregates`.
+- **Rebuilds.** Under the day lock, a writer checks that the original
+  revision still matches. Normal rebuilds protect known receipts and usage
+  buckets across providers, projects and models. A larger total alone cannot
+  justify losing a known bucket. Review disappearing records independently
+  and back up the ledger before considering any forced correction.
+- **Diagnostics.** The daemon's authenticated `/api/diagnostics` reports relay
+  issues, coverage, refresh timing, event loop delay and reader counters.
+  Use last-refresh deltas for file hits, misses and skipped candidates on
+  instrumented readers. One file can emit several fault events. Reader bytes describe
+  logical input or validation work and can differ from physical disk I/O.
 
 ---
 
@@ -159,13 +172,13 @@ history. It is deliberately constrained:
   A full rebuild from scratch exists only for a first-ever cold start or an
   empty/corrupt relay.
 - **Streamed.** Both rebuild paths share `foldRawIntoDays`, which walks providers
-  and folds each file's records into per-day accumulators, then releases them -
-  peak memory is one file, not the corpus. For Codex, large rollouts (≥ 8 MB) are
-  streamed line-by-line and parsed one at a time; smaller files batch
-  concurrently. A single unreadable file fails soft (skips that file only).
-- **Priced as it was.** Each day in the window is rebuilt with its own stored
-  rates (`day-prices.ts`); a day sealed before rates were stored gets "implied"
-  ones derived from its sealed cost. A day's cost moves only if its tokens do.
+  and folds each file's records into per-day accumulators, then releases them. It
+  retains response identity and recent journal evidence across files.
+  Large Codex rollouts are streamed one at a time. An incomplete read
+  reports a fault and can block a seal even if other files succeeded.
+- **Historical prices.** Rebuilds prefer each day's stored rates.
+  An older day may only have implied rates derived from its sealed cost.
+  Treat uncaptured price estimates as uncertain.
 - **Guarded.** The `/api/rescan` endpoint refuses when free memory is low
   (~6 GB), is POST + token-gated (CSRF/DoS), and is fire-and-forget (returns
   immediately, rebuilds in the background) so an HTTP client can't time out.

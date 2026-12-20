@@ -1,5 +1,6 @@
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
+import { recordReaderSkips } from "./utils/reader-metrics.js";
 import {
   createRecord,
   expandHome,
@@ -10,6 +11,7 @@ import {
   type JsonlVisitResult,
   MAX_JSONL_RECORDS,
   type OversizedLine,
+  recordReaderBytes,
   setCachedRecords,
   visitJsonlLines,
 } from "./utils.js";
@@ -273,7 +275,7 @@ export class ClaudeCodeParser implements SessionParser {
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const records: TokenRecord[] = [];
     await this.scanStreaming(homeDir, opts, (batch) => {
-      records.push(...batch);
+      for (const item of batch) records.push(item);
     });
     return dedupAcrossFiles(records);
   }
@@ -292,6 +294,7 @@ export class ClaudeCodeParser implements SessionParser {
       opts?.modifiedSinceMs !== undefined
         ? await filterFilesByMtime(allFiles, opts.modifiedSinceMs)
         : allFiles;
+    recordReaderSkips(this.providerId, allFiles.length - files.length);
     const includedSet = new Set(files);
 
     // Group included files by their parent session transcript so each family's
@@ -321,7 +324,7 @@ export class ClaudeCodeParser implements SessionParser {
             if (!rec.apiCallId || !parentIds.has(rec.apiCallId)) familyRecords.push(rec);
           }
         } else {
-          familyRecords.push(...parsed);
+          for (const item of parsed) familyRecords.push(item);
         }
       }
 
@@ -335,7 +338,7 @@ export class ClaudeCodeParser implements SessionParser {
     homeDir: string,
     opts?: ScanFilterOptions
   ): Promise<TokenRecord[]> {
-    const cacheResult = await getCachedRecords(file, homeDir);
+    const cacheResult = await getCachedRecords(file, homeDir, this.providerId);
 
     // Exact cache hit — file unchanged, skip entirely
     if (cacheResult.hit) {
@@ -515,8 +518,10 @@ export class ClaudeCodeParser implements SessionParser {
       const message = `skipped ${visit.oversizedLines} oversized line(s) in ${file}${lost > 0 ? ` (${lost} assistant line(s) without recoverable usage)` : ""}`;
       if (lost > 0) opts?.onWarning?.(message, { file });
       else opts?.onNotice?.(message);
+      if (lost > 0) readFailed = true;
     }
     if (malformedUsageLines > 0) {
+      readFailed = true;
       opts?.onWarning?.(
         `skipped ${malformedLines} malformed line(s) in ${file}, ${malformedUsageLines} of them carrying usage`,
         { file }
@@ -538,6 +543,7 @@ export class ClaudeCodeParser implements SessionParser {
       );
     }
     if (!readFailed && visit) {
+      recordReaderBytes(this.providerId, visit.consumedThroughBytes - cacheResult.appendOffset);
       await setCachedRecords(
         file,
         allFileRecords,
@@ -545,8 +551,11 @@ export class ClaudeCodeParser implements SessionParser {
           mtimeMs: visit.snapshot.mtimeMs,
           sizeBytes: visit.consumedThroughBytes,
         },
-        homeDir
+        homeDir,
+        this.providerId
       );
+    } else if (visit) {
+      recordReaderBytes(this.providerId, visit.consumedThroughBytes - cacheResult.appendOffset);
     }
     return cacheWouldExceedLimit ? cacheResult.cachedRecords : allFileRecords;
   }

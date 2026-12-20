@@ -6,6 +6,28 @@ Tokmeter reads local usage records and keeps daily summaries. It does not inspec
 
 Input, cached input, cache writes, visible output, and reasoning are separate ledger buckets where the source provides enough information. Codex includes cached input within input, and reasoning within output; Tokmeter separates those buckets before summing them.
 
+**Provider cache rates** use all classified input as the denominator.
+A prompt with 80 tokens read from cache, 15 uncached and 5 written has an
+80% read rate, 15% uncached share and 5% write share. The one-hour write
+bucket is already included in writes. Missing telemetry cannot establish
+a zero hit rate. Codex Desktop totals that lack a breakdown remain in
+total usage as unclassified tokens, outside visible output and cache rates.
+
+Estimated net cache savings compare ordinary input pricing with the read
+and write costs at the request's context tier and time. Expensive writes
+can outweigh savings. Only records with sufficient rate information
+contribute to the estimate. A reader cache hit in daemon diagnostics
+means Tokmeter reused parsed data locally. It says nothing about what
+the provider billed.
+
+**Daily pricing** preserves provider-reported costs and captures model
+rate cards while a day is open. The next day's catalog refresh leaves
+sealed costs alone. Rebuilds prefer the stored day rates. For older data
+without a card, a derived rate can be marked implied or an uncaptured
+historical rate marked estimated. Neither establishes the actual invoice
+price. Keep the [ledger and its rate snapshots](architecture.md) together
+when moving history.
+
 New Codex response receipts are preferred within a covered turn. Mirrored cumulative events are excluded, repeated response IDs are deduplicated, and a subagent's replay of a parent receipt is excluded. Older turns still use their cumulative counters.
 
 **Cursor's local database gives one record per request.** Each user message opens a request, and the messages after it, in time order, belong to it. The model comes from that user message, so a conversation that switches models is split correctly. Each later message that carries a token count is its own record, with the model, project and request id of that user message. A conversation with no user message gives each counted message the model `unknown`. Some requests have no count at all; each scan says how many, and they aren't guessed. Cursor's input count is the size of the context when the request was made, not billed input, so it's marked estimated. Cursor keeps no cache split. Auto mode is logged as `cursor-auto`, because Cursor doesn't say which model ran. Until this fix, every request in a conversation got the first model seen in it.

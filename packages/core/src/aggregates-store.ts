@@ -56,6 +56,7 @@ import { contextPricing } from "./context-pricing.js";
 import { localDateKey } from "./date-utils.js";
 import type { DayPrice, DayPrices } from "./day-prices.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
+import { mergeResponseMaxima, stableResponseKey } from "./response-identity.js";
 import type { TokenRecord } from "./types.js";
 
 const STORE_DIR_NAME = ".cache/tokmeter/aggregates";
@@ -657,6 +658,28 @@ function tokensTotal(b: TokenBuckets): number {
   );
 }
 
+/** Minimal current-day state needed to apply later cumulative response deltas. */
+function compactResponseState(record: TokenRecord): TokenRecord {
+  return {
+    timestamp: record.timestamp,
+    project: record.project,
+    provider: record.provider,
+    model: record.model,
+    inputTokens: record.inputTokens,
+    outputTokens: record.outputTokens,
+    cacheReadTokens: record.cacheReadTokens,
+    cacheWriteTokens: record.cacheWriteTokens,
+    ...(record.cacheWrite1hTokens !== undefined
+      ? { cacheWrite1hTokens: record.cacheWrite1hTokens }
+      : {}),
+    reasoningTokens: record.reasoningTokens,
+    cost: record.cost,
+    ...(record.isSubagent ? { isSubagent: true } : {}),
+    ...(record.apiCallId ? { apiCallId: record.apiCallId } : {}),
+    ...(record.upstreamReceiptKey ? { upstreamReceiptKey: record.upstreamReceiptKey } : {}),
+  };
+}
+
 /**
  * Mutable, in-memory accumulator for the current calendar day. The relay's
  * live leg: every record the daemon parses gets folded in via {@link fold}.
@@ -681,6 +704,8 @@ export class DailyAccumulator {
    * parser is feeding records in.
    */
   private fingerprints = new Set<string>();
+  /** Latest cumulative maxima for identities whose provider ids are trustworthy. */
+  private responses = new Map<string, TokenRecord>();
 
   constructor(date: string) {
     this.agg = makeEmptyDay(date);
@@ -709,6 +734,38 @@ export class DailyAccumulator {
    */
   fold(record: TokenRecord): boolean {
     if (!isFoldableRecord(record)) return false;
+    const responseKey = stableResponseKey(record);
+    if (responseKey) {
+      const current = this.responses.get(responseKey);
+      if (current) {
+        const merged = mergeResponseMaxima(current, record);
+        const delta: TokenRecord = {
+          ...current,
+          inputTokens: merged.inputTokens - current.inputTokens,
+          outputTokens: merged.outputTokens - current.outputTokens,
+          cacheReadTokens: merged.cacheReadTokens - current.cacheReadTokens,
+          cacheWriteTokens: merged.cacheWriteTokens - current.cacheWriteTokens,
+          cacheWrite1hTokens: (merged.cacheWrite1hTokens ?? 0) - (current.cacheWrite1hTokens ?? 0),
+          reasoningTokens: merged.reasoningTokens - current.reasoningTokens,
+          cost: merged.cost - current.cost,
+        };
+        this.responses.set(responseKey, merged);
+        if (
+          delta.inputTokens === 0 &&
+          delta.outputTokens === 0 &&
+          delta.cacheReadTokens === 0 &&
+          delta.cacheWriteTokens === 0 &&
+          delta.cacheWrite1hTokens === 0 &&
+          delta.reasoningTokens === 0 &&
+          delta.cost === 0
+        ) {
+          return false;
+        }
+        foldRecordIntoDay(this.agg, delta, false);
+        return true;
+      }
+      this.responses.set(responseKey, compactResponseState(record));
+    }
     const fp = recordFingerprint(record);
     if (this.fingerprints.has(fp)) return false;
     this.fingerprints.add(fp);
@@ -722,6 +779,15 @@ export class DailyAccumulator {
     let added = 0;
     for (const r of records) if (this.fold(r)) added++;
     return added;
+  }
+
+  /** Compact proof set used by relay reconciliation; contains no raw usage text. */
+  stableResponseRecords() {
+    return this.responses.values();
+  }
+
+  stableResponseKeys(): ReadonlySet<string> {
+    return new Set(this.responses.keys());
   }
 
   /**
@@ -755,6 +821,7 @@ export class DailyAccumulator {
   hydrate(seed: DailyAggregate): void {
     this.agg = cloneAggregate(seed);
     this.fingerprints.clear();
+    this.responses.clear();
   }
 }
 
@@ -820,11 +887,11 @@ function makeEmptyDay(date: string): DailyAggregate {
   };
 }
 
-export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
+export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord, countRecord = true): void {
   day.cost += r.cost;
   addBuckets(day, r);
   foldCostByHour(day, r);
-  day.recordCount++;
+  if (countRecord) day.recordCount++;
   if (r.timestamp < day.firstUsed) day.firstUsed = r.timestamp;
   if (r.timestamp > day.lastUsed) day.lastUsed = r.timestamp;
 
@@ -842,7 +909,7 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   model.cost += r.cost;
   addBuckets(model, r);
-  model.recordCount++;
+  if (countRecord) model.recordCount++;
   if (!model.providers.includes(r.provider)) model.providers.push(r.provider);
 
   let project: ProjectDayBucket | undefined = day.projects[r.project];
@@ -862,7 +929,7 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   project.cost += r.cost;
   addBuckets(project, r);
-  project.recordCount++;
+  if (countRecord) project.recordCount++;
   if (r.isSubagent) {
     project.subagentTokens = (project.subagentTokens ?? 0) + tokensTotal(r);
     project.subagentCost = (project.subagentCost ?? 0) + r.cost;
@@ -890,11 +957,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   projModel.cost += r.cost;
   addBuckets(projModel, r);
-  projModel.recordCount++;
+  if (countRecord) projModel.recordCount++;
   if (r.isSubagent) {
     projModel.subagentTokens = (projModel.subagentTokens ?? 0) + tokensTotal(r);
     projModel.subagentCost = (projModel.subagentCost ?? 0) + r.cost;
-    projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
+    if (countRecord) projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
   }
 
   let provider: ProviderDayBucket | undefined = day.providers[r.provider];
@@ -912,7 +979,7 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   provider.cost += r.cost;
   addBuckets(provider, r);
-  provider.recordCount++;
+  if (countRecord) provider.recordCount++;
   if (r.timestamp < provider.firstUsed) provider.firstUsed = r.timestamp;
   if (r.timestamp > provider.lastUsed) provider.lastUsed = r.timestamp;
 }
@@ -991,8 +1058,13 @@ export function migrateMonolithSnapshotIfNeeded(
   let written = 0;
   for (const day of days) {
     if (day.date >= todayKey) continue;
-    writeDayFile(homeDir, day);
-    written++;
+    withFileLockSync(join(ensureStoreDir(homeDir), `.${day.date}.seal.lock`), () => {
+      // Another process may have sealed this date after the migration's
+      // initial directory check. The immutable relay copy wins.
+      if (dayFileMtime(homeDir, day.date) !== null) return;
+      writeDayFile(homeDir, day);
+      written++;
+    });
   }
   return { migrated: true, daysWritten: written };
 }

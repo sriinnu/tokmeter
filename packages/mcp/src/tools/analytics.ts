@@ -371,10 +371,9 @@ export function registerAnalyticsTools(server: McpServer): void {
   server.tool(
     "tokmeter_efficiency",
     "Token-efficiency ratios for a scope, project or set of providers: cache hit rate, reasoning and output " +
-      "shares of all tokens, input:output ratio, cost per 1M tokens and average cost per request — overall and " +
+      "shares of classified tokens, input:output ratio, cost per 1M tokens and average cost per request — overall and " +
       "per model, plus an estimated caching saving. " +
-      "Use it to compare how models spend tokens. For what caching actually saved in dollars and how many " +
-      "cache writes were never read back, use tokmeter_cache_efficiency; to rank models on one metric, use tokmeter_leaderboard.",
+      "Use tokmeter_cache_efficiency for read and write counts and net API-rate estimates.",
     {
       scope: ScopeEnum,
       project: ProjectFilter,
@@ -394,32 +393,30 @@ export function registerAnalyticsTools(server: McpServer): void {
       // Global efficiency metrics
       const usage = deriveUsage(stats);
       const cacheHitRate = usage.cacheHitRate * 100;
-      const totalAll = stats.totalTokens;
+      const totalAll = stats.totalTokens - (stats.unclassifiedTokens ?? 0);
+      const measured =
+        (view.hasCacheTelemetry ?? usage.hasCacheTelemetry) && usage.totalInputTokens > 0;
       const reasoningRatio = totalAll > 0 ? (stats.reasoningTokens / totalAll) * 100 : 0;
       const outputRatio = totalAll > 0 ? (stats.outputTokens / totalAll) * 100 : 0;
       const costPerMillionTokens = totalAll > 0 ? (stats.totalCost / totalAll) * 1_000_000 : 0;
       const avgCostPerRecord = stats.totalRecords > 0 ? stats.totalCost / stats.totalRecords : 0;
       const inputOutputRatio = stats.outputTokens > 0 ? stats.inputTokens / stats.outputTokens : 0;
 
-      // Cost savings from caching (estimated: cache reads cost ~90% less than fresh input)
-      const estimatedCacheSavings =
-        stats.cacheReadTokens > 0
-          ? (stats.cacheReadTokens / 1_000_000) * costPerMillionTokens * 0.9
-          : 0;
-
+      const econ = view.cacheEconomics;
       const lines = [
         header("EFFICIENCY"),
         `  Scope: ${view.label}`,
         separator(),
         "",
         "  Overall Metrics",
-        `    Cache Hit Rate:        ${fmtPct(cacheHitRate)}  ${progressBar(cacheHitRate, 100, 20)}`,
-        `    Reasoning Ratio:       ${fmtPct(reasoningRatio)}  ${progressBar(reasoningRatio, 100, 20)}`,
-        `    Output Ratio:          ${fmtPct(outputRatio)}  ${progressBar(outputRatio, 100, 20)}`,
-        `    Input:Output Ratio:    ${inputOutputRatio.toFixed(2)}:1`,
-        `    Cost / 1M tokens:      ${fmtCost(costPerMillionTokens)}`,
+        `    Cache Hit Rate:        ${measured ? fmtPct(cacheHitRate) + "  " + progressBar(cacheHitRate, 100, 20) : "Unavailable"}`,
+        `    Reasoning Ratio:       ${totalAll ? fmtPct(reasoningRatio) + "  " + progressBar(reasoningRatio, 100, 20) : "Unavailable"}`,
+        `    Output Ratio:          ${totalAll ? fmtPct(outputRatio) + "  " + progressBar(outputRatio, 100, 20) : "Unavailable"}`,
+        `    Input:Output Ratio:    ${stats.outputTokens ? inputOutputRatio.toFixed(2) + ":1" : "Unavailable"}`,
+        `    Cost / 1M tokens:      ${totalAll ? fmtCost(costPerMillionTokens) : "Unavailable"}`,
         `    Avg Cost / Request:    ${fmtCost(avgCostPerRecord)}`,
-        `    Est. Cache Savings:    ~${fmtCost(estimatedCacheSavings)}`,
+        `    Est. Net Cache Savings: ${econ?.netUsd == null ? "Unavailable" : fmtCost(econ.netUsd) + " (" + econ.pricedTokens + " of " + econ.cacheTokens + " cache tokens priced)"}`,
+        `    Unclassified tokens:   ${stats.unclassifiedTokens ?? 0}`,
         "",
         separator(),
         "  Per-Model Efficiency",
@@ -433,15 +430,16 @@ export function registerAnalyticsTools(server: McpServer): void {
       for (const m of models.slice(0, 15)) {
         const modelUsage = deriveUsage(m);
         const mCacheRate = modelUsage.cacheHitRate * 100;
-        const mReasonRate = m.totalTokens > 0 ? (m.reasoningTokens / m.totalTokens) * 100 : 0;
-        const mCostPer1M = m.totalTokens > 0 ? (m.cost / m.totalTokens) * 1_000_000 : 0;
+        const classified = m.totalTokens - (m.unclassifiedTokens ?? 0);
+        const mReasonRate = classified > 0 ? (m.reasoningTokens / classified) * 100 : 0;
+        const mCostPer1M = classified > 0 ? (m.cost / classified) * 1_000_000 : 0;
         const requests = modelRequests(view, m);
 
         modelRows.push([
           m.model.length > 30 ? `${m.model.slice(0, 27)}...` : m.model,
-          fmtPct(mCacheRate),
-          fmtPct(mReasonRate),
-          fmtCost(mCostPer1M),
+          modelUsage.hasCacheTelemetry ? fmtPct(mCacheRate) : "—",
+          classified ? fmtPct(mReasonRate) : "—",
+          classified ? fmtCost(mCostPer1M) : "—",
           requests ? fmtCost(m.cost / requests) : "—",
         ]);
       }
@@ -451,16 +449,14 @@ export function registerAnalyticsTools(server: McpServer): void {
       // Efficiency recommendations
       lines.push("", separator(), "  💡 Insights", "");
 
-      if (cacheHitRate < 20) {
+      if (measured)
         lines.push(
-          "    ⚠ Low cache hit rate. Consider using longer sessions to benefit from context caching."
+          "    Cache reads, writes and uncached input account for " +
+            [cacheHitRate, usage.cacheWriteShare * 100, usage.cacheMissRate * 100]
+              .map((v) => fmtPct(v))
+              .join(", ") +
+            " of input respectively."
         );
-      } else if (cacheHitRate > 60) {
-        lines.push(
-          "    ✓ Excellent cache utilization! Context caching is saving significant costs."
-        );
-      }
-
       if (reasoningRatio > 30) {
         lines.push(
           "    ℹ High reasoning token ratio. Models are doing extensive thinking — consider if all tasks need this."
@@ -471,24 +467,6 @@ export function registerAnalyticsTools(server: McpServer): void {
         lines.push(
           "    ⚠ Very high input:output ratio. Large prompts with small outputs may indicate overloaded context."
         );
-      }
-
-      const mostExpensiveModel = models[0];
-      const cheapestModel = models[models.length - 1];
-      if (mostExpensiveModel && cheapestModel && models.length > 1) {
-        const expRate =
-          mostExpensiveModel.totalTokens > 0
-            ? (mostExpensiveModel.cost / mostExpensiveModel.totalTokens) * 1_000_000
-            : 0;
-        const cheapRate =
-          cheapestModel.totalTokens > 0
-            ? (cheapestModel.cost / cheapestModel.totalTokens) * 1_000_000
-            : 0;
-        if (expRate > 0 && cheapRate > 0) {
-          lines.push(
-            `    ℹ Most expensive: ${mostExpensiveModel.model} (${fmtCost(expRate)}/1M tok) vs cheapest: ${cheapestModel.model} (${fmtCost(cheapRate)}/1M tok)`
-          );
-        }
       }
 
       lines.push("", "");

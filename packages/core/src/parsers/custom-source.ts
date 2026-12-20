@@ -16,7 +16,11 @@
  *     "cache_read_tokens": 890,
  *     "cache_write_tokens": 0,
  *     "reasoning_tokens": 0,
- *     "cost": 0.0123               // optional; USD floor if we can't price
+ *     "cost": 0.0123,              // optional; USD floor if we can't price
+ *     "upstream_issuer": "openai", // optional cross-writer receipt proof
+ *     "upstream_account": "...",
+ *     "upstream_response_id": "...",
+ *     "upstream_attempt_id": "..." // optional; separates retries
  *   }
  *
  * camelCase keys (inputTokens, cacheReadTokens, …) are accepted too, and the
@@ -51,8 +55,10 @@
  * it is marked reported rather than left looking like missing pricing.
  */
 
+import { createHash } from "node:crypto";
 import { type CustomSource, loadConfig } from "../config-service.js";
 import { canonicalizeProjectName } from "../project-name.js";
+import { reconcileResponseRecords } from "../response-identity.js";
 import type { ProviderId, ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
 import { createRecord, expandHome, filterFilesByMtime, findFiles, readJsonlFile } from "./utils.js";
 
@@ -73,6 +79,11 @@ interface CanonicalUsageLine {
   cost?: number;
   /** Routed vendor that served the response (not the agent). */
   provider?: string;
+  upstream_issuer?: string;
+  upstream_account?: string;
+  upstream_response_id?: string;
+  /** Distinguishes retries when an issuer reuses the response id. */
+  upstream_attempt_id?: string;
   /**
    * Token buckets may sit at the top level OR nested under `usage` — most
    * agents (and Takumi, which routes through Chitragupta and writes whatever
@@ -159,9 +170,9 @@ export class CustomSourceParser implements SessionParser {
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const out: TokenRecord[] = [];
     await this.scanStreaming(homeDir, opts, (records) => {
-      out.push(...records);
+      for (const item of records) out.push(item);
     });
-    return out;
+    return reconcileResponseRecords(out);
   }
 
   async scanStreaming(
@@ -203,7 +214,6 @@ export class CustomSourceParser implements SessionParser {
     provider: ProviderId
   ): TokenRecord[] {
     const records: TokenRecord[] = [];
-    const seen = new Set<string>();
     let ordinal = 0;
 
     for (const line of lines) {
@@ -223,8 +233,6 @@ export class CustomSourceParser implements SessionParser {
       }
 
       const id = line.id ?? `${file}#${ordinal}`;
-      if (seen.has(id)) continue;
-      seen.add(id);
       ordinal++;
 
       const where = line.project ?? line.cwd;
@@ -242,6 +250,29 @@ export class CustomSourceParser implements SessionParser {
         cacheWriteTokens: cacheWrite,
         reasoningTokens: reasoning,
       });
+      if (
+        typeof line.upstream_issuer === "string" &&
+        line.upstream_issuer.trim() &&
+        typeof line.upstream_account === "string" &&
+        line.upstream_account.trim() &&
+        typeof line.upstream_response_id === "string" &&
+        line.upstream_response_id.trim() &&
+        (line.upstream_attempt_id === undefined ||
+          (typeof line.upstream_attempt_id === "string" && line.upstream_attempt_id.trim()))
+      ) {
+        // Persist only an opaque proof. Raw account and receipt identifiers
+        // must never reach journals, snapshots, or dashboard source export.
+        rec.upstreamReceiptKey = createHash("sha256")
+          .update(
+            JSON.stringify([
+              line.upstream_issuer.trim().toLowerCase(),
+              line.upstream_account,
+              line.upstream_response_id,
+              line.upstream_attempt_id ?? "",
+            ])
+          )
+          .digest("hex");
+      }
       if (typeof line.cost === "number" && Number.isFinite(line.cost) && line.cost > 0) {
         rec.cost = line.cost;
         if (rec.usage) rec.usage.cost = "direct";
@@ -251,6 +282,6 @@ export class CustomSourceParser implements SessionParser {
       records.push(rec);
     }
 
-    return records;
+    return reconcileResponseRecords(records);
   }
 }

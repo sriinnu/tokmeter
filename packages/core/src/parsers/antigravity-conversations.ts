@@ -1,3 +1,4 @@
+import { recordReaderSkips } from "./utils/reader-metrics.js";
 /**
  * @sriinnu/tokmeter-core — Antigravity 2.x conversation databases.
  *
@@ -41,7 +42,14 @@ import { ensurePrivateDirectory, ensurePrivateFile, writePrivateFile } from "../
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, TokenRecord } from "../types.js";
 import { mapWithConcurrency } from "./utils/fs-helpers.js";
-import { createRecord, openReadonlySqlite, type ReadonlySqlite } from "./utils.js";
+import {
+  createRecord,
+  openReadonlySqlite,
+  type ReadonlySqlite,
+  recordReaderBytes,
+  recordReaderCacheOutcome,
+  visitRows,
+} from "./utils.js";
 
 /** Antigravity's own folders under ~/.gemini that hold conversations/. */
 export const CONVERSATION_APP_DIRS = ["antigravity", "antigravity-cli"];
@@ -145,6 +153,26 @@ function asBytes(v: unknown): Uint8Array | undefined {
 
 // ─── Decoding one database ──────────────────────────────────────────
 
+// Even a short response ID is a view into the whole generation blob.
+// Cache the counts and decoded ID so the blob can be collected.
+function decodeUsage(bytes: Uint8Array) {
+  const u = fields(bytes);
+  const inputTokens = num(u, 2);
+  const cacheWriteTokens = num(u, 4);
+  const cacheReadTokens = num(u, 5);
+  const reasoningTokens = num(u, 9);
+  // Without a response count, subtract thinking from combined output.
+  const outputTokens = one(u, 10) ? num(u, 10) : Math.max(0, num(u, 3) - reasoningTokens);
+  return {
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    reasoningTokens,
+    apiCallId: text(one(u, 11)),
+  };
+}
+
 interface Generation {
   row: number;
   /** Start time, else the time of its last step; undefined when neither exists. */
@@ -153,7 +181,7 @@ interface Generation {
   display: string;
   modelEnum: string;
   isSubagent: boolean;
-  calls: Field[][];
+  calls: ReturnType<typeof decodeUsage>[];
 }
 
 interface DecodedDb {
@@ -173,13 +201,13 @@ function decodeGeneration(row: number, data: Uint8Array, stepTime: Map<number, n
     const kv = fields(e.bytes);
     meta.set(text(one(kv, 1)), text(one(kv, 2)));
   }
-  const calls: Field[][] = [];
+  const calls: Generation["calls"] = [];
   for (const c of all(g, 17)) {
     const usage = one(fields(c.bytes), 2)?.bytes;
-    if (usage) calls.push(fields(usage));
+    if (usage) calls.push(decodeUsage(usage));
   }
   const total = one(g, 4)?.bytes;
-  if (calls.length === 0 && total) calls.push(fields(total));
+  if (calls.length === 0 && total) calls.push(decodeUsage(total));
   const lastStep = meta.get("last_step_index");
   const stepIndex = lastStep !== undefined && /^\d+$/.test(lastStep) ? Number(lastStep) : undefined;
   const cascadeId = meta.get("cascade_id") ?? "";
@@ -228,7 +256,7 @@ async function fileState(dbPath: string): Promise<FileState> {
   const one = async (p: string) => {
     try {
       const s = await stat(p);
-      return `${s.size}:${s.mtimeMs}`;
+      return `${s.size}:${s.mtimeMs}:${s.dev}:${s.ino}:${s.ctimeMs}`;
     } catch {
       return "-";
     }
@@ -260,6 +288,9 @@ async function openConversationDb(dbPath: string, liveWal: boolean): Promise<Rea
   }
   const db = await openReadonlySqlite(dbPath);
   try {
+    // A live writer can commit between steps and generations. Closing this
+    // handle releases the read transaction even if a decode throws.
+    if (liveWal) db.beginRead();
     db.get("SELECT 1 FROM gen_metadata LIMIT 1");
     return db;
   } catch (error) {
@@ -268,20 +299,26 @@ async function openConversationDb(dbPath: string, liveWal: boolean): Promise<Rea
   }
 }
 
-function readDb(db: ReadonlySqlite): DecodedDb {
+async function readDb(db: ReadonlySqlite): Promise<DecodedDb> {
   const stepTime = new Map<number, number>();
-  for (const s of db.all<{ idx: number; metadata: unknown }>("SELECT idx, metadata FROM steps")) {
-    const t = timeMs(one(fields(asBytes(s.metadata)), 1));
-    if (t !== undefined) stepTime.set(Number(s.idx), t);
-  }
+  await visitRows<{ idx: number; metadata: unknown }>(
+    db,
+    "SELECT idx, metadata FROM steps",
+    (s) => {
+      const t = timeMs(one(fields(asBytes(s.metadata)), 1));
+      if (t !== undefined) stepTime.set(Number(s.idx), t);
+    }
+  );
   const gens: Generation[] = [];
-  for (const r of db.all<{ idx: number; data: unknown }>(
-    "SELECT idx, data FROM gen_metadata ORDER BY idx"
-  )) {
-    const bytes = asBytes(r.data);
-    const g = bytes ? decodeGeneration(Number(r.idx), bytes, stepTime) : null;
-    if (g) gens.push(g);
-  }
+  await visitRows<{ idx: number; data: unknown }>(
+    db,
+    "SELECT idx, data FROM gen_metadata ORDER BY idx",
+    (r) => {
+      const bytes = asBytes(r.data);
+      const g = bytes ? decodeGeneration(Number(r.idx), bytes, stepTime) : null;
+      if (g) gens.push(g);
+    }
+  );
   let blob: Uint8Array | undefined;
   try {
     blob = asBytes(
@@ -306,7 +343,7 @@ async function decodeDb(dbPath: string): Promise<DecodedDb> {
     const db = await openConversationDb(dbPath, liveWal);
     let decoded: DecodedDb;
     try {
-      decoded = readDb(db);
+      decoded = await readDb(db);
     } finally {
       db.close();
     }
@@ -485,11 +522,11 @@ async function readEnumNamesOnly(dbPath: string): Promise<{
     const ids = new Map<string, string>();
     const displays = new Map<string, string>();
     try {
-      for (const r of db.all<{ data: unknown }>("SELECT data FROM gen_metadata ORDER BY idx")) {
+      await visitRows<{ data: unknown }>(db, "SELECT data FROM gen_metadata ORDER BY idx", (r) => {
         const bytes = asBytes(r.data);
-        if (!bytes) continue;
+        if (!bytes) return;
         const gen = one(fields(bytes), 1)?.bytes;
-        if (!gen) continue;
+        if (!gen) return;
         const g = fields(gen);
         const meta = new Map<string, string>();
         for (const e of all(g, 20)) {
@@ -497,20 +534,18 @@ async function readEnumNamesOnly(dbPath: string): Promise<{
           meta.set(text(one(kv, 1)), text(one(kv, 2)));
         }
         const modelEnum = meta.get("model_enum") ?? "";
-        if (!modelEnum) continue;
+        if (!modelEnum) return;
         const modelId = text(one(g, 19));
         const display = text(one(g, 21));
         const canonical = canonicalEnumId(modelId, display);
         if (canonical && !ids.has(modelEnum)) ids.set(modelEnum, canonical);
         if (display && !displays.has(modelEnum)) displays.set(modelEnum, display);
-      }
+      });
     } finally {
       db.close();
     }
-    const verified = liveWal ? await fileState(dbPath) : null;
-    if (verified) {
-      return { key: `${verified.db}|${verified.wal}`, ids, displays };
-    }
+    // A write during the scan must invalidate these names on the next read.
+    if (liveWal) return { key: `${before.db}|${before.wal}`, ids, displays };
     const after = await fileState(dbPath);
     if (after.db === before.db && after.wal === before.wal) {
       return { key: `${before.db}|${before.wal}`, ids, displays };
@@ -524,11 +559,14 @@ async function decodeCached(dbPath: string, homeDir?: string): Promise<DecodedDb
   const key = `${s.db}|${s.wal}`;
   const hit = decodedCache.get(dbPath);
   if (hit?.key === key) {
+    recordReaderCacheOutcome("antigravity", "hit");
     decodedCache.delete(dbPath);
     decodedCache.set(dbPath, hit);
     return hit.decoded;
   }
+  recordReaderCacheOutcome("antigravity", "miss");
   const decoded = await decodeDb(dbPath);
+  recordReaderBytes("antigravity", (s.db === "-" ? 0 : Number(s.db.split(":")[0])) + walBytes(s));
   if (homeDir) {
     recordEnumMappingsToCache(homeDir, getHomeEnumCache(homeDir), dbPath, key, decoded);
   }
@@ -699,19 +737,13 @@ function recordsOf(
   let undated = 0;
   for (const g of decoded.gens) {
     const model = modelOf(g, names);
-    g.calls.forEach((u, n) => {
-      const inputTokens = num(u, 2);
-      const cacheWriteTokens = num(u, 4);
-      const cacheReadTokens = num(u, 5);
-      const reasoningTokens = num(u, 9);
-      // .10 is the response part; when it's absent, .3 minus thinking.
-      const outputTokens = one(u, 10) ? num(u, 10) : Math.max(0, num(u, 3) - reasoningTokens);
+    g.calls.forEach((usage, n) => {
       if (
-        !inputTokens &&
-        !outputTokens &&
-        !cacheReadTokens &&
-        !cacheWriteTokens &&
-        !reasoningTokens
+        !usage.inputTokens &&
+        !usage.outputTokens &&
+        !usage.cacheReadTokens &&
+        !usage.cacheWriteTokens &&
+        !usage.reasoningTokens
       )
         return;
       // Never date a billed call by guesswork (e.g. the file's birth time).
@@ -728,12 +760,8 @@ function recordsOf(
           ...(decoded.cwd ? { cwd: decoded.cwd } : {}),
           ...(g.isSubagent ? { isSubagent: true } : {}),
           sourceFile: dbPath,
-          inputTokens,
-          outputTokens,
-          cacheReadTokens,
-          cacheWriteTokens,
-          reasoningTokens,
-          apiCallId: text(one(u, 11)) || `${cascade}:${g.row}:${n}`,
+          ...usage,
+          apiCallId: usage.apiCallId || `${cascade}:${g.row}:${n}`,
         })
       );
     });
@@ -801,8 +829,16 @@ export async function scanConversations(
     activeDbs = modified.filter((p): p is string => p !== null);
   }
 
+  recordReaderSkips("antigravity", dbs.length - activeDbs.length);
+  // Visit warm entries before admitting cold misses. With 257+ DBs,
+  // scanning in filename order otherwise evicts each entry just before reuse.
+  // Restore traversal order before attribution and response ownership.
+  const order = new Map(activeDbs.map((path, i) => [path, i]));
+  const scheduled = [...activeDbs].sort(
+    (a, b) => Number(decodedCache.has(b)) - Number(decodedCache.has(a))
+  );
   const decodedResults = await mapWithConcurrency(
-    activeDbs,
+    scheduled,
     DECODE_CONCURRENCY,
     async (
       dbPath
@@ -818,6 +854,7 @@ export async function scanConversations(
     }
   );
 
+  decodedResults.sort((a, b) => order.get(a.dbPath)! - order.get(b.dbPath)!);
   for (const item of decodedResults) {
     if ("error" in item && item.error !== undefined) {
       opts?.onWarning?.(

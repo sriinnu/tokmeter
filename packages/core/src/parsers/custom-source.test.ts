@@ -39,6 +39,78 @@ function seedLines(relDir: string, name: string, lines: unknown[]): string {
 }
 
 describe("CustomSourceParser", () => {
+  it("deduplicates a proven upstream receipt across routed writers and preserves retries", async () => {
+    const first = seedLines(".ribhu/usage", "a.jsonl", [
+      {
+        ts: 1_790_000_000_000,
+        id: "writer-a",
+        model: "gpt-5.4",
+        input_tokens: 40,
+        upstream_issuer: "OpenAI",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+      },
+    ]);
+    const second = seedLines(".chitragupta/usage", "b.jsonl", [
+      {
+        ts: 1_790_000_000_000,
+        id: "writer-b",
+        model: "gpt-5.4",
+        input_tokens: 40,
+        output_tokens: 7,
+        upstream_issuer: "openai",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+      },
+      {
+        ts: 1_790_000_000_001,
+        id: "writer-retry",
+        model: "gpt-5.4",
+        input_tokens: 10,
+        upstream_issuer: "openai",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+        upstream_attempt_id: "retry-2",
+      },
+    ]);
+    saveConfig(
+      {
+        ...DEFAULT_CONFIG,
+        modifiedBy: "user",
+        customSources: [
+          { path: first, format: "tokmeter-usage-jsonl", provider: "ribhu" },
+          { path: second, format: "tokmeter-usage-jsonl", provider: "chitragupta" },
+        ],
+      },
+      tmpDir
+    );
+
+    const records = await new CustomSourceParser().scan(tmpDir);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ provider: "ribhu", inputTokens: 40, outputTokens: 7 });
+    expect(records[0].upstreamReceiptKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(records)).not.toContain("private-account");
+    expect(JSON.stringify(records)).not.toContain("private-response");
+  });
+  it("keeps local responses distinct when upstream account scope is missing or malformed", async () => {
+    const path = seedLines(
+      ".routed/usage",
+      "usage.jsonl",
+      [undefined, "", "   ", 99].map((upstream_account, i) => ({
+        ts: 1_790_000_000_000,
+        id: "local-" + i,
+        model: "test",
+        input_tokens: 40,
+        upstream_issuer: "openai",
+        upstream_response_id: "shared",
+        upstream_account,
+      }))
+    );
+    registerSource({ path, format: "tokmeter-usage-jsonl", provider: "ribhu" });
+    const records = await new CustomSourceParser().scan(tmpDir);
+    expect(records).toHaveLength(4);
+    expect(records.every((r) => !r.upstreamReceiptKey)).toBe(true);
+  });
   it("reads canonical lines, honours both key styles, dedups on id, and tags the provider", async () => {
     seedLines(".ribhu/sessions", "s1.jsonl", [
       { role: "user", content: "hi" }, // not a usage line — ignored

@@ -88,18 +88,20 @@ struct SignalsRibbon: View {
                 burnRate: rate
             ))
         }
-        let cacheHit = signals.cacheHitToday.canonicalRate ?? signals.cacheHitToday.rate
-        let cacheMiss = signals.cacheHitToday.missRate ?? max(0, 1 - cacheHit)
-        out.append(Item(
-            id: "cache", icon: "tray.full.fill", iconColor: cacheColor(cacheHit),
-            chipText: "hit \(pct(cacheHit))% miss \(pct(cacheMiss))%",
-            label: "Cache hit", value: "\(pct(cacheHit))%", sub: "\(pct(cacheMiss))% miss",
-            alert: cacheHit >= 0.90 ? nil : cacheColor(cacheHit),
-            help:
-                "Cache today — hit is cacheRead / total input; miss is uncached input / total input. "
-                + "\(signals.cacheHitToday.cacheReadTokens) cached, "
-                + "\(signals.cacheHitToday.inputTokens) missed."
-        ))
+        if signals.cacheHitToday.measured {
+            let cacheHit = signals.cacheHitToday.canonicalRate ?? signals.cacheHitToday.rate
+            let cacheMiss = signals.cacheHitToday.missRate ?? max(0, 1 - cacheHit)
+            out.append(Item(
+                id: "cache", icon: "tray.full.fill", iconColor: cacheColor(cacheHit),
+                chipText: "hit \(pct(cacheHit))% miss \(pct(cacheMiss))%",
+                label: "Cache hit", value: "\(pct(cacheHit))%", sub: "\(pct(cacheMiss))% miss",
+                alert: cacheHit >= 0.90 ? nil : cacheColor(cacheHit),
+                help:
+                    "Cache today — hit is cacheRead / total input; miss is uncached input / total input. "
+                    + "\(signals.cacheHitToday.cacheReadTokens) cached, "
+                    + "\(signals.cacheHitToday.inputTokens) missed."
+            ))
+        }
         if let pressure = signals.contextPressure, pressure.status != "none" {
             out.append(Item(
                 id: "drag", icon: "memorychip.fill", iconColor: contextColor(pressure.status),

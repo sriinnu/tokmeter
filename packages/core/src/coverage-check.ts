@@ -283,7 +283,10 @@ export async function findUnreadFiles(opts: {
 
 /** One line for a warning: what was missed and where. */
 export function summarizeCoverage(report: CoverageReport, homeDir: string): string | null {
-  if (report.unread.length === 0) return null;
+  if (report.unread.length === 0)
+    return report.partial
+      ? `${report.date} may be missing usage because the coverage walk was incomplete. Run tokmeter coverage --date ${report.date} to check again.`
+      : null;
   const byFolder = new Map<string, number>();
   for (const f of report.unread) {
     const slash = Math.max(f.path.lastIndexOf("/"), f.path.lastIndexOf("\\"));
@@ -302,7 +305,7 @@ export function summarizeCoverage(report: CoverageReport, homeDir: string): stri
   const dbNote = quiet.length
     ? ` ${quiet.join(", ")} kept writing ${quiet.length === 1 ? "its database" : "their databases"} but gave no records; the app may have changed its format.`
     : "";
-  return `${report.date} may be missing usage: ${n} session file${n === 1 ? "" : "s"} changed that day that no parser read (${top}).${dbNote} Run \`tokmeter coverage --date ${report.date}\` for the list.`;
+  return `${report.date} may be missing usage: ${n} session file${n === 1 ? "" : "s"} changed that day that no parser read (${top}).${dbNote}${report.partial ? " Coverage walk incomplete." : ""} Run \`tokmeter coverage --date ${report.date}\` for the list.`;
 }
 
 // ─── Persistence: ~/.cache/tokmeter/coverage/<date>.json ───────────────────

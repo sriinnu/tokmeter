@@ -74,7 +74,7 @@ export class CopilotCliParser implements SessionParser {
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const out: TokenRecord[] = [];
     await this.scanStreaming(homeDir, opts, (records) => {
-      out.push(...records);
+      for (const item of records) out.push(item);
     });
     return out;
   }

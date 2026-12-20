@@ -53,6 +53,9 @@ async function startTestDaemon(scanIntervalSeconds = 120, scan = async () => {})
   }));
   const refreshToday = vi.fn(async () => {});
   vi.doMock("@sriinnu/tokmeter", () => ({
+    getReaderMetrics: () => ({}),
+    readCoverageReports: async () => [],
+    relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false, scanIntervalSeconds } }),
     localDateKey: () => "2026-09-08",
     pollAntigravityLiveStatus: vi.fn(),
@@ -276,6 +279,9 @@ test("a held HTTP port stops startup before any token, pid or identity is publis
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
   }));
   vi.doMock("@sriinnu/tokmeter", () => ({
+    getReaderMetrics: () => ({}),
+    readCoverageReports: async () => [],
+    relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
     localDateKey: () => "2026-09-08",
     pollAntigravityLiveStatus: vi.fn(),

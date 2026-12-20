@@ -22,6 +22,7 @@
 
 import { localDateKey } from "./date-utils.js";
 import type { DayPrices } from "./day-prices.js";
+import { reconcileResponseRecords, stableResponseKey } from "./response-identity.js";
 import type { ProviderId, TokenRecord } from "./types.js";
 
 /** Token-bucket sub-totals shared by per-day, per-model, per-project, etc. */
@@ -276,11 +277,9 @@ export function toNullMap<T>(obj: Record<string, T> | undefined): Record<string,
 export function recordFingerprint(r: TokenRecord): string {
   // OpenCode and Kilo share a message format. Parallel calls can have the
   // same timestamp and counts, while a replay retains the same message ID.
-  const message =
-    (r.provider === "opencode" || r.provider === "kilo-cli") && r.apiCallId
-      ? `|${r.apiCallId}`
-      : "";
-  return `${r.timestamp}|${r.provider}|${r.model}|${r.project}|${r.inputTokens}|${r.outputTokens}|${r.cacheReadTokens}|${r.cacheWriteTokens}|${r.reasoningTokens}${message}`;
+  const response = stableResponseKey(r);
+  if (response) return `response|${response}`;
+  return `${r.timestamp}|${r.provider}|${r.model}|${r.project}|${r.inputTokens}|${r.outputTokens}|${r.cacheReadTokens}|${r.cacheWriteTokens}|${r.reasoningTokens}`;
 }
 
 export function isValidRecord(r: TokenRecord): boolean {
@@ -335,7 +334,7 @@ export function aggregateRecordsByDay(records: TokenRecord[]): DailyAggregate[] 
   // over-counts a gap-filled day.
   const seenByDate = new Map<string, Set<string>>();
 
-  for (const r of records) {
+  for (const r of reconcileResponseRecords(records)) {
     // Same validity gate as the live fold path, so a cold rebuild produces
     // byte-identical day totals to what was accumulated live.
     if (!isValidRecord(r)) continue;
@@ -576,7 +575,7 @@ export function shouldKeepSealedDay(
   opts: { force: boolean }
 ): boolean {
   if (opts.force) return false;
-  if (rebuilt.totalTokens < existing.totalTokens) return true;
+  if (rebuilt.totalTokens < existing.totalTokens || losesKnownUsage(existing, rebuilt)) return true;
   // Cost is guarded too: a rebuild with kosha unreadable/offline (enrichCosts
   // is fail-soft) or a model since pruned from the registry re-derives the
   // same tokens at $0 — replacing would zero frozen historical cost. The one
@@ -860,4 +859,25 @@ export function mergeDailyAggregate(
   }
 
   return out;
+}
+
+const fields = [
+  "inputTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+  "cacheWrite1hTokens",
+  "outputTokens",
+  "reasoningTokens",
+] as const;
+function losesBuckets(before: TokenBuckets, after?: TokenBuckets) {
+  return fields.some((k) => (before[k] ?? 0) > (after?.[k] ?? 0));
+}
+export function losesKnownUsage(before: DailyAggregate, after: DailyAggregate) {
+  if (losesBuckets(before, after)) return true;
+  for (const dimension of ["providers", "models", "projects"] as const) {
+    for (const [key, bucket] of Object.entries(before[dimension])) {
+      if (losesBuckets(bucket, after[dimension][key])) return true;
+    }
+  }
+  return false;
 }

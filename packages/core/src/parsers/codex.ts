@@ -1,3 +1,4 @@
+import { recordReaderSkips } from "./utils/reader-metrics.js";
 /**
  * @sriinnu/tokmeter-core — Codex CLI session parser.
  *
@@ -54,6 +55,8 @@ import {
   findFiles,
   getConfiguredProviderPaths,
   mapWithConcurrency,
+  recordReaderBytes,
+  recordReaderCacheOutcome,
   visitJsonlLines,
 } from "./utils.js";
 
@@ -843,6 +846,60 @@ export async function parseCodexFile(
   });
 }
 
+// Cache only clean, unchanged bounded scans. Any edit requires parsing the
+// whole winning rollout again: structured usage can supersede earlier legacy
+// events. Never persist these transient records or cache calculated costs.
+const warmRollouts = new Map<string, { key: string; records: TokenRecord[] }>();
+let warmCount = 0;
+function copyRollout(records: TokenRecord[]) {
+  return records.map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
+}
+async function rolloutRevision(file: string) {
+  try {
+    const st = await stat(file, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
+  } catch {
+    return undefined;
+  }
+}
+async function readRollout(file: string, size: number, opts?: ScanFilterOptions) {
+  const key = opts?.modifiedSinceMs !== undefined ? await rolloutRevision(file) : undefined;
+  const hit = warmRollouts.get(file);
+  if (key && hit?.key === key) {
+    warmRollouts.delete(file);
+    warmRollouts.set(file, hit);
+    recordReaderCacheOutcome("codex", "hit");
+    return copyRollout(hit.records);
+  }
+  let clean = true;
+  const records = await parseCodexFile(
+    file,
+    size,
+    (msg, detail) => {
+      clean = false;
+      opts?.onWarning?.(msg, detail);
+    },
+    (msg) => {
+      clean = false;
+      opts?.onNotice?.(msg);
+    }
+  );
+  recordReaderCacheOutcome("codex", hit && key ? "replacement" : "miss");
+  recordReaderBytes("codex", size);
+  if (clean && key && records.length <= 12000 && (await rolloutRevision(file)) === key) {
+    warmCount -= warmRollouts.get(file)?.records.length ?? 0;
+    warmRollouts.delete(file);
+    warmRollouts.set(file, { key, records: copyRollout(records) });
+    warmCount += records.length;
+    while (warmRollouts.size > 256 || warmCount > 24000) {
+      const first = warmRollouts.keys().next().value!;
+      warmCount -= warmRollouts.get(first)!.records.length;
+      warmRollouts.delete(first);
+    }
+  }
+  return records;
+}
+
 export class CodexParser implements SessionParser {
   readonly providerId = "codex" as const;
 
@@ -898,7 +955,7 @@ export class CodexParser implements SessionParser {
       }
     }
     // Today-only scans skip files untouched since the watermark BEFORE the
-    // (expensive) fork-dedup + full re-parse. Codex keeps no record cache, so
+    // (expensive) fork-dedup and validation. Cold scans have no rollout cache, so
     // this is the single biggest win: a today refresh stops cold-reading
     // months of rollout-*.jsonl and reads only today's couple of files.
     if (opts?.modifiedSinceMs !== undefined) {
@@ -920,6 +977,7 @@ export class CodexParser implements SessionParser {
       // the watermark: mtime can never drop a file that has real recent data. It
       // over-keeps rewritten-but-stale files (a blanked/backed-up old rollout) —
       // that's fine, (2) prunes those precisely and cheaply.
+      const candidates = allFiles.length;
       allFiles = await filterFilesByMtime(allFiles, watermark);
       // (2) newest-EVENT-time — the real drop authority. A 64 KB tail read gives
       // the file's newest event timestamp (append-only ⇒ newest is last). Drop
@@ -939,8 +997,10 @@ export class CodexParser implements SessionParser {
         const t = newest[i];
         return t === null || t >= watermark;
       });
+      recordReaderSkips("codex", candidates - allFiles.length);
     }
     const files = await dedupForkedFiles(allFiles, opts?.onWarning);
+    recordReaderSkips("codex", allFiles.length - files.length);
 
     // Stat the winners once, then split by size. Large files are parsed ALONE
     // and streamed line-by-line (a 200 MB fork-replay rollout never overlaps
@@ -963,12 +1023,12 @@ export class CodexParser implements SessionParser {
 
     // Big ones: strictly one at a time.
     for (const f of large) {
-      await onFile(await parseCodexFile(f.file, f.size, opts?.onWarning, opts?.onNotice));
+      await onFile(await readRollout(f.file, f.size, opts));
     }
     // Small ones: a bounded concurrent batch. onFile's fold is synchronous, so
     // interleaved awaits here can't corrupt the caller's accumulators.
     await mapWithConcurrency(small, CODEX_SCAN_CONCURRENCY, async (f) => {
-      await onFile(await parseCodexFile(f.file, f.size, opts?.onWarning, opts?.onNotice));
+      await onFile(await readRollout(f.file, f.size, opts));
     });
   }
 }

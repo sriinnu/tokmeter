@@ -39,6 +39,7 @@ import {
   filterFilesByMtime,
   findFiles,
   getCachedRecords,
+  recordReaderBytes,
   setCachedRecords,
 } from "./utils.js";
 
@@ -195,7 +196,7 @@ export class DeepSeekHarnessParser implements SessionParser {
 
     const records: TokenRecord[] = [];
     for (const file of files) {
-      const cached = await getCachedRecords(file, homeDir);
+      const cached = await getCachedRecords(file, homeDir, this.providerId);
       if (cached.hit) {
         records.push(...cached.records);
         continue;
@@ -203,7 +204,7 @@ export class DeepSeekHarnessParser implements SessionParser {
       // Compressed bytes can't resume from an offset, so a changed file is
       // re-read whole.
       const parsed = await this.parseFile(file, opts, homeDir);
-      records.push(...parsed);
+      for (const item of parsed) records.push(item);
     }
     return dedupAcrossFiles(records);
   }
@@ -216,7 +217,7 @@ export class DeepSeekHarnessParser implements SessionParser {
     // Stat before reading: an append during the read then fails the next
     // exact-match cache check instead of being skipped.
     let bytes: Buffer;
-    let snapshot: { mtimeMs: number; size: number };
+    let snapshot: { mtimeMs: number; size: number; dev: number; ino: number; ctimeMs: number };
     try {
       snapshot = await stat(file);
       if (snapshot.size > MAX_SESSION_BYTES) {
@@ -336,9 +337,17 @@ export class DeepSeekHarnessParser implements SessionParser {
     await setCachedRecords(
       file,
       records,
-      { mtimeMs: snapshot.mtimeMs, sizeBytes: snapshot.size },
-      homeDir
+      {
+        mtimeMs: snapshot.mtimeMs,
+        sizeBytes: snapshot.size,
+        dev: snapshot.dev,
+        ino: snapshot.ino,
+        ctimeMs: snapshot.ctimeMs,
+      },
+      homeDir,
+      this.providerId
     );
+    recordReaderBytes(this.providerId, snapshot.size);
     return records;
   }
 }

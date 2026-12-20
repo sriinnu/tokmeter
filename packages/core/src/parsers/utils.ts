@@ -27,6 +27,15 @@ export {
   visitJsonlLines,
 } from "./utils/jsonl.js";
 export {
+  getReaderMetrics,
+  type ProviderReaderMetrics,
+  type ReaderCacheOutcome,
+  type ReaderMetricsSnapshot,
+  recordReaderBytes,
+  recordReaderCacheOutcome,
+  resetReaderMetrics,
+} from "./utils/reader-metrics.js";
+export {
   clearRecordCache,
   flushAllRecordCaches,
   getCachedKoshaMtime,

@@ -1,3 +1,9 @@
+import { localDateKey } from "./date-utils.js";
+import type { DayPrices } from "./day-prices.js";
+import { recordReaderFault } from "./parsers/utils/reader-metrics.js";
+import { saveRecordCacheAsync } from "./parsers/utils/record-cache.js";
+import { readRateSnapshot } from "./price-snapshots.js";
+import { reconcileResponseRecords } from "./response-identity.js";
 /**
  * @sriinnu/tokmeter-core — Parser orchestration + windowed raw scans.
  *
@@ -12,11 +18,7 @@
 import { startOfLocalDay } from "./date-utils.js";
 import { CUSTOM_ELIGIBLE } from "./parsers/custom-source.js";
 import { getParsers } from "./parsers/index.js";
-import {
-  markRecordCacheDirty,
-  saveRecordCacheToDisk,
-  settleInferredTimes,
-} from "./parsers/utils.js";
+import { markRecordCacheDirty, settleInferredTimes } from "./parsers/utils.js";
 import type { PricingService } from "./pricing.js";
 import { enrichCosts, toErrorMessage, type UnpricedTracker } from "./pricing-enrichment.js";
 import type {
@@ -33,6 +35,7 @@ export interface ScanContext {
   pricing: PricingService;
   skipPricing: boolean;
   parsers?: SessionParser[];
+  sealedPrices?: (date: string) => DayPrices | undefined;
 }
 
 /**
@@ -87,6 +90,7 @@ export function providerFault(
   message: string,
   detail?: ScanFaultDetail
 ): ScanWarning {
+  recordReaderFault(provider);
   return {
     scope: "provider",
     provider,
@@ -155,6 +159,7 @@ export async function scanRawRecords(
         }
         return settled.records;
       } catch (error) {
+        recordReaderFault(parser.providerId);
         warnings.push({
           scope: "provider",
           provider: parser.providerId,
@@ -166,7 +171,7 @@ export async function scanRawRecords(
   );
 
   const requested = providers?.length ? new Set(providers) : null;
-  const flat = results.flat();
+  const flat = reconcileResponseRecords(results.flat());
   const records = requested ? flat.filter((r) => requested.has(r.provider)) : flat;
 
   if (records.length > 0 && !ctx.skipPricing) {
@@ -187,18 +192,29 @@ export async function scanRawRecords(
     const referenceTimestamp = Date.now();
     const recordsToPrice = selectRecordsToPrice(records, warningScope, referenceTimestamp);
     if (recordsToPrice.length > 0) {
+      const historic = new Map<string, DayPrices | undefined>();
+      const today = localDateKey(referenceTimestamp);
       const enriched = await enrichCosts(
         recordsToPrice,
         ctx.pricing,
         warningScope,
         warnings,
-        unpricedTracker
+        unpricedTracker,
+        warningScope === "history"
+          ? (r) => {
+              const date = localDateKey(r.timestamp);
+              if (date >= today) return;
+              if (!historic.has(date))
+                historic.set(date, ctx.sealedPrices?.(date) ?? readRateSnapshot(ctx.homeDir, date));
+              return historic.get(date)?.[r.model]?.card;
+            }
+          : undefined
       );
       if (enriched > 0) markRecordCacheDirty(ctx.homeDir);
     }
   }
 
-  saveRecordCacheToDisk(ctx.homeDir, { force: warningScope === "history" });
+  await saveRecordCacheAsync(ctx.homeDir, { force: warningScope === "history" });
   return records;
 }
 

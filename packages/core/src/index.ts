@@ -41,6 +41,7 @@ export {
   readLatestSnapshot as readLatestAntigravitySnapshot,
   readSnapshotHistory as readAntigravitySnapshotHistory,
 } from "./antigravity-live.js";
+export { type CacheEconomics, cacheActivity, cacheEconomics } from "./cache-economics.js";
 export {
   ALL_CLEANERS,
   getCleaner,
@@ -175,6 +176,7 @@ export {
   getParser,
   getParsers,
 } from "./parsers/index.js";
+export { getReaderMetrics } from "./parsers/utils/reader-metrics.js";
 export {
   clearRecordCache,
   flushAllRecordCaches,
@@ -238,6 +240,7 @@ export {
   renderReceiptSvg,
   renderReceiptText,
 } from "./receipt.js";
+export { relayIssues } from "./relay-integrity.js";
 export { UnsafeArchiveError } from "./restore-guard.js";
 export * from "./session-health.js";
 export { computeStatbarSignals } from "./signals.js";
