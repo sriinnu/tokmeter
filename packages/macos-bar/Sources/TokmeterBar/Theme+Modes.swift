@@ -11,6 +11,7 @@ import SwiftUI
 
 /// How the whole popover surface paints itself.
 enum BackgroundMode {
+    case orbitNight, bloomRose, indexWhite
     case dark             // Standard macOS dark background
     case darkGradient     // Subtle top→bottom dark gradient
     case deepIndigo       // Neutral graphite (Carbon; legacy mode name)
@@ -31,6 +32,9 @@ enum BackgroundMode {
         switch self {
         case .skin(let skin):
             return skin.spec.surface
+        case .orbitNight: return Color(red: 0.04, green: 0.075, blue: 0.17)
+        case .bloomRose: return Color(red: 1.0, green: 0.965, blue: 0.95)
+        case .indexWhite: return Color(red: 0.975, green: 0.98, blue: 0.99)
         case .dark:
             return Color(NSColor.windowBackgroundColor)
         case .darkGradient:
@@ -74,7 +78,7 @@ enum BackgroundMode {
     var isLight: Bool {
         switch self {
         case .skin(let skin): return skin.spec.isLight
-        case .lightCream, .paperWarm, .blueprintGrid, .noiseYellow, .mintPeach, .glassBlur: return true
+        case .bloomRose, .indexWhite, .lightCream, .paperWarm, .blueprintGrid, .noiseYellow, .mintPeach, .glassBlur: return true
         default: return false
         }
     }
@@ -93,7 +97,7 @@ enum BackgroundMode {
 
     /// Secondary/label text color.
     var secondaryTextColor: Color {
-        isLight ? Color.black.opacity(0.65) : Color.white.opacity(0.55)
+        isLight ? Color.black.opacity(0.65) : Color.white.opacity(0.69)
     }
 
     /// The subtle gradient pair applied to the outer background.
@@ -104,7 +108,7 @@ enum BackgroundMode {
             return skin.spec.gradient
         case .darkGradient:
             return [base, base.opacity(0.92)]
-        case .deepIndigo:
+        case .orbitNight, .bloomRose, .indexWhite, .deepIndigo:
             return [base, base]
         case .deepMagenta:
             return [base, Color(red: 0.04, green: 0.02, blue: 0.08)]
@@ -136,6 +140,7 @@ enum BackgroundMode {
 
 /// How the giant "$48.95 / today" header renders. Branch on this in the view.
 enum HeroMode {
+    case illustrated
     case nebulaGradient     // Classic purple→magenta→orange diagonal
     case nocturneCalm       // Carbon: flat graphite and copper rule
     case daylightSoft       // Cream with soft color wave; dark foreground
@@ -155,6 +160,7 @@ enum HeroMode {
 
 /// How KPI cards and list rows render — fill, border, corner radius, shadow.
 enum CardMode {
+    case orbitPanel, bloomPanel, indexPanel
     case glossyDark       // Prism: shared dark surface and spectrum rim
     case flatDark         // Carbon: flat graphite fill
     case lightPaper       // Daylight: white fill with soft shadow
@@ -177,7 +183,10 @@ enum CardMode {
         case .neonOutlined: return 10
         case .glassFrost: return 14
         case .auroraGlass: return 18
-        case .flatDark: return 6
+        case .orbitPanel: return 16
+        case .bloomPanel: return 20
+        case .indexPanel: return 0
+        case .flatDark: return 3
         case .glossyDark: return 16
         case .noiseStuck: return 8
         case .mintHairline: return 14

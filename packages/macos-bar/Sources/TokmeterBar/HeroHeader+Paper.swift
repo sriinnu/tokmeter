@@ -8,42 +8,43 @@
 import SwiftUI
 
 extension HeroHeader {
+    // Let the edition give way before shortening a live project's name.
+    private func dateline(showEdition: Bool) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Kicker(text: BroadsheetDateline.date()).fixedSize()
+            if showEdition {
+                Text("·").font(Broadsheet.kickerFont).foregroundColor(Broadsheet.muted)
+                Kicker(text: BroadsheetDateline.edition(daysRecorded: loader.allDaily.count),
+                       color: Broadsheet.muted).fixedSize()
+            }
+            Spacer(minLength: 4)
+            cacheWalletToggle
+            statusIndicator.fixedSize(horizontal: showEdition, vertical: false)
+        }
+    }
+
     var paperMasthead: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
-                Kicker(text: BroadsheetDateline.date())
-                    .lineLimit(1)
-                    .fixedSize()
-                // The edition number gives way first when a live session
-                // needs the room; the date never wraps.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        Text("·").font(Broadsheet.kickerFont).foregroundColor(Broadsheet.muted)
-                        Kicker(text: BroadsheetDateline.edition(daysRecorded: loader.allDaily.count),
-                               color: Broadsheet.muted)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    EmptyView()
-                }
-                .layoutPriority(-1)
-                Spacer(minLength: 4)
-                cacheWalletToggle
-                statusIndicator
+            ViewThatFits(in: .horizontal) {
+                dateline(showEdition: true)
+                dateline(showEdition: false)
             }
             .frame(minHeight: 22)
             .padding(.bottom, 4)
 
             InkRule(weight: 0.5)
 
-            Text("The Tokmeter")
-                .font(Broadsheet.display(28))
-                .tracking(-0.6)
-                .foregroundColor(Broadsheet.ink)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 4)
-                .padding(.bottom, 3)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 12) {
+                ornament
+                Text("The Tokmeter")
+                    .font(Broadsheet.display(31))
+                    .tracking(-0.9)
+                    .foregroundColor(Broadsheet.ink)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+                ornament
+            }
+            .padding(.vertical, 5)
 
             DoubleRule()
 
@@ -57,6 +58,15 @@ extension HeroHeader {
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Broadsheet.stock)
+    }
+
+    private var ornament: some View {
+        HStack(spacing: 5) {
+            InkRule(weight: 0.5)
+            Rectangle().fill(Broadsheet.ink).frame(width: 4, height: 4).rotationEffect(.degrees(45))
+            InkRule(weight: 0.5)
+        }
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -81,7 +91,7 @@ extension HeroHeader {
         VStack(alignment: .leading, spacing: 2) {
             Kicker(text: kicker, color: Broadsheet.muted)
             Text(value)
-                .font(Broadsheet.display(34))
+                .font(Broadsheet.display(36))
                 .monospacedDigit()
                 .tracking(-0.8)
                 .foregroundColor(Broadsheet.ink)

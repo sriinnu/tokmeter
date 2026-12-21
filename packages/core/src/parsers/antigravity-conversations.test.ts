@@ -187,6 +187,50 @@ function onQuery(fragment: string, commit: () => void) {
 }
 
 describe("Antigravity conversation databases", () => {
+  // The published Node entry runs in a real worker without a TS loader.
+  const workerModule = new URL("../../dist/parsers/antigravity-reader.js", import.meta.url);
+  it.skipIf(!existsSync(workerModule))(
+    "keeps concurrent worker results separate across batches and read errors",
+    async () => {
+      const { ConversationReader }: typeof import("./antigravity-reader.js") = await import(
+        workerModule.href
+      );
+      const reader = ConversationReader.forScan();
+      if (!reader) throw new Error("Compiled Node reader unavailable");
+      const gens = Array.from({ length: 521 }, (_, i) =>
+        generation({
+          calls: [{ input: i + 1, response: 2, thinking: 3, id: `row-${i}` }],
+          lastStep: i,
+          modelId: "gemini-2.5-pro",
+          modelEnum: "M97",
+        })
+      );
+      const steps = Array.from({ length: 4100 }, (_, idx) => ({ idx, ms: T0 + idx * 1000 }));
+      const path = seedConversation("worker", gens, steps);
+      const broken = join(home, "broken.db");
+      writeFileSync(broken, "not a database");
+      try {
+        const [result, names] = await Promise.all([
+          reader.read(path, false),
+          reader.read(path, true),
+          expect(reader.read(broken, false)).rejects.toThrow(),
+        ]);
+        expect(result.stepTimes).toEqual(steps.map((s) => s.ms));
+        expect(result.gens.map((g) => g.calls[0].apiCallId)).toEqual(
+          gens.map((_, i) => `row-${i}`)
+        );
+        expect(result.gens.at(-1)).toMatchObject({
+          timestamp: steps[520].ms,
+          calls: [{ inputTokens: 521, outputTokens: 2, reasoningTokens: 3 }],
+        });
+        expect(names.ids.get("M97")).toBe("gemini-2.5-pro");
+        expect(result.cwd).toBe("/work/demo-app");
+      } finally {
+        await reader.close();
+      }
+    }
+  );
+
   it("keeps step timestamps and usage on one WAL snapshot", async () => {
     const make = (input: number) =>
       generation({

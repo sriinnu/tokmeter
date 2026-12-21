@@ -188,15 +188,27 @@ final class PopoverLayoutTests: XCTestCase {
         let swarmJson = #"""
         {"project":"swarm-omega-1000-ann-b28b1503-extra-long-project-name","totalCost":14.03,"totalTokens":198000000,"activeDays":1,"lastUsed":1,
          "subagentTokens":74000000,"subagentCost":5.20,"subagentRecords":42,
-         "providers":[{"provider":"claude-code","totalTokens":198000000,"cost":14.03,"models":[],"percentageOfTotal":1}],
+         "providers":[
+           {"provider":"claude-code","totalTokens":132000000,"cost":10.02,"models":["opus-5-5"],"percentageOfTotal":0.7142},
+           {"provider":"antigravity","totalTokens":66000000,"cost":4.01,"models":["opus-5-5"],"percentageOfTotal":0.2858}
+         ],
          "models":[
-           {"provider":"claude-code","model":"opus-5-5","totalTokens":198000000,"cost":14.03}
+           {"provider":"claude-code","model":"opus-5-5","totalTokens":132000000,"cost":10.02},
+           {"provider":"antigravity","model":"opus-5-5","totalTokens":66000000,"cost":4.01}
          ]}
         """#
         let auriva = try JSONDecoder().decode(ProjectData.self, from: Data(aurivaJson.utf8))
         let swarm = try JSONDecoder().decode(ProjectData.self, from: Data(swarmJson.utf8))
         XCTAssertEqual(auriva.subagentSummaryLabel, "94% subagents")
         XCTAssertEqual(swarm.subagentSummaryLabel, "37% subagents")
+        // Same project and model, separate providers. The subagent share is
+        // already included in the project total.
+        XCTAssertEqual(swarm.agentModels.map(\.id), ["claude-code::opus-5-5", "antigravity::opus-5-5"])
+        XCTAssertEqual(swarm.uniqueModels.count, 1)
+        let summary = try XCTUnwrap(swarm.uniqueModels.first)
+        XCTAssertEqual(summary.providers, ["claude-code", "antigravity"])
+        XCTAssertEqual(summary.totalTokens, swarm.totalTokens)
+        XCTAssertEqual(summary.cost, swarm.totalCost, accuracy: 0.000001)
         let nowSec = Date().timeIntervalSince1970
         let preferences = try XCTUnwrap(UserDefaults(suiteName: "TokmeterPopoverLayoutTests"))
 

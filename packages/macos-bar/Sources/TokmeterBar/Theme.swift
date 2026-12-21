@@ -10,15 +10,7 @@
 // Switching a theme re-dresses every surface without changing any view logic.
 // The user picks a theme in Settings; persisted via @AppStorage("appTheme").
 //
-// Themes:
-//   • Prism     — dark glass, spectrum edges, gold monetary figures (default)
-//   • Carbon    — graphite panels, copper values, monospaced figures
-//   • Daylight  — cream/ivory light theme for light-mode Mac users
-//   • Synthwave — retrofuture horizon sun + grid + neon-outlined cards
-//   • HUD       — tactical sci-fi with mono typography and status overlays
-//   • Terminal  — pure CRT: black phosphor-green mono, scanlines, cursor
-//   • Paper     — editorial: warm cream, serif display numbers, hairlines
-//   • Glass     — translucent material panels + cool-neutral accents
+// Picker groups below are shared with Hub settings.
 
 import SwiftUI
 
@@ -76,6 +68,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     case hud
     case terminal
     case paper
+    case orbit, bloom, index
     case glass
     case aurora // Lagoon; keep the stored identifier for existing preferences.
     case blueprint
@@ -88,19 +81,22 @@ enum AppTheme: String, CaseIterable, Identifiable {
     case deck
     case passbook
 
-    /// Order the picker shows. Hidden cases stay in the enum so persisted
-    /// settings don't crash on decode.
-    /// - Daylight: Paper covers light better.
-    /// - Blueprint: only the hero got the grid; rest was naked cream.
-    /// - Mint: warmer-Paper-cousin — concept didn't differentiate enough.
-    /// - HUD: even amber-rework couldn't carry it. Terminal owns the
-    ///   instrument-panel space already.
-    /// - Synthwave: costume that scrolling-grid couldn't save.
-    /// - Noise: yellow surfaces and white cards compete with usage colors.
-    static let allCases: [AppTheme] = [
-        .terminal, .paper, .meter, .pump, .rams, .deck, .passbook,
-        .nebula, .aurora, .nocturne, .glass,
+    static let defaultTheme: AppTheme = .terminal
+
+    struct Family: Identifiable {
+        let id: String
+        let themes: [AppTheme]
+    }
+
+    // Classics stay selectable. A saved theme is never replaced by a new design.
+    static let families = [
+        Family(id: "Dark", themes: [.terminal, .nebula, .aurora, .nocturne]),
+        Family(id: "Light", themes: [.paper, .glass]),
+        Family(id: "Illustrated", themes: [.orbit, .bloom, .index]),
+        Family(id: "Instruments", themes: [.deck, .rams]),
+        Family(id: "Classics", themes: [.meter, .pump, .passbook]),
     ]
+    static let allCases = families.flatMap(\.themes)
 
     /// The visible theme a retired one maps to. A stored hidden theme kept
     /// rendering (its code paths still exist) while the picker showed nothing
@@ -129,6 +125,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return skin.spec.displayName }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.displayName
+        case .orbit:     return "Orbit"
+        case .bloom:     return "Bloom"
+        case .index:     return "Index"
         case .nebula:    return "Prism"
         case .nocturne:  return "Carbon"
         case .daylight:  return "Daylight"
@@ -148,15 +147,18 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return skin.spec.tagline }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.tagline
-        case .nebula:    return "Iridescent edges, dark glass"
-        case .nocturne:  return "Graphite, copper, precise type"
+        case .orbit:     return "Cobalt arcs"
+        case .bloom:     return "Rose petals"
+        case .index:     return "Swiss grid"
+        case .nebula:    return "Cut violet glass"
+        case .nocturne:  return "Copper & graphite"
         case .daylight:  return "Cream daytime view"
         case .synthwave: return "Retrofuture neon"
         case .hud:       return "Tactical panel"
-        case .terminal:  return "CRT phosphor retro"
-        case .paper:     return "Editorial serif"
+        case .terminal:  return "Phosphor console"
+        case .paper:     return "Daily broadsheet"
         case .glass:     return "Frosted glass"
-        case .aurora:    return "Deep teal and clear mint"
+        case .aurora:    return "Mint & deep teal"
         case .blueprint: return "Drafting paper, cyan grid"
         case .noise:     return "Neobrutalist canary yellow"
         case .mint:      return "Warm peach + lime accent"
@@ -167,6 +169,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return skin.spec.icon }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.icon
+        case .orbit:     return "circle.dashed"
+        case .bloom:     return "camera.macro"
+        case .index:     return "square.grid.3x3.fill"
         case .nebula:    return "diamond.fill"
         case .nocturne:  return "square.stack.3d.up.fill"
         case .daylight:  return "sun.max.fill"
@@ -195,6 +200,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return .skin(skin) }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
+        case .orbit:     return .orbitNight
+        case .bloom:     return .bloomRose
+        case .index:     return .indexWhite
         case .nebula:    return .darkGradient
         case .nocturne:  return .deepIndigo
         case .daylight:  return .lightCream
@@ -214,6 +222,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return .skin(skin) }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
+        case .orbit, .bloom, .index: return .illustrated
         case .nebula:    return .nebulaGradient
         case .nocturne:  return .nocturneCalm
         case .daylight:  return .daylightSoft
@@ -233,6 +242,9 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return .skin(skin) }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
+        case .orbit:     return .orbitPanel
+        case .bloom:     return .bloomPanel
+        case .index:     return .indexPanel
         case .nebula:    return .glossyDark
         case .nocturne:  return .flatDark
         case .daylight:  return .lightPaper
@@ -252,6 +264,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     var costInk: Color {
         if let skin { return skin.spec.costInk }
         if self == .paper { return Broadsheet.ink }
+        if self == .orbit || self == .bloom || self == .index { return colors.highlight }
         if self == .nocturne { return Color(.sRGB, red: 1.0, green: 0.72, blue: 0.51) }
         if self == .aurora { return Color(.sRGB, red: 1.0, green: 0.75, blue: 0.64) }
         return backgroundMode.isLight
@@ -287,6 +300,18 @@ enum AppTheme: String, CaseIterable, Identifiable {
         if let skin { return skin.spec.fonts }
         switch self {
         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.fonts
+        case .orbit:
+            return ThemeFonts(heroDesign: .rounded, heroWeight: .semibold,
+                              valueDesign: .rounded, valueWeight: .bold,
+                              labelDesign: .monospaced, bodyDesign: .default)
+        case .bloom:
+            return ThemeFonts(heroDesign: .serif, heroWeight: .medium,
+                              valueDesign: .rounded, valueWeight: .semibold,
+                              labelDesign: .rounded, bodyDesign: .rounded)
+        case .index:
+            return ThemeFonts(heroDesign: .default, heroWeight: .black,
+                              valueDesign: .default, valueWeight: .bold,
+                              labelDesign: .default, bodyDesign: .default)
         case .nebula:
             return ThemeFonts(heroDesign: .default, heroWeight: .bold,
                               valueDesign: .default, valueWeight: .bold,

@@ -16,7 +16,7 @@ import SwiftUI
 
 enum DeckSkin: SkinSpec {
     static let displayName = "Deck"
-    static let tagline = "Hi-fi VFD deck"
+    static let tagline = "Studio display"
     static let icon = "waveform"
 
     /// Brushed fascia, a touch lighter at the top like a lit faceplate.
@@ -53,8 +53,8 @@ enum DeckSkin: SkinSpec {
     // MARK: - Type
 
     /// Engraved fascia legend: small, expanded, tracked capitals.
-    static func legendFont(_ size: CGFloat = 8) -> Font {
-        .system(size: size, weight: .semibold).width(.expanded)
+    static func legendFont(_ size: CGFloat = 10) -> Font {
+        .system(size: max(9, size), weight: .bold)
     }
 
     static func vfdFont(_ size: CGFloat) -> Font {
@@ -80,7 +80,7 @@ enum DeckSkin: SkinSpec {
                     .frame(width: 10)
                     .accessibilityHidden(true)
                 Text("USAGE DETAILS")
-                    .font(legendFont(8))
+                    .font(legendFont(10))
                     .tracking(1.6)
                     .foregroundColor(face)
                     .fixedSize()
@@ -93,7 +93,7 @@ enum DeckSkin: SkinSpec {
         AnyView(
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("NOTE")
-                    .font(legendFont(7))
+                    .font(legendFont(9))
                     .tracking(1.2)
                     .foregroundColor(amber)
                 Text(text)
@@ -124,12 +124,11 @@ enum DeckSkin: SkinSpec {
                         .tracking(2.4)
                         .foregroundColor(face)
                         .accessibilityAddTraits(.isHeader)
-                    Text(deckModel)
-                        .font(legendFont())
-                        .tracking(1.4)
-                        .foregroundColor(legend)
-                        .lineLimit(1)
-                        .layoutPriority(-1)
+                    ViewThatFits(in: .horizontal) {
+                        Text(deckModel).font(legendFont()).tracking(1.4)
+                            .foregroundColor(legend).fixedSize()
+                        EmptyView()
+                    }.layoutPriority(-1)
                     Spacer(minLength: 4)
                     header.cacheWalletToggle
                     lamps
@@ -160,7 +159,7 @@ enum DeckSkin: SkinSpec {
             HStack(spacing: 6) {
                 if live, let session = loader.liveSession {
                     Text("\(Fmt.projectBasename(session.project)) · \(Fmt.liveAge(session.ageSeconds))".uppercased())
-                        .font(vfdFont(9))
+                        .font(vfdFont(10))
                         .foregroundColor(legend)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -179,10 +178,10 @@ enum DeckSkin: SkinSpec {
             .layoutPriority(1)
         }
 
-        /// "Token deck · TD-284": the model number is the days recorded.
+        /// The model number is the number of days recorded.
         private var deckModel: String {
             let days = loader.allDaily.count
-            return days > 0 ? "TOKEN DECK · TD-\(days)" : "TOKEN DECK"
+            return days > 0 ? "TD-\(days)" : "DECK"
         }
 
         @ViewBuilder
@@ -203,14 +202,13 @@ enum DeckSkin: SkinSpec {
                     HStack {
                         LampLegend(text: "Today · tokens")
                         Spacer()
-                        LampLegend(text: "Est. API $")
+                        LampLegend(text: "Est. API cost")
                     }
                     HStack(alignment: .lastTextBaseline) {
-                        VFDText(Fmt.number(loader.todayTokens), size: 40)
+                        VFDText(Fmt.number(loader.todayTokens), size: 38)
                             .accessibilityLabel("Tokens today: \(Fmt.number(loader.todayTokens))")
                         Spacer(minLength: 8)
-                        VFDText(header.estimatedCostText.replacingOccurrences(of: "$", with: ""),
-                                size: 28, color: amber)
+                        VFDText(header.estimatedCostText, size: 32, color: amber)
                             .help("Usage valued at model API rates. Tool-reported costs are listed separately.")
                             .accessibilityLabel("Estimated API cost today: \(header.estimatedCostText)")
                     }
@@ -239,12 +237,12 @@ enum DeckSkin: SkinSpec {
             }()
             VStack(alignment: .leading, spacing: 3) {
                 if !parts.isEmpty {
-                    HStack(spacing: 12) {
+                    InlineFlowLayout(horizontalSpacing: 12, verticalSpacing: 4) {
                         ForEach(parts, id: \.0) { part in
                             Text(part.0)
-                                .font(vfdFont(10.5))
+                                .font(vfdFont(11))
                                 .foregroundColor(part.1)
-                                .shadow(color: cyan.opacity(0.45), radius: 3)
+                                .shadow(color: cyan.opacity(0.14), radius: 1)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
@@ -381,7 +379,7 @@ enum DeckSkin: SkinSpec {
                     // Tokens per day: the cost per day is already the chart below.
                     if let tokens = rows.first(where: { $0.id == "tokens" }), tokens.spark.count > 1 {
                         VStack(alignment: .leading, spacing: 5) {
-                            LampLegend(text: "Spectrum · tok/day")
+                            LampLegend(text: "Tokens / day")
                             Spectrum(values: tokens.spark, days: tokens.sparkDays, theme: theme)
                         }
                         .frame(width: 132)
@@ -394,7 +392,7 @@ enum DeckSkin: SkinSpec {
             let inkColor = row.alert ?? (row.id == "cost" ? amber : cyan)
             return HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(row.name.uppercased())
-                    .font(legendFont(7.5))
+                    .font(legendFont(9))
                     .tracking(1.2)
                     .foregroundColor(legend)
                     .lineLimit(1)
@@ -470,7 +468,7 @@ enum DeckSkin: SkinSpec {
                 HStack(spacing: 4) {
                     ForEach(Array(shownDays.enumerated()), id: \.offset) { _, d in
                         Text(weekday(d.date))
-                            .font(vfdFont(8.5))
+                            .font(vfdFont(10))
                             .foregroundColor(legend)
                             .frame(maxWidth: .infinity)
                     }
@@ -504,7 +502,7 @@ enum DeckSkin: SkinSpec {
         var body: some View {
             HStack(spacing: 8) {
                 Text(label.replacingOccurrences(of: "’", with: "'"))
-                    .font(legendFont(8))
+                    .font(legendFont(10))
                     .tracking(1.3)
                     .foregroundColor(legend)
                     .lineLimit(1)
@@ -533,33 +531,34 @@ enum DeckSkin: SkinSpec {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(row.name)
-                        .font(vfdFont(11))
+                        .font(vfdFont(12))
                         .foregroundColor(face)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(row.name)
                     if let provider = row.provider {
-                        Text(provider.uppercased())
-                            .font(legendFont(6.5))
-                            .tracking(1)
+                        Text(provider)
+                            .font(vfdFont(10))
                             .foregroundColor(legend)
                             .lineLimit(1)
                     }
                 }
-                .frame(width: 104, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 TunerScale(share: row.share > 0 ? row.share : nil, muted: row.activityOnly)
-                    .frame(height: 18)
+                    .frame(width: 98, height: 17)
                     .help(row.help)
                 Text(row.activityOnly ? (Fmt.isFreeModel(row.model.model) ? "free" : "n/a") : Fmt.money(row.model.cost))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .font(vfdFont(11.5))
+                    .font(vfdFont(12))
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundColor(row.activityOnly ? legend : amber)
-                    .frame(width: 58, alignment: .trailing)
+                    .frame(minWidth: 58, alignment: .trailing)
+                    .layoutPriority(1)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(row.activityOnly
-                ? "\(row.name): \(Fmt.isFreeModel(row.model.model) ? "free" : "cost unavailable")"
-                : "\(row.name): \(Fmt.money(row.model.cost)), \(Int((row.share * 100).rounded()))% of the top model")
+                ? "\(row.name)\(row.provider.map { ", " + $0 } ?? ""): \(Fmt.isFreeModel(row.model.model) ? "free" : "cost unavailable")"
+                : "\(row.name)\(row.provider.map { ", " + $0 } ?? ""): \(Fmt.money(row.model.cost)), \(Int((row.share * 100).rounded()))% of the top model")
         }
     }
 
@@ -583,10 +582,13 @@ enum DeckSkin: SkinSpec {
                     .stroke(legend.opacity(0.7), lineWidth: 0.75)
                     if let share {
                         let x = w > 6 ? 3 + (w - 6) * CGFloat(min(max(share, 0), 1)) : 0
+                        Rectangle().fill((muted ? legend : cyan).opacity(0.24))
+                            .frame(width: max(0, x - 3), height: 3)
+                            .offset(x: 3, y: 3)
                         Rectangle()
                             .fill(muted ? legend : cyan)
                             .frame(width: 2, height: safeDim(h - 3))
-                            .shadow(color: (muted ? legend : cyan).opacity(muted ? 0.25 : 0.8), radius: 3)
+                            .shadow(color: (muted ? legend : cyan).opacity(muted ? 0.15 : 0.38), radius: 3)
                             .offset(x: max(0, x - 1), y: 1.5)
                     }
                 }
@@ -708,12 +710,13 @@ enum DeckSkin: SkinSpec {
                     .accessibilityHidden(true)
                 Text(text)
                     .foregroundColor(color)
-                    .shadow(color: color.opacity(0.55), radius: 4)
+                    .shadow(color: color.opacity(0.25), radius: 2)
                     .contentTransition(.numericText())
             }
             .font(vfdFont(size))
             .lineLimit(1)
-            .fixedSize()
+            .minimumScaleFactor(0.62)
+            .allowsTightening(true)
         }
     }
 
@@ -746,10 +749,10 @@ enum DeckSkin: SkinSpec {
         var color: Color = amber
         var body: some View {
             Text(text.uppercased())
-                .font(vfdFont(9.5))
+                .font(vfdFont(11))
                 .tracking(1)
                 .foregroundColor(color)
-                .shadow(color: color.opacity(0.4), radius: 2)
+                .shadow(color: color.opacity(0.18), radius: 1)
                 .lineLimit(1)
         }
     }
@@ -839,7 +842,7 @@ extension DeckSkin {
                         .frame(width: 12, height: 2)
                         .shadow(color: on ? cyan.opacity(0.8) : .clear, radius: 2)
                     Text(label.uppercased())
-                        .font(legendFont(7))
+                        .font(legendFont(9))
                         .tracking(1)
                         .foregroundColor(on ? face : legend)
                 }
@@ -928,7 +931,7 @@ extension DeckSkin {
                     HStack(spacing: 6) {
                         ForEach(Array(days.enumerated()), id: \.offset) { i, day in
                             Text(String(day.date.suffix(5)))
-                                .font(vfdFont(8))
+                                .font(vfdFont(10))
                                 .foregroundColor(day.date == todayKey ? amber : legend)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)

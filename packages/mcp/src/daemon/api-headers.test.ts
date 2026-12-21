@@ -15,7 +15,10 @@ afterEach(async () => {
 
 type Handler = (req: unknown, res: unknown) => Promise<void>;
 
-test("every HTTP response carries both API version headers and exposes both to browsers", async () => {
+async function apiFixture() {
+  const nextDay = Date.now() + 86_400_000;
+  const refresh = vi.fn(async () => {});
+  const daily = { date: "2026-09-08", totalTokens: 42, cost: 0.25 };
   const root = mkdtempSync(join(tmpdir(), "tokmeter-api-headers-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   vi.doMock("./protocol.js", () => ({
@@ -36,14 +39,18 @@ test("every HTTP response carries both API version headers and exposes both to b
   }));
   vi.doMock("@sriinnu/tokmeter", () => ({
     getReaderMetrics: () => ({}),
+    nullMap: () => Object.create(null),
     readCoverageReports: async () => [],
     relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
-    localDateKey: () => "2026-09-08",
+    localDateKey: (at = Date.now()) => (at >= nextDay ? "2026-09-09" : "2026-09-08"),
     pollAntigravityLiveStatus: vi.fn(),
     refreshKoshaRegistry: vi.fn(),
     TokmeterCore: class {
       async scan() {}
+      refreshToday = refresh;
+      getAliases = () => ({});
+      getDailyBreakdown = () => [daily];
     },
   }));
   let handler: Handler | undefined;
@@ -87,8 +94,34 @@ test("every HTTP response carries both API version headers and exposes both to b
   await once(sockets[0], "listening");
   expect(handler).toBeTypeOf("function");
 
-  // A CORS preflight and a request from a rebound host: both answer before
-  // any route logic, and both must still carry the version headers.
+  const authorization = `Bearer ${readFileSync(join(root, "daemon.token"), "utf8")}`;
+  async function get(url: string) {
+    const headers: Record<string, string> = {};
+    let body = "";
+    let status = 200;
+    await handler?.(
+      { method: "GET", url, headers: { host: "127.0.0.1:9877", authorization } },
+      {
+        setHeader: (name: string, value: string) => {
+          headers[name.toLowerCase()] = value;
+        },
+        writeHead: (code: number) => {
+          status = code;
+        },
+        end: (result: string) => {
+          body = result;
+        },
+      }
+    );
+    return { headers, body: JSON.parse(body), status };
+  }
+
+  return { root, handler, refresh, daily, errors, get, nextDay };
+}
+
+test("every HTTP response carries both API version headers and exposes both to browsers", async () => {
+  const { root, handler, errors } = await apiFixture();
+  // A CORS preflight and a request from a rebound host both precede route logic.
   for (const [method, host] of [
     ["OPTIONS", "127.0.0.1:9877"],
     ["GET", "evil.example"],
@@ -151,4 +184,65 @@ test("every HTTP response carries both API version headers and exposes both to b
   const live = await request("GET", "/api/live", `Bearer ${token}`);
   expect(live.status, errors.join("\n")).toBe(200);
   expect(JSON.parse(live.body)).toHaveProperty("aggregated");
+}, 10_000);
+
+test("daily history serves only completed scans while fresh reports wait for the same refresh", async () => {
+  const { get, daily, refresh, errors } = await apiFixture();
+  const original = await get("/api/daily?fresh=true");
+  expect(original.body, errors.join("\n")).toEqual([daily]);
+  expect(original.headers["x-tokmeter-refreshing"]).toBe("false");
+  expect((await get("/api/daily?fresh=maybe")).status).toBe(400);
+  const oldTime = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(oldTime + 13_000);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  refresh.mockImplementationOnce(async () => {
+    daily.totalTokens = 55; // incomplete, in-place mutation
+    await gate;
+    daily.totalTokens = 84;
+  });
+  const during = await get("/api/daily");
+  expect(during.headers["x-tokmeter-refreshing"]).toBe("true");
+  expect(during.headers["x-tokmeter-computed-at"]).toBe(original.headers["x-tokmeter-computed-at"]);
+  expect(during.body).toEqual(original.body);
+  const fresh = get("/api/daily?fresh=true");
+  const second = await get("/api/daily");
+  expect(second.body).toEqual(original.body);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  release();
+  const done = await fresh;
+  expect(done.body[0].totalTokens).toBe(84);
+  expect(done.headers["x-tokmeter-refreshing"]).toBe("false");
+  expect(Number(done.headers["x-tokmeter-computed-at"])).toBe(oldTime + 13_000);
+
+  now.mockReturnValue(oldTime + 26_000);
+  refresh.mockImplementationOnce(async () => {
+    daily.totalTokens = 10;
+    throw new Error("reader failed");
+  });
+  await get("/api/daily");
+  await vi.waitFor(async () => {
+    const failed = await get("/api/daily");
+    expect(failed.headers["x-tokmeter-refresh-failed"]).toBe("true");
+    expect(failed.body).toEqual(done.body);
+  });
+  expect(refresh).toHaveBeenCalledTimes(2);
+}, 10_000);
+
+test("daily history waits for a new local day before serving another snapshot", async () => {
+  const { get, daily, refresh, nextDay } = await apiFixture();
+  const prior = await get("/api/daily?fresh=true");
+  expect(prior.body[0].date).toBe("2026-09-08");
+  vi.spyOn(Date, "now").mockReturnValue(nextDay);
+  refresh.mockImplementationOnce(async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    daily.date = "2026-09-09";
+    daily.totalTokens = 7;
+  });
+  const result = await get("/api/daily");
+  expect(result.body).toEqual([{ date: "2026-09-09", totalTokens: 7, cost: 0.25 }]);
+  expect(result.headers["x-tokmeter-refreshing"]).toBe("false");
+  expect(refresh).toHaveBeenCalledTimes(1);
 }, 10_000);

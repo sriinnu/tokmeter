@@ -34,6 +34,8 @@ struct PrismHeroBackdrop: View {
             LinearGradient(colors: [Color(red: 0.08, green: 0.06, blue: 0.16),
                                     Color(red: 0.035, green: 0.055, blue: 0.10)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(colors: [colors.primary.opacity(0.8), .clear],
+                           center: .center, startRadius: 6, endRadius: 174)
             GeometryReader { geometry in
                 let w = geometry.size.width
                 let h = geometry.size.height
@@ -43,7 +45,7 @@ struct PrismHeroBackdrop: View {
                     path.addLine(to: CGPoint(x: w * 0.62, y: h * 1.3))
                     path.closeSubpath()
                 }
-                .fill(LinearGradient(colors: [colors.secondary.opacity(0.10), colors.accent.opacity(0.025)],
+                .fill(LinearGradient(colors: [colors.secondary.opacity(0.36), colors.accent.opacity(0.06)],
                                      startPoint: .top, endPoint: .bottom))
                 Path { path in
                     path.move(to: CGPoint(x: w * 0.57, y: -h * 0.2))

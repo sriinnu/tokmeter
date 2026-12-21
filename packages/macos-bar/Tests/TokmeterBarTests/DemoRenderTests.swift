@@ -50,22 +50,31 @@ final class DemoRenderTests: XCTestCase {
             let tooltipBitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(tooltipImage.tiffRepresentation)))
             try XCTUnwrap(tooltipBitmap.representation(using: .png, properties: [:]))
                 .write(to: root.appendingPathComponent("\(theme.rawValue)-tooltips.png"))
-            // The settings sheet: presentationBackground doesn't reach an
-            // ImageRenderer, so paint the same surface behind it here.
+            // ImageRenderer substitutes warning tiles for the native AppKit
+            // controls. Host the entire sheet offscreen to capture them.
             let settings = SettingsPopover(theme: .constant(theme), loader: loader)
                 .content
+                .tint(theme == .paper ? Broadsheet.ink : theme.colors.accent)
+                .foregroundStyle(theme.backgroundMode.primaryTextColor)
                 .background(theme.backgroundMode.surfaceColor)
-            let settingsRenderer = ImageRenderer(content: settings)
-            settingsRenderer.scale = 2
-            let settingsImage = try XCTUnwrap(settingsRenderer.nsImage)
-            let settingsBitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(settingsImage.tiffRepresentation)))
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)
+                .fixedSize()
+            let host = NSHostingView(rootView: settings)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            defer { window.contentView = nil }
+            window.appearance = NSAppearance(named: theme.backgroundMode.isLight ? .aqua : .darkAqua)
+            host.layoutSubtreeIfNeeded()
+            let settingsBitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: settingsBitmap)
             try XCTUnwrap(settingsBitmap.representation(using: .png, properties: [:]))
                 .write(to: root.appendingPathComponent("\(theme.rawValue)-settings.png"))
             for expanded in [false, true] {
                 let view = VStack(alignment: .leading, spacing: 0) {
                     HeroHeader(loader: loader, theme: theme, breathToggle: false,
                                isVisible: false, showCachePanel: .constant(false))
-                    UsageOverview(loader: loader, theme: theme, showUsageDetails: .constant(expanded))
+                    UsageOverview(loader: loader, theme: theme, showUsageDetails: .constant(expanded), isVisible: false)
                         .padding(16)
                 }
                 .frame(width: 400)

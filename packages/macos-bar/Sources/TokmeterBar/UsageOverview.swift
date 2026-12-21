@@ -64,7 +64,7 @@ struct UsageOverview: View {
                     SignalsRibbon(loader: loader, theme: theme)
                     StatsGrid(loader: loader, theme: theme)
                     if loader.recentDaily.count > 1 || warming {
-                        WeekSection(loader: loader, theme: theme)
+                        WeekSection(loader: loader, theme: theme, isVisible: isVisible)
                     }
                 }
                 .padding(.top, 10)

@@ -54,7 +54,7 @@ struct HubView: View {
 
     /// Same @AppStorage key as the bar — picking a theme in either surface
     /// retints the other instantly.
-    @AppStorage("appTheme") var theme: AppTheme = .nebula
+    @AppStorage("appTheme") var theme: AppTheme = .defaultTheme
 
     @State private var selection: HubSection
 

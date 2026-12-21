@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- During an Antigravity scan, the Node daemon reads conversation databases on a worker so the menu bar and readiness checks can respond. Daily history shows the last completed scan while it refreshes. The CLI and filtered reports still wait for current data. (#361)
+
 ## [1.29.3] - 2026-12-18
 
 ### Fixed

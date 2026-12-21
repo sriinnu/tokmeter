@@ -1,37 +1,187 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aggregateRecordsByDay } from "./aggregates.js";
 import { writeDayFile } from "./aggregates-store.js";
 import { localDateKey } from "./date-utils.js";
+import { PricingService } from "./pricing.js";
+import { enrichCosts } from "./pricing-enrichment.js";
 import { peekTodayJournalRecords, TodayJournal } from "./today-journal.js";
 import { TokmeterCore } from "./tokmeter-core.js";
 import type { TokenRecord } from "./types.js";
 
-// ─── Freeze-rule regression tests ──────────────────────────────────────
-// Cover the $21K → $15K historical reprice bug (commits 662960c + 3580b40).
-// Today's rows must reprice when kosha mtime advances; everything older must
-// stay frozen at whatever cost was written when it was first scanned.
-//
-// These are skeletons — TODOs flesh out scenario setup. Filling them in
-// requires a small fixtures harness (mock kosha registry on disk + seed
-// JSONL files) that we'll layer in as a follow-up.
+// A provider receipt costs $1 at the first saved rate and $5 after the
+// registry advances. Deliberately keep both the file and response IDs stable.
+describe("daily pricing and sealed snapshots", () => {
+  const model = "fixture-rate-361";
+  const noon = new Date(2026, 2, 10, 12).getTime();
+  const yesterday = new Date(2026, 2, 9, 12).getTime();
+  const tomorrow = new Date(2026, 2, 11, 12).getTime();
+  let home: string;
 
-describe("scan() — kosha mtime change reprices today only", () => {
-  it.todo("reprices today's records when kosha mtime advances");
-  it.todo("does NOT reprice historical records on kosha mtime change");
-  it.todo("preserves cost === 0 records (model not in registry) without flipping their cost");
-});
+  function registry(multiplier: number) {
+    const file = join(home, ".kosha", "registry.json");
+    const pricing = { inputPerMillion: 2 * multiplier, outputPerMillion: 5 * multiplier };
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: 1,
+        models: [{ providerId: "anthropic", modelId: model, mode: "chat", pricing }],
+      })
+    );
+    const stamp = new Date(Date.now() - 60_000 + multiplier * 1_000);
+    utimesSync(file, stamp, stamp);
+  }
 
-describe("snapshot round-trip preserves cost verbatim", () => {
-  it.todo("loads frozen costs without re-pricing on stableThrough match");
-  it.todo("rebuilds snapshot from scan-cache (frozen costs) when stableThrough mismatches");
-});
+  function receipt(id: string, timestamp: number, name = model) {
+    const file = join(home, ".claude", "projects", "demo", `${id}.jsonl`);
+    writeFileSync(
+      file,
+      JSON.stringify({
+        type: "assistant",
+        uuid: id,
+        timestamp: new Date(timestamp).toISOString(),
+        cwd: "/tmp/demo",
+        requestId: `req-${id}`,
+        message: {
+          id: `msg-${id}`,
+          model: name,
+          content: [{ type: "text" }],
+          usage: { input_tokens: 250_000, output_tokens: 100_000 },
+        },
+      }).concat("\n")
+    );
+    utimesSync(file, new Date(timestamp), new Date(timestamp));
+  }
 
-describe("enrichCosts skip rule", () => {
-  it.todo("skips records where cost > 0 (the freeze-respect line)");
-  it.todo("only zero-cost records get priced");
+  function daily(core: TokmeterCore, timestamp: number) {
+    return core.getDailyBreakdown().find((row) => row.date === localDateKey(timestamp));
+  }
+
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "tokmeter-freeze-"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(noon);
+    // Initializing a real Kosha instance rewrites registry.json. Leave our
+    // on-disk manifest in control of both the rates and the mtime signal.
+    vi.doMock("@sriinnu/kosha-discovery", () => ({
+      createKosha: async () => ({ model: () => undefined, models: () => [] }),
+    }));
+    mkdirSync(join(home, ".kosha"), { recursive: true });
+    mkdirSync(join(home, ".claude", "projects", "demo"), { recursive: true });
+    registry(1);
+  });
+
+  afterEach(() => {
+    vi.doUnmock("@sriinnu/kosha-discovery");
+    vi.useRealTimers();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("reprices today's cached receipt when only the registry mtime and rate change", async () => {
+    receipt("live", noon);
+    const core = new TokmeterCore({ homeDir: home });
+    await core.scan();
+    expect(daily(core, noon)).toMatchObject({ totalTokens: 350_000, cost: 1 });
+    registry(5);
+    await core.scan();
+    expect(daily(core, noon)).toMatchObject({ totalTokens: 350_000, cost: 5 });
+  });
+
+  it("keeps the previous day frozen when the same model reprices today", async () => {
+    receipt("old", yesterday);
+    receipt("live", noon);
+    const core = new TokmeterCore({ homeDir: home });
+    await core.scan();
+    expect(daily(core, yesterday)?.cost).toBe(1);
+    registry(5);
+    await core.scan();
+    expect(daily(core, noon)?.cost).toBe(5);
+    expect(daily(core, yesterday)).toMatchObject({ totalTokens: 350_000, cost: 1 });
+    expect(core.getStats().totalCost).toBe(6);
+  });
+
+  it("keeps missing prices at zero and reports the model as unpriced after a refresh", async () => {
+    const unknown = "fixture-missing-361";
+    receipt("unknown", noon, unknown);
+    const core = new TokmeterCore({ homeDir: home });
+    await core.scan();
+    expect(core.getScanMeta().unpricedModels).toContain(unknown);
+    registry(5);
+    await core.scan();
+    expect(daily(core, noon)).toMatchObject({ totalTokens: 350_000, cost: 0 });
+    expect(core.getScanMeta()).toMatchObject({ unpricedModels: [unknown], unpricedRecords: 1 });
+  });
+
+  // The relay replaced history-snapshot.json. Its high-water mark is now
+  // the latest sealed day, and a missed midnight is filled from saved rates.
+  it("hydrates a complete relay without repricing or needing the original transcript", async () => {
+    receipt("past", yesterday);
+    await new TokmeterCore({ homeDir: home }).scan();
+    rmSync(join(home, ".claude"), { recursive: true });
+    registry(5);
+    const restart = new TokmeterCore({ homeDir: home });
+    expect(restart.hydrateFromDiskCache(noon)).toBe(true);
+    expect(daily(restart, yesterday)).toMatchObject({ totalTokens: 350_000, cost: 1 });
+    await restart.scan();
+    expect(daily(restart, yesterday)?.cost).toBe(1);
+  });
+
+  it("fills a missed midnight from cached receipts at the outgoing day's captured rate", async () => {
+    receipt("past", yesterday);
+    receipt("outgoing", noon);
+    const first = new TokmeterCore({ homeDir: home });
+    await first.scan();
+    expect(daily(first, noon)?.cost).toBe(1);
+    vi.setSystemTime(tomorrow);
+    registry(5);
+    receipt("new", tomorrow);
+    const restart = new TokmeterCore({ homeDir: home });
+    await restart.scan();
+    expect(daily(restart, tomorrow)?.cost).toBe(5);
+    expect(daily(restart, noon)).toMatchObject({ totalTokens: 350_000, cost: 1 });
+    const disk = new TokmeterCore({ homeDir: home });
+    expect(disk.hydrateFromDiskCache(tomorrow)).toBe(true);
+    expect(daily(disk, noon)?.cost).toBe(1);
+    expect(daily(disk, yesterday)?.cost).toBe(1);
+  });
+
+  function record(cost: number): TokenRecord {
+    return {
+      model,
+      provider: "claude-code",
+      project: "demo",
+      timestamp: noon,
+      inputTokens: 250_000,
+      outputTokens: 100_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 350_000,
+      cost,
+    };
+  }
+
+  it("does not consult current prices for a positive frozen cost", async () => {
+    const pricing = new PricingService(undefined, home);
+    const lookup = vi.spyOn(pricing, "calculateCost");
+    const frozen = record(0.125);
+    expect(await enrichCosts([frozen], pricing, "history", [])).toBe(0);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(frozen.cost).toBe(0.125);
+  });
+
+  it("prices only eligible zero-cost rows and leaves a second pass unchanged", async () => {
+    const pricing = new PricingService(undefined, home);
+    await pricing.init();
+    const lookup = vi.spyOn(pricing, "calculateCost");
+    const rows = [record(7), record(0), { ...record(0), costEligible: false }];
+    expect(await enrichCosts(rows, pricing, "today", [])).toBe(1);
+    expect(rows.map((r) => r.cost)).toEqual([7, 1, 0]);
+    expect(await enrichCosts(rows, pricing, "today", [])).toBe(0);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("TokmeterCore.hydrateFromDiskCache", () => {

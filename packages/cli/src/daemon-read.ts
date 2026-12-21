@@ -42,7 +42,7 @@ export interface DaemonReadArgs {
  * scoped HTTP endpoints (`/api/summary`, `/api/stats`, `/api/daily`,
  * `/api/models`, `/api/projects`).
  */
-export function buildDaemonReadQuery(args: DaemonReadArgs): string {
+export function buildDaemonReadQuery(args: DaemonReadArgs, endpoint?: string): string {
   const params = new URLSearchParams();
   if (args.providers && args.providers.length > 0) {
     params.set("providers", args.providers.join(","));
@@ -54,6 +54,9 @@ export function buildDaemonReadQuery(args: DaemonReadArgs): string {
   if (args.week) params.set("week", "true");
   if (args.month) params.set("month", "true");
   if (args.year !== undefined) params.set("year", String(args.year));
+  // Menu bar history can show the last scan. Unfiltered CLI reports must
+  // wait for refresh, just like scoped queries do automatically.
+  if (endpoint === DAEMON_READ_ENDPOINTS.daily && params.size === 0) params.set("fresh", "true");
   const encoded = params.toString();
   return encoded ? `?${encoded}` : "";
 }

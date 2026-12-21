@@ -26,7 +26,7 @@ final class HubResponsiveLayoutTests: XCTestCase {
                            DailyUsage(date: "2026-09-06", tokens: 200_000_000, cost: 220),
                            DailyUsage(date: "2026-09-08", tokens: 232_700_000, cost: 240)]
         loader.recentDaily = loader.allDaily
-        for theme in [AppTheme.terminal, .glass, .nocturne, .aurora, .nebula] {
+        for theme in AppTheme.allCases {
             let suite = "TokmeterHubResponsiveTests-\(UUID().uuidString)"
             let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
             preferences.set(theme.rawValue, forKey: "appTheme")

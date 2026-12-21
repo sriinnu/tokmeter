@@ -20,6 +20,30 @@ extension AppTheme {
         switch self {
         case .meter, .pump, .rams, .deck, .passbook:
             return MeterSkin.palette // unreachable: skins return above
+        case .orbit:
+            return ThemeColors(
+                primary: Color(red: 0.08, green: 0.14, blue: 0.31),
+                secondary: Color(red: 0.60, green: 0.79, blue: 1),
+                accent: Color(red: 0.53, green: 0.93, blue: 1),
+                highlight: Color(red: 0.90, green: 0.85, blue: 1),
+                warm: Color(red: 0.68, green: 0.59, blue: 1),
+                tertiary: Color(red: 0.28, green: 0.67, blue: 1))
+        case .bloom:
+            return ThemeColors(
+                primary: Color(red: 0.33, green: 0.09, blue: 0.22),
+                secondary: Color(red: 0.56, green: 0.12, blue: 0.28),
+                accent: Color(red: 0.55, green: 0.14, blue: 0.32),
+                highlight: Color(red: 0.33, green: 0.05, blue: 0.15),
+                warm: Color(red: 0.85, green: 0.30, blue: 0.27),
+                tertiary: Color(red: 0.19, green: 0.41, blue: 0.28))
+        case .index:
+            return ThemeColors(
+                primary: Color(red: 0.035, green: 0.055, blue: 0.11),
+                secondary: Color(red: 0.06, green: 0.21, blue: 0.8),
+                accent: Color(red: 0.02, green: 0.20, blue: 0.8),
+                highlight: Color(red: 0.025, green: 0.10, blue: 0.47),
+                warm: Color(red: 0.21, green: 0.40, blue: 0.94),
+                tertiary: Color(red: 0.14, green: 0.38, blue: 0.49))
         case .nebula:
             // Prism: violet/cyan spectrum, pale gold for monetary values.
             return ThemeColors(

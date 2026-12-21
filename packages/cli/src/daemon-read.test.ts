@@ -35,6 +35,13 @@ describe("daemonReadEligible & scoped query routing", () => {
     expect(daemonReadEligible("overview", { rescanHistory: true })).toBe(false);
   });
 
+  test("unfiltered daily reports wait for refresh while scoped and summary routes stay intact", () => {
+    expect(buildDaemonReadQuery({}, "/api/daily")).toBe("?fresh=true");
+    expect(buildDaemonReadQuery({ today: true }, "/api/daily")).toBe("?today=true");
+    expect(buildDaemonReadQuery({}, "/api/summary")).toBe("");
+    expect(buildDaemonReadQuery({}, "/api/models")).toBe("");
+  });
+
   test("buildDaemonReadQuery serializes filters cleanly", () => {
     expect(buildDaemonReadQuery({})).toBe("");
     const qs = buildDaemonReadQuery({

@@ -24,7 +24,7 @@ enum Broadsheet {
 
     /// Kicker / dateline type: small, heavy, tracked capitals.
     static let kickerFont = Font.system(size: 9, weight: .heavy)
-    static let kickerTracking: CGFloat = 1.4
+    static let kickerTracking: CGFloat = 1.1
 }
 
 /// A full-width ink rule.

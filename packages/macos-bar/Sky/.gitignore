@@ -1,0 +1,10 @@
+.build/
+__pycache__/
+*.app/
+*.json
+*.jsonl
+*.log
+*.db
+*.sqlite*
+private/
+shots/

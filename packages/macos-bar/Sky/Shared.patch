@@ -1,0 +1,1369 @@
+--- a/CardBackground.swift
++++ b/CardBackground.swift
+@@ -17,6 +17,8 @@
+         switch cardMode {
+         case .skin(let skin):
+             SkinCard(skin: skin, role: role)
++        case .solarPlate: EnamelPlate(solar: true)
++        case .lunarPlate: EnamelPlate(solar: false)
+         case .orbitPanel:
+             RoundedRectangle(cornerRadius: radius)
+                 .fill(themeColors.primary.opacity(0.78))
+--- a/ConnectionIssueView.swift
++++ b/ConnectionIssueView.swift
+@@ -21,7 +21,7 @@
+             HStack(spacing: 12) {
+                 if needsNodeSetup {
+                     Button("Install Node.js") {
+-                        NSWorkspace.shared.open(URL(string: "https://nodejs.org/en/download")!)
++                        PreviewOnly.ignore(URL(string: "https://nodejs.org/en/download")!)
+                     }
+                 }
+                 Button("Retry", action: retry).disabled(isRetrying)
+--- a/DataSections.swift
++++ b/DataSections.swift
+@@ -568,7 +568,7 @@
+
+         /// Two colours can't tell five agents apart, so they fade by rank.
+         private func agentColor(_ index: Int) -> Color {
+-            let base = index % 2 == 0 ? c.secondary : c.warm
++            let base = index % 2 == 0 ? c.secondary : (theme == .soma ? c.accent : c.warm)
+             return base.opacity(max(0.45, 1 - Double(index / 2) * 0.3))
+         }
+
+@@ -580,6 +580,10 @@
+         /// Never pick `c.primary` here — in dark themes and dark skins it holds the dark hero
+         /// background color, making bar segments and legend dots invisible against black cards.
+         private func modelColor(_ model: String, rank: Int) -> Color {
++            if theme == .soma {
++                let colors = [MoonInk.turquoise, MoonInk.blue, MoonInk.lamp, MoonInk.lotus]
++                return colors[rank % colors.count].opacity(max(0.52,1 - 0.18 * Double(rank/4)))
++            }
+             let lower = model.lowercased()
+             let base: Color
+             if lower.contains("claude") || lower.hasPrefix("opus") || lower.hasPrefix("sonnet") || lower.hasPrefix("haiku") {
+@@ -699,10 +703,15 @@
+         }
+
+         private var baseSubtitle: String {
++            if agents.count > 1 {
++                let names = agents.prefix(2).map { ProviderLogos.displayName($0.provider) }
++                let more = agents.count > 2 ? " +\(agents.count - 2)" : ""
++                return "\(Fmt.number(session.totalTokens)) · " + names.joined(separator:" + ") + more
++            }
+             if uniqueModels.count == 1 {
+                 return "\(Fmt.number(session.totalTokens)) tokens · \(uniqueModels[0].model)"
+             }
+-            return "\(Fmt.number(session.totalTokens)) tokens today"
++            return "\(Fmt.number(session.totalTokens)) tokens for day"
+         }
+
+         private var subagentBadgeColor: Color {
+@@ -883,7 +892,7 @@
+     private var rowBackground: some View {
+         let radius: CGFloat = 8
+         switch theme.cardMode {
+-        case .orbitPanel, .bloomPanel, .indexPanel, .flatDark, .auroraGlass, .glossyDark:
++        case .solarPlate, .lunarPlate, .orbitPanel, .bloomPanel, .indexPanel, .flatDark, .auroraGlass, .glossyDark:
+             CardBackground(role: c.accent, cardMode: theme.cardMode, themeColors: c)
+         case .skin:
+             Color.clear // the skin's ProjectRow draws its own chrome
+--- a/DoodleView.swift
++++ b/DoodleView.swift
+@@ -34,7 +34,7 @@
+     /// Renders in a 120pt box; `scale` shrinks/grows it and reserves the
+     /// matching layout size so it drops into headers and sidebars cleanly.
+     var scale: CGFloat = 1
+-    var isVisible: Bool = true
++    var isVisible: Bool = false
+     private var c: ThemeColors { theme.colors }
+     private var bg: BackgroundMode { theme.backgroundMode }
+
+@@ -199,7 +199,7 @@
+ struct TokFace: View {
+     let theme: AppTheme
+     var size: CGFloat = 26
+-    var isVisible: Bool = true
++    var isVisible: Bool = false
+     private var c: ThemeColors { theme.colors }
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+@@ -258,7 +258,7 @@
+ /// animations (no timers), gated on visibility and Reduce Motion.
+ struct QuietDoodle: View {
+     let theme: AppTheme
+-    var isVisible: Bool = true
++    var isVisible: Bool = false
+     private var c: ThemeColors { theme.colors }
+
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+--- a/FooterBar.swift
++++ b/FooterBar.swift
+@@ -40,35 +40,13 @@
+
+     var body: some View {
+         VStack(spacing: 8) {
+-            attributionRow
+-            pricingRow
++            HStack {
++                Text("TOKMETER SKY").tracking(1.0)
++                Spacer()
++                Text(SampleSet.active.caption)
++            }.font(printFont).foregroundStyle(printColor)
+             controlsRow
+         }
+-    }
+-
+-    private var attributionRow: some View {
+-        HStack(spacing: 8) {
+-            Button("by sriinnu") {
+-                NSWorkspace.shared.open(URL(string: "https://github.com/sriinnu")!)
+-            }
+-            .buttonStyle(.plain)
+-            .help("Built by sriinnu — open GitHub profile")
+-            Spacer(minLength: 8)
+-            Text("v\(appVersion)")
+-                .monospacedDigit()
+-            if let resources = Bundle.main.resourceURL {
+-                Text("·").opacity(0.5)
+-                Button("Licenses") {
+-                    NSWorkspace.shared.open(resources.appendingPathComponent("Licenses"))
+-                }
+-                .buttonStyle(.plain)
+-                .help("Open license texts, third-party notices, and the source archive")
+-            }
+-        }
+-        .font(printFont)
+-        .foregroundStyle(printColor)
+-        .lineLimit(1)
+-        .fixedSize(horizontal: false, vertical: true)
+     }
+
+     /// Small print follows the skin when there is one.
+@@ -182,69 +160,18 @@
+             // Daemon control: Start when it's down, Restart when it's live. The
+             // heartbeat dot + this button are the "start / restart / health"
+             // surface for the local usage service.
+-            FooterIconButton(
+-                // A bolt, not a circular arrow: next to Refresh (a circular
+-                // arrow) the two read as the same button.
+-                systemImage: loader.daemonPhase == .live
+-                    ? "bolt.horizontal.circle"
+-                    : "play.circle",
+-                theme: theme,
+-                help: loader.isStartingDaemon
+-                    ? "Starting usage service…"
+-                    : (loader.daemonPhase == .live ? "Restart usage service" : "Start usage service"),
+-                disabled: loader.isStartingDaemon
+-            ) {
+-                if loader.daemonPhase == .live {
+-                    loader.restartDaemon()
+-                } else {
+-                    loader.startDaemonFromUI()
+-                }
+-            }
+-
+-            Button(action: { Task { await loader.userRefresh() } }) {
+-                if let skin = theme.skin {
+-                    skin.footer.refreshKey(label: loader.isLoading ? "Sync…" : "Refresh",
+-                                           angle: refreshAngle, busy: loader.isLoading)
+-                } else {
+-                    HStack(spacing: 4) {
+-                        Image(systemName: "arrow.clockwise")
+-                            .rotationEffect(.degrees(refreshAngle))
+-                        Text(loader.isLoading ? "Refreshing…" : "Refresh")
+-                            .lineLimit(1)
+-                            .fixedSize()
+-                    }
+-                    .font(.system(size: 11, design: theme.fonts.bodyDesign))
+-                }
+-            }
+-            .buttonStyle(.borderless)
+-            .accessibilityLabel(loader.isLoading ? "Refreshing" : "Refresh")
+-            .foregroundColor(theme.backgroundMode.secondaryTextColor)
+-            .disabled(loader.isLoading)
+-            .keyboardShortcut("r", modifiers: [.command])
+-            .onChange(of: loader.isLoading && isVisible && !reduceMotion, initial: true) { _, spinning in
+-                if spinning {
+-                    // Continuous 0.9s/rev linear spin — `repeatForever` on a
+-                    // rotationEffect angle is the cheapest spinner SwiftUI offers.
+-                    withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+-                        refreshAngle = 360
+-                    }
+-                } else {
+-                    var t = Transaction()
+-                    t.disablesAnimations = !isVisible || reduceMotion
+-                    withTransaction(t) {
+-                        if isVisible && !reduceMotion {
+-                            withAnimation(.easeOut(duration: 0.25)) { refreshAngle = 0 }
+-                        } else {
+-                            refreshAngle = 0
+-                        }
+-                    }
+-                }
+-            }
+-
+             Spacer(minLength: 0)
++            FooterIconButton(systemImage: "chevron.left", theme: theme, help: "Previous theme") {
++                theme = theme.stepping(-1)
++            }
++            Text(theme.displayName).font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.backgroundMode.primaryTextColor)
++            FooterIconButton(systemImage: "chevron.right", theme: theme, help: "Next theme") {
++                theme = theme.stepping(1)
++            }
++            Spacer(minLength: 0)
+
+             FooterIconButton(systemImage: "macwindow", theme: theme, help: "Open Hub (⌘H)") {
+-                openWindow(id: "tokmeter-hub")
++                openWindow(id: "tokmeter-hub"); NotificationCenter.default.post(name: .showSampleHub, object: nil)
+             }
+             .keyboardShortcut("h", modifiers: [.command])
+
+@@ -255,16 +182,13 @@
+                 SettingsPopover(theme: $theme, loader: loader)
+             }
+
+-            FooterIconButton(systemImage: "arrow.down.circle",
+-                             theme: theme,
+-                             help: "Check for updates",
+-                             disabled: !updater.canCheckForUpdates) {
+-                updater.checkForUpdates()
+-            }
+-
+-            FooterIconButton(systemImage: "power", theme: theme, help: "Quit Tokmeter") {
++            Button("Quit") {
+                 NSApplication.shared.terminate(nil)
+             }
++            .font(.system(size:11,weight:.medium))
++            .buttonStyle(.borderless)
++            .help("Quit Tokmeter Sky")
++            .accessibilityLabel("Quit Tokmeter Sky")
+         }
+     }
+
+@@ -327,7 +251,7 @@
+         let t = date.timeIntervalSinceReferenceDate
+         let phase = (isVisible && !reduceMotion && isAlive) ? (CGFloat(sin(t * .pi)) * 0.5 + 0.5) : 0
+         let dotColor = isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger)
+-        let statusText = isAlive ? "Live" : (isStarting ? "Starting…" : "Offline")
++        let statusText = isAlive ? SampleSet.active.shortCaption : (isStarting ? "Starting…" : "Offline")
+         HStack(spacing: 4) {
+             ZStack {
+                 if isAlive && !reduceMotion {
+@@ -350,7 +274,7 @@
+                 .fixedSize()
+                 .foregroundColor(theme.backgroundMode.isLight ? theme.backgroundMode.primaryTextColor : (isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger.opacity(0.8))))
+         }
+-        .accessibilityLabel(isAlive ? "Daemon running" : (isStarting ? "Starting daemon" : "Daemon offline"))
++        .accessibilityLabel(isAlive ? SampleSet.active.caption : (isStarting ? "Starting daemon" : "Daemon offline"))
+     }
+ }
+
+--- a/HeroHeader.swift
++++ b/HeroHeader.swift
+@@ -145,8 +145,8 @@
+             case .offline, .needsNode:
+                 offlineHero
+             case .live:
+-                headline(Fmt.number(loader.todayTokens), label: "Tokens today", color: foreground)
+-                headline(estimatedCostText, label: "Estimated API cost today", color: theme.costInk)
++                headline(Fmt.number(loader.todayTokens), label: "Day tokens", color: foreground)
++                headline(estimatedCostText, label: "Est. API cost for day", color: theme.costInk)
+                     .help("Usage valued at model API rates. Tool-reported costs are listed separately below.")
+             }
+         }
+@@ -471,7 +471,7 @@
+
+     private var ambientShadow: Color {
+         switch theme {
+-        case .nebula, .orbit, .bloom, .index: return Color.clear
++        case .surya, .soma, .nebula, .orbit, .bloom, .index: return Color.clear
+         case .nocturne:  return Color.clear
+         case .daylight:  return Color.black.opacity(0.12)
+         case .synthwave: return c.primary.opacity(0.60)
+--- a/HubCard.swift
++++ b/HubCard.swift
+@@ -35,7 +35,12 @@
+     }
+
+     var body: some View {
+-        if let skin = theme.skin {
++        if nested && (theme == .deck || theme == .rams) {
++            content()
++                .padding(10)
++                .frame(maxWidth: .infinity, alignment: .leading)
++                .background(RoundedRectangle(cornerRadius: theme == .deck ? 3 : 7).fill(theme == .deck ? Color.white.opacity(0.045) : Color.black.opacity(0.055)))
++        } else if let skin = theme.skin {
+             // A skin's own card, the same one its popover uses.
+             content()
+                 .padding(nested ? 10 : 14)
+@@ -61,7 +66,10 @@
+             .padding(14)
+             .frame(maxWidth: .infinity, alignment: .leading)
+             .background {
+-                if theme == .nebula {
++                if theme.celestial && nested {
++                    RoundedRectangle(cornerRadius: theme == .surya ? 4 : 9)
++                        .fill(theme.colors.secondary.opacity(0.075))
++                } else if theme == .nebula {
+                     PrismPanel(colors: c)
+                 } else if theme.hasCustomReadout {
+                     CardBackground(role: c.accent, cardMode: theme.cardMode, themeColors: c)
+--- a/HubKpiTile.swift
++++ b/HubKpiTile.swift
+@@ -69,6 +69,8 @@
+                         .tracking(0.7)
+                         .foregroundColor(bg.secondaryTextColor)
+                         .lineLimit(1)
++                        .minimumScaleFactor(0.78)
++                        .allowsTightening(true)
+                 }
+                 Text(value)
+                     .font(.system(size: 22, weight: .bold, design: theme.fonts.valueDesign))
+--- a/HubOverview.swift
++++ b/HubOverview.swift
+@@ -3,7 +3,7 @@
+ // Layout (top-to-bottom):
+ //   ┌ KPI tiles (4 across) ───────────────────────────────┐
+ //   │ Total cost · Total tokens · Today cost · Projects   │
+-//   ├ Today's pulse ─────────────────────────────────────┤
++//   ├ Daily pulse ─────────────────────────────────────┤
+ //   │ Burn / Cache / Compaction / Reasoning + billing     │
+ //   ├ Today's tools ─────────────────────────────────────┤
+ //   │ Animated cost-per-tool bars                         │
+@@ -40,6 +40,10 @@
+             VStack(alignment: .leading, spacing: 20) {
+                 header
+                     .cascadeIn(delay: 0.06)
++                if loader.isSnapshot {
++                    Label(loader.source.caption + "  ·  One day of saved usage. See Agents for the breakdown.", systemImage: "lock.fill")
++                        .font(.callout).foregroundColor(theme.backgroundMode.secondaryTextColor)
++                }
+                 kpiRow
+                     .cascadeIn(delay: 0.12)
+                 if let signals = loader.statbarSignals,
+@@ -52,6 +56,7 @@
+                     HubToolCallsCard(tools: signals.toolCallsToday, theme: theme)
+                         .cascadeIn(delay: 0.22)
+                 }
++                if !loader.isSnapshot {
+                 activityCard
+                     .cascadeIn(delay: 0.26)
+                 HubActivityCard(
+@@ -60,6 +65,7 @@
+                     theme: theme
+                 )
+                     .cascadeIn(delay: 0.30)
++                }
+                 if let comp = loader.crossToolComparison,
+                    !comp.projections.isEmpty {
+                     HubCrossToolCard(comparison: comp, theme: theme)
+@@ -77,7 +83,9 @@
+
+     @ViewBuilder
+     private var header: some View {
+-        if theme.skin != nil {
++        if theme.celestial {
++            AlmanacHeader(theme: theme)
++        } else if theme.skin != nil {
+             HubSkinPageHeader(theme: theme,
+                 title: "Overview",
+                 subtitle: "Usage across your projects. Costs include estimates and tool reports.",
+@@ -118,7 +126,7 @@
+     private var kpiRow: some View {
+         BalancedGrid(columnCounts: [4, 2, 1], minimumColumnWidth: 145) {
+             HubKpiTile(
+-                label: "Total cost",
++                label: loader.isSnapshot ? "Combined cost" : "Total cost",
+                 value: Fmt.cost(loader.totalCost),
+                 icon: "dollarsign.circle.fill",
+                 accent: c.highlight,
+@@ -135,8 +143,8 @@
+                 // The sidebar's Today is the API estimate alone (as in the
+                 // popover hero); this tile adds tool-reported cost, so it
+                 // says so rather than showing a second, larger "Today".
+-                label: "Today · est. + tool",
+-                value: Fmt.cost(loader.todayCost),
++                label: loader.isSnapshot ? "Responses" : "Day combined",
++                value: loader.isSnapshot ? loader.source.people.reduce(0, { $0 + $1.responses }).formatted() : Fmt.cost(loader.todayCost),
+                 icon: "sun.max.fill",
+                 accent: c.accent,
+                 theme: theme
+--- a/HubProjectDetail.swift
++++ b/HubProjectDetail.swift
+@@ -16,7 +16,7 @@
+     let theme: AppTheme
+
+     /// The project currently expanded to detail. Nil = list view.
+-    @State private var selected: ProjectData?
++    @State private var selected: ProjectData? = CommandLine.arguments.contains("--detail-test") ? SampleSet.shared.allProjects.first(where: { $0.project == "sample-web" }) : nil
+
+     var body: some View {
+         // The list↔detail swap is a plain, UNANIMATED `.id`-keyed change. Wrapping
+--- a/HubProjectDetailView.swift
++++ b/HubProjectDetailView.swift
+@@ -78,7 +78,7 @@
+     }
+
+     private var detailSubtitle: String {
+-        let base = "\(Fmt.cost(project.totalCost)) · \(Fmt.number(project.totalTokens)) tokens · "
++        let base = "\(Fmt.money(project.totalCost)) · \(Fmt.number(project.totalTokens)) tokens · "
+             + "\(project.activeDays) day\(project.activeDays == 1 ? "" : "s")"
+         if let sub = project.subagentSummaryLabel {
+             return "\(base) · \(sub)"
+@@ -110,7 +110,7 @@
+                 .foregroundColor(bg.primaryTextColor)
+                 .lineLimit(2)
+             HStack(spacing: 14) {
+-                Text(Fmt.cost(project.totalCost))
++                Text(Fmt.money(project.totalCost))
+                     .font(.system(size: 13, weight: .semibold, design: theme.fonts.valueDesign))
+                     .foregroundColor(c.highlight)
+                 Text("·").foregroundColor(bg.secondaryTextColor)
+--- a/HubPulseCard.swift
++++ b/HubPulseCard.swift
+@@ -1,4 +1,4 @@
+-// HubPulseCard.swift — "Today's pulse" panel + supporting PulseTile.
++// HubPulseCard.swift — "Daily pulse" panel + supporting PulseTile.
+ //
+ // Surfaces the same signals as SignalsRibbon (burn / cache / compaction /
+ // reasoning) but with their raw underlying numbers visible, plus a full
+@@ -7,7 +7,7 @@
+
+ import SwiftUI
+
+-/// "Today's pulse" panel — accepts the live signals and renders 4 mini-tiles
++/// "Daily pulse" panel — accepts the live signals and renders 4 mini-tiles
+ /// for burn/cache/compaction/reasoning plus a wide billing-window strip when
+ /// a Claude block is active. Inactive tiles render dimmed (Apple Fitness
+ /// idiom) so the layout stays stable as signals come and go.
+@@ -22,11 +22,11 @@
+         HubCard(theme: theme) {
+             VStack(alignment: .leading, spacing: 14) {
+                 if theme.skin != nil {
+-                    HubSkinTitle(text: "Today's pulse", theme: theme)
++                    HubSkinTitle(text: "Daily pulse", theme: theme)
+                 } else if theme == .paper {
+-                    HubPaperTitle(text: "Today's pulse")
++                    HubPaperTitle(text: "Daily pulse")
+                 } else {
+-                    Text("Today's pulse")
++                    Text("Daily pulse")
+                         .font(.system(size: 13, weight: .semibold, design: theme.fonts.labelDesign))
+                         .foregroundColor(bg.primaryTextColor)
+                 }
+@@ -48,7 +48,7 @@
+                             ? Fmt.costPerHour(signals.burnRate.costPerHour)
+                             : "—",
+                         sub: burnActive
+-                            ? "\(Fmt.count(signals.burnRate.recordsInWindow, "record")) · "
++                            ? "Est. + tool · "
+                                 + "last \(signals.burnRate.windowMinutes) min"
+                             : "no activity yet",
+                         icon: "flame.fill",
+@@ -107,7 +107,7 @@
+                             ? "\(Fmt.number(signals.subagentToday.tokens ?? 0)) tok"
+                             : Fmt.money(0))
+                     PulseTile(
+-                        label: "Subagents",
++                        label: signals.subagentToday.shareBasis == "tokens" ? "Subagent tok." : "Subagents",
+                         value: subPctText,
+                         sub: subagentActive
+                             ? "\(subagentMetric) · \(Fmt.count(signals.subagentToday.records, "turn"))"
+@@ -146,7 +146,7 @@
+     Int((max(0, min(1, value)) * 100).rounded())
+ }
+
+-/// One signal in the "Today's pulse" card — small tile, sub-line carries the
++/// One signal in the "Daily pulse" card — small tile, sub-line carries the
+ /// raw numbers. `active == false` dims the tile so signals that haven't
+ /// fired today still occupy their slot (Apple Fitness ring-closed idiom).
+ struct PulseTile: View {
+--- a/HubSidebar.swift
++++ b/HubSidebar.swift
+@@ -1,7 +1,7 @@
+ // HubSidebar.swift — the hub's left navigation column.
+ //
+ // Not just a nav list: an ambient dashboard. Top to bottom — brand + live
+-// daemon-connection dot, a "Today" card (live cost / burn / cache / a pulse
++// daemon-connection dot, a "Day" card (live cost / burn / cache / a pulse
+ // when a session is running), a grouped EXPLORE nav with a springy selection
+ // rail and ⌘1–⌘4 shortcuts, Settings pinned to the bottom, and a footer that
+ // states the real daemon connection status. Animations keep the pixar-springy
+@@ -27,7 +27,7 @@
+
+     /// The exploration trio. Settings is pinned to the bottom on its own —
+     /// configuring the app is a different mental mode than exploring data.
+-    private let primary: [HubSection] = [.overview, .projects, .commands]
++    private let primary: [HubSection] = [.overview, .agents, .projects, .commands]
+
+     var body: some View {
+         VStack(alignment: .leading, spacing: 0) {
+@@ -66,7 +66,7 @@
+                 section: .settings,
+                 theme: theme,
+                 badge: nil,
+-                shortcutNumber: 4,
++                shortcutNumber: primary.count + 1,
+                 isSelected: selection == .settings,
+                 railNS: railNS
+             ) { select(.settings) }
+@@ -119,7 +119,9 @@
+
+     @ViewBuilder
+     private var brand: some View {
+-        if theme.skin != nil {
++        if theme.celestial {
++            AlmanacBrand(theme: theme)
++        } else if theme.skin != nil {
+             skinBrand
+         } else if theme == .paper {
+             paperBrand
+@@ -180,7 +182,7 @@
+         let warming = loader.showWarmingSkeleton || !loader.hasFreshData
+         VStack(alignment: .leading, spacing: 6) {
+             HStack(spacing: 6) {
+-                HubSkinLabel(text: "Today", theme: theme)
++                HubSkinLabel(text: "Day", theme: theme)
+                 Spacer(minLength: 0)
+                 if let live = loader.liveSession {
+                     HStack(spacing: 4) {
+@@ -275,7 +277,7 @@
+         let warming = loader.showWarmingSkeleton || !loader.hasFreshData
+         VStack(alignment: .leading, spacing: 6) {
+             HStack(spacing: 6) {
+-                Kicker(text: "Today", inverted: true)
++                Kicker(text: "Day", inverted: true)
+                 Spacer(minLength: 0)
+                 if let live = loader.liveSession {
+                     HStack(spacing: 4) {
+@@ -341,7 +343,7 @@
+         let warming = loader.showWarmingSkeleton || !loader.hasFreshData
+         VStack(alignment: .leading, spacing: 7) {
+             HStack(spacing: 6) {
+-                Text("TODAY")
++                Text("DAY")
+                     .font(.system(size: 9, weight: .bold, design: theme.fonts.labelDesign))
+                     .tracking(1.6)
+                     .foregroundColor(bg.secondaryTextColor)
+@@ -377,7 +379,7 @@
+                     // window's constraint pass — a prime driver of the delayed crash.
+                     .lineLimit(1)
+                     .truncationMode(.tail)
+-                Text("Estimated API cost today")
++                Text("Est. API cost for day")
+                     .font(.system(size: 10, weight: .medium, design: theme.fonts.bodyDesign))
+                     .foregroundColor(bg.secondaryTextColor)
+                     .help("Usage valued at model API rates. The overview's Today cost also includes tool reports.")
+@@ -386,9 +388,9 @@
+                     if let burn = loader.statbarSignals?.burnRate.costPerHour, burn >= 0.01 {
+                         miniPill(
+                             icon: "flame.fill",
+-                            text: Fmt.costPerHour(burn),
++                            text: "All " + Fmt.costPerHour(burn),
+                             tint: theme.burnRateColor(burn)
+-                        )
++                        ).help("Hourly rate combines API estimates and tool reports.")
+                     }
+                     if let today = loader.statbarSignals?.cacheHitToday, today.measured, let cache = today.canonicalRate {
+                         miniPill(
+@@ -522,20 +524,20 @@
+
+     var label: String {
+         switch self {
+-        case .live: return "Connected"
++        case .live: return SampleSet.active.shortCaption
+         case .warming: return "Warming up…"
+         case .offline: return "Daemon offline"
+         }
+     }
+
+-    var pulses: Bool { self == .live }
++    var pulses: Bool { false }
+ }
+
+ /// Brand-corner connection dot. Breathes when live, steady otherwise.
+ struct ConnectionDot: View {
+     let status: ConnectionStatus
+     let theme: AppTheme
+-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    private let reduceMotion = true
+     @State private var pulse = false
+
+     var body: some View {
+@@ -571,7 +573,7 @@
+ /// Small steady-breathing dot for the "live session" indicator.
+ struct PulseDot: View {
+     let color: Color
+-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    private let reduceMotion = true
+     @State private var on = false
+
+     var body: some View {
+--- a/HubSkin.swift
++++ b/HubSkin.swift
+@@ -72,6 +72,14 @@
+     var dateline: String? = nil
+
+     var body: some View {
++        if theme == .deck || theme == .rams {
++            MachineHeader(theme: theme, title: title, subtitle: subtitle, dateline: dateline)
++        } else {
++            originalHeader
++        }
++    }
++    @ViewBuilder private var originalHeader: some View {
++
+         let bg = theme.backgroundMode
+         VStack(alignment: .leading, spacing: 6) {
+             HStack {
+--- a/HubView.swift
++++ b/HubView.swift
+@@ -14,6 +14,7 @@
+ enum HubSection: String, CaseIterable, Identifiable {
+     case overview
+     case projects
++    case agents
+     case commands
+     case settings
+
+@@ -23,6 +24,7 @@
+         switch self {
+         case .overview: return "Overview"
+         case .projects: return "Projects"
++        case .agents: return "Agents"
+         case .commands: return "Commands"
+         case .settings: return "Settings"
+         }
+@@ -32,6 +34,7 @@
+         switch self {
+         case .overview: return "chart.bar.doc.horizontal"
+         case .projects: return "folder.fill"
++        case .agents: return "person.3.fill"
+         case .commands: return "terminal.fill"
+         case .settings: return "gearshape.fill"
+         }
+@@ -41,8 +44,9 @@
+         switch self {
+         case .overview: return "Totals, activity, top movers"
+         case .projects: return "Drill into one project"
++        case .agents: return "Subagents, teams and runs"
+         case .commands: return "Every CLI command, copied"
+-        case .settings: return "Theme, refresh, thresholds"
++        case .settings: return "Preview themes"
+         }
+     }
+ }
+@@ -54,12 +58,13 @@
+
+     /// Same @AppStorage key as the bar — picking a theme in either surface
+     /// retints the other instantly.
+-    @AppStorage("appTheme") var theme: AppTheme = .defaultTheme
++    @Binding var theme: AppTheme
+
+     @State private var selection: HubSection
+
+-    init(loader: TokmeterLoader, initialSelection: HubSection = .overview) {
++    init(loader: TokmeterLoader, theme: Binding<AppTheme>, initialSelection: HubSection = .overview) {
+         self.loader = loader
++        self._theme = theme
+         _selection = State(initialValue: initialSelection)
+     }
+
+@@ -119,6 +124,8 @@
+             HubOverviewPanel(loader: loader, theme: theme).id(HubSection.overview)
+         case .projects:
+             HubProjectsPanel(loader: loader, theme: theme).id(HubSection.projects)
++        case .agents:
++            AgentBoard(loader: loader, theme: theme).id(HubSection.agents)
+         case .commands:
+             HubCommandsPanel(theme: theme).id(HubSection.commands)
+         case .settings:
+@@ -132,7 +139,9 @@
+     /// split reads as intentional, not a matte seam.
+     @ViewBuilder
+     private var sidebarBackground: some View {
+-        if theme == .paper {
++        if theme.celestial {
++            AlmanacRail(solar: theme == .surya)
++        } else if theme == .paper {
+             Broadsheet.stock
+         } else if theme.skin != nil {
+             // The skin's surface, a shade deeper: the sidebar is the fascia.
+@@ -157,7 +166,9 @@
+     /// hub reads as one continuous surface with the bar.
+     @ViewBuilder
+     private var hubBackground: some View {
+-        if theme == .paper {
++        if theme.celestial {
++            SkyStock(solar: theme == .surya)
++        } else if theme == .paper {
+             Broadsheet.stock
+         } else if theme.skin != nil {
+             LinearGradient(colors: bg.gradientColors(), startPoint: .top, endPoint: .bottom)
+--- a/PanelVisibility.swift
++++ b/PanelVisibility.swift
+@@ -111,6 +111,7 @@
+     /// space: empty bands above and below. So the window is sized here, to the
+     /// panel's own height, keeping the top edge under the menu bar fixed.
+     func fitWindow() {
++        if window?.styleMask.contains(.titled) == true { return }
+         guard let window, contentHeight > 0 else { return }
+         let content = window.contentRect(forFrameRect: window.frame)
+         let target = window.frameRect(forContentRect: NSRect(x: content.minX, y: content.minY,
+--- a/SettingsPopover.swift
++++ b/SettingsPopover.swift
+@@ -15,7 +15,6 @@
+     @Binding var theme: AppTheme
+     @ObservedObject var loader: TokmeterLoader
+     @ObservedObject private var configStore = HubConfigStore.shared
+-    @ObservedObject private var dashboard = WebDashboardController.shared
+     @AppStorage(RestNudgeDefaults.enabled) private var restNudgeEnabled = true
+     @AppStorage(RestNudgeDefaults.startHour) private var restNudgeStart = LateWindow.defaultStart
+     @AppStorage(RestNudgeDefaults.endHour) private var restNudgeEnd = LateWindow.defaultEnd
+@@ -81,56 +80,8 @@
+                 rule
+
+                 chartStyleRow
+-
+-                rule
+-
+-                HStack {
+-                    Text("Refresh interval")
+-                        .font(f(11))
+-                    Spacer()
+-                    Text(Fmt.interval(configStore.config.bar.refreshSeconds))
+-                        .font(paper ? Broadsheet.display(12, weight: .bold).monospacedDigit() : f(11))
+-                        .foregroundColor(paper ? Broadsheet.ink : .secondary)
+-                }
+-
+-                rule
+-
+-                pricingRefreshRow
+-
+-                rule
+-
+-                restNudgeRow
+-
+-                rule
+-
+-                Button { Task { await dashboard.open() } } label: {
+-                    Label(dashboard.isStarting ? "Starting dashboard…" : "Open web dashboard", systemImage: "safari")
+-                        .font(f(11))
+-                }
+-                .settingsLinkStyle(paper: paper)
+-
+-                if dashboard.isStarting || dashboard.isRunning {
+-                    Button(dashboard.isStarting ? "Cancel dashboard startup" : "Stop web dashboard") {
+-                        dashboard.stop()
+-                    }
+-                    .font(f(11))
+-                    .settingsLinkStyle(paper: paper)
+-                }
+-                if let error = dashboard.error {
+-                    Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+-                } else if dashboard.isRunning {
+-                    Text(dashboard.notice ?? "Running at \(dashboard.url.absoluteString)")
+-                        .font(.system(size: 11))
+-                        .foregroundStyle(.secondary)
+-                        .textSelection(.enabled)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                }
+-
+-                Button(action: openConfigFile) {
+-                    Label("Open Config File", systemImage: "doc.text")
+-                        .font(f(11))
+-                }
+-                .settingsLinkStyle(paper: paper)
++                Text("Sample data · Preview only").font(.caption).foregroundStyle(.secondary)
++
+             }
+             .padding(14)
+             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+@@ -421,30 +372,7 @@
+     /// that path has been replaced with a symlink escaping ~/.tokmeter/
+     /// (e.g. to `~/.ssh/id_rsa`), we silently refuse rather than leak the
+     /// target file into an editor. Resolved via `realpath(3)`.
+-    private func openConfigFile() {
+-        let tokmeterDir = NSHomeDirectory() + "/.tokmeter"
+-        let configPath = tokmeterDir + "/config.json"
+-        let fm = FileManager.default
+-
+-        // Only initialize a default file when nothing (not even a dangling
+-        // symlink) exists at `configPath`.
+-        if (try? fm.attributesOfItem(atPath: configPath)) == nil {
+-            configStore.update { _ in }
+-        }
+-
+-        // Canonicalize both directory and file via realpath(3). If either fails
+-        // or the target escapes ~/.tokmeter/, refuse without falling back to the raw path.
+-        var resolvedDirBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+-        var resolvedFileBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+-        guard realpath(tokmeterDir, &resolvedDirBuf) != nil,
+-              realpath(configPath, &resolvedFileBuf) != nil else {
+-            return
+-        }
+-        let resolvedDir = String(cString: resolvedDirBuf)
+-        let resolvedFile = String(cString: resolvedFileBuf)
+-        guard resolvedFile.hasPrefix(resolvedDir + "/") else { return }
+-        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedFile))
+-    }
++
+ }
+
+ // MARK: - Picker cell + swatch
+--- a/SharedViews.swift
++++ b/SharedViews.swift
+@@ -81,7 +81,7 @@
+ extension View {
+     /// Apply a staged cascade entrance. See `CascadeIn`.
+     func cascadeIn(delay: Double) -> some View {
+-        modifier(CascadeIn(delay: delay))
++        self
+     }
+ }
+
+@@ -115,6 +115,7 @@
+                 case .terminal: Text(">").bold()
+                 case .index: IndexMark().frame(width: 11, height: 11)
+                 case .bloom: BloomArt().frame(width: 15, height: 15)
++                case .surya, .soma: Image(systemName: theme.icon)
+                 case .orbit: Image(systemName: "circle.circle")
+                 case .nocturne: Rectangle().fill(theme.costInk).frame(width: 3, height: 12)
+                 case .aurora: Image(systemName: "water.waves")
+--- a/SignalsRibbon.swift
++++ b/SignalsRibbon.swift
+@@ -80,10 +80,10 @@
+             let cph = rate.costPerHour
+             out.append(Item(
+                 id: "burn", icon: "flame.fill", iconColor: theme.burnRateColor(cph),
+-                chipText: Fmt.costPerHour(cph), label: "Burn / hr",
++                chipText: Fmt.costPerHour(cph) + " combined", label: "Total / hr",
+                 value: Fmt.costPerHour(cph).replacingOccurrences(of: "/hr", with: ""),
+                 alert: cph >= 10 ? theme.burnRateColor(cph) : nil,
+-                help: "Burn rate over the last \(rate.windowMinutes) min — "
++                help: "API estimates and tool reports over the last \(rate.windowMinutes) min — "
+                     + "\(Fmt.count(rate.recordsInWindow, "record")).",
+                 burnRate: rate
+             ))
+@@ -231,7 +231,7 @@
+                 .font(.system(size: 10, weight: .semibold))
+                 .symbolRenderingMode(.monochrome)
+                 .foregroundColor(theme.burnRateColor(cph))
+-            Text(Fmt.costPerHour(cph))
++            Text(Fmt.costPerHour(cph) + " combined")
+                 .font(.system(size: 11, weight: .medium, design: theme.fonts.bodyDesign))
+                 .foregroundColor(theme.backgroundMode.primaryTextColor.opacity(0.85))
+                 .lineLimit(1)
+@@ -239,7 +239,7 @@
+                 .animation(.spring(response: 0.55, dampingFraction: 0.78), value: cph)
+         }
+         .help(
+-            "Burn rate over the last \(rate.windowMinutes) min — "
++            "API estimates and tool reports over the last \(rate.windowMinutes) min — "
+             + "\(Fmt.count(rate.recordsInWindow, "record"))."
+         )
+     }
+--- a/Skin+Deck.swift
++++ b/Skin+Deck.swift
+@@ -16,14 +16,14 @@
+
+ enum DeckSkin: SkinSpec {
+     static let displayName = "Deck"
+-    static let tagline = "Studio display"
++    static let tagline = "Reel to reel"
+     static let icon = "waveform"
+
+     /// Brushed fascia, a touch lighter at the top like a lit faceplate.
+-    static let surface = Color(red: 0.082, green: 0.086, blue: 0.090)        // #151617
++    static let surface = Metal.rgb(0x14191F)        // #151617
+     static let isLight = false
+     static var gradient: [Color] {
+-        [Color(red: 0.118, green: 0.122, blue: 0.129), surface]
++        [Metal.rgb(0x293340), surface]
+     }
+
+     // VFD and lamp inks. Contrast on the window (#081214) and fascia:
+@@ -33,18 +33,18 @@
+     static let amber = Color(red: 1.0, green: 0.710, blue: 0.278)           // #FFB547
+     static let legend = Color(red: 0.663, green: 0.678, blue: 0.698)        // #A9ADB2
+     static let face = Color(red: 0.902, green: 0.910, blue: 0.918)          // #E6E8EA
+-    static let window = Color(red: 0.031, green: 0.071, blue: 0.078)        // #081214
++    static let window = Metal.rgb(0x0C161B)        // #081214
+     static let lampRed = Color(red: 1.0, green: 0.416, blue: 0.361)          // #FF6A5C
+
+     static let palette = ThemeColors(
+-        primary: Color(red: 0.118, green: 0.122, blue: 0.129),
++        primary: Metal.rgb(0x293340),
+         secondary: cyan,
+         accent: cyan,
+         highlight: amber,
+         warm: cyanDim,
+         tertiary: amber
+     )
+-    static let fonts = ThemeFonts(heroDesign: .monospaced, heroWeight: .regular,
++    static let fonts = ThemeFonts(heroDesign: .default, heroWeight: .bold,
+                                   valueDesign: .monospaced, valueWeight: .regular,
+                                   labelDesign: .default, bodyDesign: .default)
+     static var costInk: Color { amber }
+@@ -135,6 +135,7 @@
+                 }
+                 .frame(minHeight: 22)
+
++                TapeMechanism(compact: true)
+                 VFDWindow {
+                     display
+                 }
+@@ -143,7 +144,7 @@
+             .padding(.top, 10)
+             .padding(.bottom, 12)
+             .frame(maxWidth: .infinity, alignment: .leading)
+-            .background(Fascia())
++            .background(DeckCase())
+         }
+
+         /// Front-panel lamps: a red LIVE lamp lit only while the service is
+--- a/Skin+Rams.swift
++++ b/Skin+Rams.swift
+@@ -10,19 +10,19 @@
+
+ enum RamsSkin: SkinSpec {
+     // Body and inks. Contrast on `surface` (#D6D4CF): ink 10.6:1, muted 5.1:1.
+-    static let body = Color(red: 0.839, green: 0.831, blue: 0.812)      // #D6D4CF
++    static let body = Metal.rgb(0xE5E5DF)      // #D6D4CF
+     static let ink = Color(red: 0.137, green: 0.137, blue: 0.129)       // #232321
+     static let muted = Color(red: 0.333, green: 0.325, blue: 0.306)     // #55534E
+     static let legend = Color(red: 0.659, green: 0.651, blue: 0.627)    // #A8A6A0 (on slab)
+     static let unlit = Color(red: 0.725, green: 0.718, blue: 0.694)     // #B9B7B1
+     static let face = Color(red: 0.945, green: 0.937, blue: 0.914)      // #F1EFE9
+     static let yellow = Color(red: 1.0, green: 0.824, blue: 0.227)      // #FFD23A (on slab)
+-    static let yellowDeep = Color(red: 0.910, green: 0.663, blue: 0.0)  // #E8A900
++    static let yellowDeep = Metal.rgb(0xFF5A13)  // #E8A900
+     static let live = Color(red: 0.118, green: 0.420, blue: 0.196)      // #1E6B32, ≥4.5:1 on body/face
+
+     static let displayName = "Rams"
+-    static let tagline = "Calculator, colour only for meaning"
+-    static let icon = "plus.forwardslash.minus"
++    static let tagline = "Studio clock"
++    static let icon = "clock"
+     static let surface = body
+     static let isLight = true
+     static var gradient: [Color] { [surface, surface] }
+@@ -30,14 +30,14 @@
+         primary: ink,
+         secondary: muted,
+         accent: ink,
+-        highlight: Color(red: 0.42, green: 0.32, blue: 0.0),   // #6B5200, 5.0:1
++        highlight: Metal.rgb(0xAC390E),   // #6B5200, 5.0:1
+         warm: muted,
+         tertiary: live
+     )
+-    static let fonts = ThemeFonts(heroDesign: .monospaced, heroWeight: .regular,
+-                                  valueDesign: .monospaced, valueWeight: .regular,
++    static let fonts = ThemeFonts(heroDesign: .default, heroWeight: .bold,
++                                  valueDesign: .default, valueWeight: .semibold,
+                                   labelDesign: .default, bodyDesign: .default)
+-    static var costInk: Color { ink }
++    static var costInk: Color { Metal.rgb(0xA6350D) }
+     static let cornerRadius: CGFloat = 10
+
+     @MainActor static func weekChart(days: [DailyUsage], style: WeekChartStyle, theme: AppTheme) -> AnyView? {
+@@ -106,7 +106,9 @@
+         var body: some View {
+             VStack(alignment: .leading, spacing: 12) {
+                 topRow
+-                slab
++                if loader.daemonPhase == .live {
++                    RamsReadout(tokens: Fmt.number(loader.todayTokens), cost: header.estimatedCostText, detail: [footLine?.detail, footLine?.warning].compactMap { $0 }.joined(separator: "  "))
++                } else { slab }
+             }
+             .padding(.horizontal, 16)
+             .padding(.top, 14)
+@@ -121,6 +123,7 @@
+                     .foregroundColor(ink)
+                     .accessibilityAddTraits(.isHeader)
+                 Spacer(minLength: 4)
++                Perforations().frame(width: 88, height: 18)
+                 header.cacheWalletToggle
+                 lamp
+             }
+@@ -696,12 +699,8 @@
+     struct Card: View {
+         let role: Color
+         var body: some View {
+-            RoundedRectangle(cornerRadius: RamsSkin.cornerRadius)
+-                .fill(Color.white.opacity(0.22))
+-                .overlay(
+-                    RoundedRectangle(cornerRadius: RamsSkin.cornerRadius)
+-                        .strokeBorder(RamsSkin.ink.opacity(0.14), lineWidth: 1)
+-                )
++            RamsFace()
++
+         }
+     }
+ }
+--- a/Theme+Modes.swift
++++ b/Theme+Modes.swift
+@@ -11,7 +11,7 @@
+
+ /// How the whole popover surface paints itself.
+ enum BackgroundMode {
+-    case orbitNight, bloomRose, indexWhite
++    case sunset, moonstone, orbitNight, bloomRose, indexWhite
+     case dark             // Standard macOS dark background
+     case darkGradient     // Subtle top→bottom dark gradient
+     case deepIndigo       // Neutral graphite (Carbon; legacy mode name)
+@@ -32,6 +32,8 @@
+         switch self {
+         case .skin(let skin):
+             return skin.spec.surface
++        case .sunset: return Metal.night
++        case .moonstone: return MoonInk.sky
+         case .orbitNight: return Color(red: 0.04, green: 0.075, blue: 0.17)
+         case .bloomRose: return Color(red: 1.0, green: 0.965, blue: 0.95)
+         case .indexWhite: return Color(red: 0.975, green: 0.98, blue: 0.99)
+@@ -92,12 +94,16 @@
+
+     /// Primary body text color appropriate for this surface.
+     var primaryTextColor: Color {
+-        isLight ? Color.black.opacity(0.88) : Color.white.opacity(0.92)
++        if case .sunset = self { return Metal.ivory }
++        if case .moonstone = self { return MoonInk.ice }
++        return isLight ? Color.black.opacity(0.88) : Color.white.opacity(0.92)
+     }
+
+     /// Secondary/label text color.
+     var secondaryTextColor: Color {
+-        isLight ? Color.black.opacity(0.65) : Color.white.opacity(0.69)
++        if case .sunset = self { return Metal.sand }
++        if case .moonstone = self { return MoonInk.silver }
++        return isLight ? Color.black.opacity(0.65) : Color.white.opacity(0.69)
+     }
+
+     /// The subtle gradient pair applied to the outer background.
+@@ -108,6 +114,8 @@
+             return skin.spec.gradient
+         case .darkGradient:
+             return [base, base.opacity(0.92)]
++        case .sunset: return [Metal.night, Metal.ink]
++        case .moonstone: return [MoonInk.sky, MoonInk.deep]
+         case .orbitNight, .bloomRose, .indexWhite, .deepIndigo:
+             return [base, base]
+         case .deepMagenta:
+@@ -160,7 +168,7 @@
+
+ /// How KPI cards and list rows render — fill, border, corner radius, shadow.
+ enum CardMode {
+-    case orbitPanel, bloomPanel, indexPanel
++    case solarPlate, lunarPlate, orbitPanel, bloomPanel, indexPanel
+     case glossyDark       // Prism: shared dark surface and spectrum rim
+     case flatDark         // Carbon: flat graphite fill
+     case lightPaper       // Daylight: white fill with soft shadow
+@@ -183,6 +191,8 @@
+         case .neonOutlined: return 10
+         case .glassFrost: return 14
+         case .auroraGlass: return 18
++        case .solarPlate: return 5
++        case .lunarPlate: return 14
+         case .orbitPanel: return 16
+         case .bloomPanel: return 20
+         case .indexPanel: return 0
+--- a/Theme.swift
++++ b/Theme.swift
+@@ -68,7 +68,7 @@
+     case hud
+     case terminal
+     case paper
+-    case orbit, bloom, index
++    case orbit, bloom, index, surya, soma
+     case glass
+     case aurora // Lagoon; keep the stored identifier for existing preferences.
+     case blueprint
+@@ -91,6 +91,7 @@
+     // Classics stay selectable. A saved theme is never replaced by a new design.
+     static let families = [
+         Family(id: "Dark", themes: [.terminal, .nebula, .aurora, .nocturne]),
++        Family(id: "Celestial", themes: [.surya, .soma]),
+         Family(id: "Light", themes: [.paper, .glass]),
+         Family(id: "Illustrated", themes: [.orbit, .bloom, .index]),
+         Family(id: "Instruments", themes: [.deck, .rams]),
+@@ -125,6 +126,8 @@
+         if let skin { return skin.spec.displayName }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.displayName
++        case .surya:     return "Surya"
++        case .soma:      return "Soma"
+         case .orbit:     return "Orbit"
+         case .bloom:     return "Bloom"
+         case .index:     return "Index"
+@@ -147,6 +150,8 @@
+         if let skin { return skin.spec.tagline }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.tagline
++        case .surya:     return "Temple river"
++        case .soma:      return "Moonlit lake"
+         case .orbit:     return "Cobalt arcs"
+         case .bloom:     return "Rose petals"
+         case .index:     return "Swiss grid"
+@@ -169,6 +174,8 @@
+         if let skin { return skin.spec.icon }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.icon
++        case .surya:     return "sun.max"
++        case .soma:      return "moon.stars"
+         case .orbit:     return "circle.dashed"
+         case .bloom:     return "camera.macro"
+         case .index:     return "square.grid.3x3.fill"
+@@ -200,6 +207,8 @@
+         if let skin { return .skin(skin) }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
++        case .surya:     return .sunset
++        case .soma:      return .moonstone
+         case .orbit:     return .orbitNight
+         case .bloom:     return .bloomRose
+         case .index:     return .indexWhite
+@@ -222,7 +231,7 @@
+         if let skin { return .skin(skin) }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
+-        case .orbit, .bloom, .index: return .illustrated
++        case .surya, .soma, .orbit, .bloom, .index: return .illustrated
+         case .nebula:    return .nebulaGradient
+         case .nocturne:  return .nocturneCalm
+         case .daylight:  return .daylightSoft
+@@ -242,6 +251,8 @@
+         if let skin { return .skin(skin) }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
++        case .surya:     return .solarPlate
++        case .soma:      return .lunarPlate
+         case .orbit:     return .orbitPanel
+         case .bloom:     return .bloomPanel
+         case .index:     return .indexPanel
+@@ -264,7 +275,7 @@
+     var costInk: Color {
+         if let skin { return skin.spec.costInk }
+         if self == .paper { return Broadsheet.ink }
+-        if self == .orbit || self == .bloom || self == .index { return colors.highlight }
++        if celestial || self == .orbit || self == .bloom || self == .index { return colors.highlight }
+         if self == .nocturne { return Color(.sRGB, red: 1.0, green: 0.72, blue: 0.51) }
+         if self == .aurora { return Color(.sRGB, red: 1.0, green: 0.75, blue: 0.64) }
+         return backgroundMode.isLight
+@@ -300,6 +311,10 @@
+         if let skin { return skin.spec.fonts }
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.fonts
++        case .surya:
++            return ThemeFonts(heroDesign: .serif, heroWeight: .bold, valueDesign: .serif, valueWeight: .semibold, labelDesign: .monospaced, bodyDesign: .default)
++        case .soma:
++            return ThemeFonts(heroDesign: .serif, heroWeight: .medium, valueDesign: .rounded, valueWeight: .semibold, labelDesign: .rounded, bodyDesign: .default)
+         case .orbit:
+             return ThemeFonts(heroDesign: .rounded, heroWeight: .semibold,
+                               valueDesign: .rounded, valueWeight: .bold,
+--- a/ThemeArtwork.swift
++++ b/ThemeArtwork.swift
+@@ -6,6 +6,7 @@
+         ZStack(alignment: .bottom) {
+             theme.backgroundMode.surfaceColor
+             switch theme {
++            case .surya, .soma: AlmanacSky(solar: theme == .surya)
+             case .orbit:
+                 RadialGradient(colors: [Color.indigo.opacity(0.38), .clear],
+                                center: .leading, startRadius: 0, endRadius: 215)
+--- a/ThemeCatalog.swift
++++ b/ThemeCatalog.swift
+@@ -36,6 +36,7 @@
+         ZStack {
+             theme.backgroundMode.surfaceColor
+             switch theme {
++            case .surya, .soma: AlmanacSeal(solar: theme == .surya)
+             case .orbit: OrbitalArt()
+             case .bloom: BloomArt()
+             case .index: IndexMark().foregroundStyle(theme.colors.accent).padding(5)
+--- a/ThemePalettes.swift
++++ b/ThemePalettes.swift
+@@ -20,6 +20,10 @@
+         switch self {
+         case .meter, .pump, .rams, .deck, .passbook:
+             return MeterSkin.palette // unreachable: skins return above
++        case .surya:
++            return ThemeColors(primary: Metal.wine, secondary: Metal.gold, accent: Metal.apricot, highlight: Metal.ivory, warm: Metal.flame, tertiary: Metal.jade)
++        case .soma:
++            return ThemeColors(primary: MoonInk.sky, secondary: MoonInk.blue, accent: MoonInk.turquoise, highlight: MoonInk.lamp, warm: MoonInk.lotus, tertiary: MoonInk.silver)
+         case .orbit:
+             return ThemeColors(
+                 primary: Color(red: 0.08, green: 0.14, blue: 0.31),
+--- a/ThemeReadout.swift
++++ b/ThemeReadout.swift
+@@ -3,7 +3,7 @@
+ extension AppTheme {
+     var hasCustomReadout: Bool {
+         switch self {
+-        case .terminal, .nebula, .aurora, .nocturne, .orbit, .bloom, .index: true
++        case .terminal, .nebula, .aurora, .nocturne, .surya, .soma, .orbit, .bloom, .index: true
+         default: false
+         }
+     }
+@@ -44,6 +44,9 @@
+     private var readoutMark: some View {
+         HStack(spacing: 7) {
+             switch theme {
++            case .surya, .soma:
++                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:23,height:23)
++                Text("TOKMETER").font(.system(size: 13, weight: .bold, design: .serif)).tracking(2.4)
+             case .terminal:
+                 Text(">_ tokmeter").font(.system(size: 15, weight: .bold, design: .monospaced))
+             case .nocturne:
+@@ -75,6 +78,18 @@
+             VStack(spacing: 2) {
+                 commandLine(false)
+                 commandLine(true)
++            }
++        case .surya, .soma:
++            VStack(spacing: 7) {
++                DaySky(solar: theme == .surya, compact: true)
++                    .frame(height: 95)
++                    .clipShape(RoundedRectangle(cornerRadius: theme == .surya ? 5 : 11))
++                    .overlay(RoundedRectangle(cornerRadius: theme == .surya ? 5 : 11)
++                        .strokeBorder(theme.colors.secondary.opacity(0.35),lineWidth:0.7))
++                HStack(alignment: .firstTextBaseline, spacing: 10) {
++                    column(false, size: 31)
++                    column(true, size: 30, trailing: true)
++                }
+             }
+         case .orbit, .bloom:
+             HStack(spacing: 15) {
+@@ -115,7 +130,7 @@
+
+     private func figure(_ cost: Bool, size: CGFloat) -> some View {
+         let value = cost ? estimatedCostText : Fmt.number(loader.todayTokens)
+-        let label = cost ? "Estimated API cost today" : "Tokens today"
++        let label = cost ? "Est. API cost for day" : "Day tokens"
+         return ViewThatFits(in: .horizontal) {
+             Text(value).font(theme.fonts.hero(size: size)).fixedSize()
+             Text(value).font(theme.fonts.hero(size: size * 0.75)).fixedSize()
+@@ -128,7 +143,7 @@
+
+     private func commandLine(_ cost: Bool) -> some View {
+         HStack(spacing: 10) {
+-            Text(cost ? "api.est.today" : "tokens.today")
++            Text(cost ? "api.est.day" : "tokens.day")
+                 .font(.system(size: 13, weight: .medium, design: .monospaced))
+                 .foregroundStyle(dataInk).accessibilityHidden(true)
+             Rectangle().fill(dataInk.opacity(0.5))
+@@ -148,7 +163,7 @@
+     }
+
+     private func caption(_ cost: Bool) -> some View {
+-        let label = cost ? "Est. API cost today" : "Tokens today"
++        let label = cost ? "Est. API for day" : "Day tokens"
+         return Text(theme == .nocturne || theme == .index ? label.uppercased() : label)
+             .font(theme.fonts.label(size: 11, weight: .semibold))
+             .foregroundStyle(theme.backgroundMode.primaryTextColor.opacity(0.82))
+--- a/TokmeterBarView.swift
++++ b/TokmeterBarView.swift
+@@ -31,11 +31,12 @@
+     }
+
+     /// Persisted theme. `@AppStorage` means picker changes survive app restarts.
+-    @AppStorage("appTheme") var theme: AppTheme = .defaultTheme
++    @Binding var theme: AppTheme
+
+     /// Local UI state — never persisted.
+     @State private var breathToggle = false
+     @State var usageDetailsExpanded = false
++    var previewLimit: CGFloat? = nil
+     /// Tracks whether this popover's window is actually on screen — see
+     /// PanelVisibility.swift. Every ambient animation in the hero/footer is
+     /// gated on this so they stop burning CPU while the panel is closed.
+@@ -51,7 +52,7 @@
+     @ObservedObject private var restNudge = RestNudgeMonitor.shared
+
+     private var maximumPanelHeight: CGFloat {
+-        min(780, panelVisibility.screenHeight - 32)
++        min(previewLimit ?? 780, panelVisibility.screenHeight - 32)
+     }
+
+     private var c: ThemeColors { theme.colors }
+@@ -76,7 +77,7 @@
+                 loader: loader,
+                 theme: theme,
+                 breathToggle: breathToggle,
+-                isVisible: panelVisibility.isVisible,
++                isVisible: false,
+                 showCachePanel: overlayBinding(.cache)
+             )
+             .cascadeIn(delay: 0.02)
+@@ -97,7 +98,7 @@
+                     theme: theme,
+                     showUsageDetails: $usageDetailsExpanded,
+                     showRates: overlayBinding(.rates),
+-                    isVisible: panelVisibility.isVisible
++                    isVisible: false
+                 )
+                 .padding(.horizontal, 16)
+                 .padding(.top, 14)
+@@ -117,7 +118,7 @@
+                 theme: $theme,
+                 showSettings: $showSettings,
+                 showAnomalyPanel: overlayBinding(.anomaly),
+-                isVisible: panelVisibility.isVisible
++                isVisible: false
+             )
+             .padding(.horizontal, 16)
+             .padding(.vertical, 8)
+@@ -171,24 +172,7 @@
+                 activeOverlay = nil
+             }
+         }
+-        // Theme-switch ripple — a top-anchored gradient that flashes the new
+-        // theme's primary/secondary down from the menubar edge. Hint that the
+-        // change was real and intentional, not a render glitch.
+-        .overlay(alignment: .top) {
+-            LinearGradient(
+-                colors: [
+-                    c.primary.opacity(0.55),
+-                    c.secondary.opacity(0.30),
+-                    Color.clear,
+-                ],
+-                startPoint: .top, endPoint: .bottom
+-            )
+-            .frame(height: 240)
+-            .opacity(themeRipple ? 1 : 0)
+-            .allowsHitTesting(false)
+-        }
+-        // Animate theme color updates throughout the tree.
+-        .animation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.82), value: theme)
++        .animation(nil, value: theme)
+         // Force the color scheme to match the theme's surface so built-in
+         // SwiftUI chrome (Divider, .secondary, system sheets) reads correctly.
+         .environment(\.colorScheme, bg.isLight ? .light : .dark)
+@@ -206,7 +190,7 @@
+         // ambient (animated) transaction as normal, so breathing resumes on reopen.
+         .onChange(of: panelVisibility.isVisible, initial: true) { _, visible in
+             if visible {
+-                breathToggle = true
++                breathToggle = false
+                 Task { await loader.handlePopoverOpened() }
+             } else {
+                 var t = Transaction()
+@@ -216,17 +200,7 @@
+                 }
+             }
+         }
+-        .onChange(of: theme) { _, _ in
+-            // Briefly flash the ripple, then fade it out smoothly.
+-            themeRippleTask?.cancel()
+-            guard !reduceMotion else { themeRipple = false; return }
+-            themeRipple = true
+-            themeRippleTask = Task { @MainActor in
+-                try? await Task.sleep(nanoseconds: 300_000_000)
+-                guard !Task.isCancelled else { return }
+-                withAnimation(.easeOut(duration: 0.55)) { themeRipple = false }
+-            }
+-        }
++
+     }
+
+     // MARK: - Background

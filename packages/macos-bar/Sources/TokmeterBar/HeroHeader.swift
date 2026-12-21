@@ -1,14 +1,6 @@
 // HeroHeader.swift — the thematic hero strip at the top of the popover.
 //
-// Structure:
-//   - One row: ♾️ (smaller) + TOKMETER wordmark + status (warming/stale/ECG)
-//   - Tokens today and estimated API cost today, with equal headline weight
-// Total hero height is ~110pt — down from the earlier 160pt — so the KPI
-// cards and sections below get the vertical real estate.
-//
-// The hero BACKGROUND is entirely theme-driven. Each theme has its own
-// variant (gradient / horizon / scanlines / paper / glass / etc) — the
-// text composition stays the same regardless.
+// Shared service and cost states support each theme's layout and controls.
 
 import SwiftUI
 
@@ -39,6 +31,8 @@ struct HeroHeader: View {
             SkinHero(skin: skin, header: self)
         } else if theme == .paper {
             paperMasthead
+        } else if theme.hasCustomReadout {
+            themeReadout
         } else {
             standardHero
         }
@@ -198,7 +192,7 @@ struct HeroHeader: View {
     }
 
     @ViewBuilder
-    private var tokenBreakdownRow: some View {
+    var tokenBreakdownRow: some View {
         if loader.daemonPhase == .live {
             VStack(alignment: .leading, spacing: 4) {
                 if let basis = loader.statbarSignals?.costBasisToday {
@@ -451,7 +445,7 @@ struct HeroHeader: View {
     /// themes use their signature phosphor/ink hue.
     private var foreground: Color {
         switch theme {
-        case .daylight, .paper, .noise, .mint, .blueprint:
+        case .daylight, .paper, .noise, .mint, .blueprint, .bloom, .index:
             // Light surfaces — dark ink. The previous default-to-white was
             // baking white text into the canary-yellow Noise hero. .blueprint
             // is hidden from picker but kept here for consistency.
@@ -477,7 +471,7 @@ struct HeroHeader: View {
 
     private var ambientShadow: Color {
         switch theme {
-        case .nebula:    return Color.clear
+        case .nebula, .orbit, .bloom, .index: return Color.clear
         case .nocturne:  return Color.clear
         case .daylight:  return Color.black.opacity(0.12)
         case .synthwave: return c.primary.opacity(0.60)

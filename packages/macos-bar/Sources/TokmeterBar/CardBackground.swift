@@ -17,6 +17,17 @@ struct CardBackground: View {
         switch cardMode {
         case .skin(let skin):
             SkinCard(skin: skin, role: role)
+        case .orbitPanel:
+            RoundedRectangle(cornerRadius: radius)
+                .fill(themeColors.primary.opacity(0.78))
+                .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(role.opacity(0.25)))
+        case .bloomPanel:
+            RoundedRectangle(cornerRadius: radius)
+                .fill(Color.white.opacity(0.8))
+                .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(themeColors.accent.opacity(0.16)))
+        case .indexPanel:
+            Rectangle().fill(Color.white)
+                .overlay(Rectangle().strokeBorder(themeColors.primary.opacity(0.8), lineWidth: 1))
         case .lightPaper:
             // Daylight: white paper, crisp shadow, role-colored top edge.
             RoundedRectangle(cornerRadius: radius)

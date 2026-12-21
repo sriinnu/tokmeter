@@ -41,6 +41,7 @@ import { basename, join, resolve } from "node:path";
 import { ensurePrivateDirectory, ensurePrivateFile, writePrivateFile } from "../private-files.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, TokenRecord } from "../types.js";
+import { ConversationReader } from "./antigravity-reader.js";
 import { mapWithConcurrency } from "./utils/fs-helpers.js";
 import {
   createRecord,
@@ -336,7 +337,7 @@ async function readDb(db: ReadonlySqlite): Promise<DecodedDb> {
  * be torn and is retried once (by then the writer's -wal is live, so the
  * retry reads through it).
  */
-async function decodeDb(dbPath: string): Promise<DecodedDb> {
+export async function decodeDb(dbPath: string): Promise<DecodedDb> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const before = await fileState(dbPath);
     const liveWal = walBytes(before) > 0;
@@ -510,7 +511,7 @@ function recordEnumMappingsToCache(
  * reads only `gen_metadata.data` in `idx` order without querying `steps` or
  * `trajectory_metadata_blob`, matching `decodeDb`'s immutable torn-read guard.
  */
-async function readEnumNamesOnly(dbPath: string): Promise<{
+export async function readEnumNamesOnly(dbPath: string): Promise<{
   key: string;
   ids: Map<string, string>;
   displays: Map<string, string>;
@@ -554,7 +555,11 @@ async function readEnumNamesOnly(dbPath: string): Promise<{
   throw new Error("it changed while being read, twice");
 }
 
-async function decodeCached(dbPath: string, homeDir?: string): Promise<DecodedDb> {
+async function decodeCached(
+  dbPath: string,
+  homeDir?: string,
+  reader?: ConversationReader
+): Promise<DecodedDb> {
   const s = await fileState(dbPath);
   const key = `${s.db}|${s.wal}`;
   const hit = decodedCache.get(dbPath);
@@ -565,7 +570,7 @@ async function decodeCached(dbPath: string, homeDir?: string): Promise<DecodedDb
     return hit.decoded;
   }
   recordReaderCacheOutcome("antigravity", "miss");
-  const decoded = await decodeDb(dbPath);
+  const decoded = reader ? await reader.read(dbPath, false) : await decodeDb(dbPath);
   recordReaderBytes("antigravity", (s.db === "-" ? 0 : Number(s.db.split(":")[0])) + walBytes(s));
   if (homeDir) {
     recordEnumMappingsToCache(homeDir, getHomeEnumCache(homeDir), dbPath, key, decoded);
@@ -645,7 +650,7 @@ interface ModelNames {
  * that carries only an alias or nothing is named the same however the scan
  * was filtered. Databases are visited in path order; the first name wins.
  */
-async function modelNames(homeDir: string): Promise<ModelNames> {
+async function modelNames(homeDir: string, reader?: ConversationReader): Promise<ModelNames> {
   const homeKey = resolve(homeDir);
   const cache = getHomeEnumCache(homeKey);
   const dbs = listConversationDbs(homeKey);
@@ -681,7 +686,7 @@ async function modelNames(homeDir: string): Promise<ModelNames> {
         mapping = cache.get(dbPath);
       } else {
         try {
-          const read = await readEnumNamesOnly(dbPath);
+          const read = reader ? await reader.read(dbPath, true) : await readEnumNamesOnly(dbPath);
           mapping = { key: read.key, ids: read.ids, displays: read.displays };
           cache.set(dbPath, mapping);
           dirtyEnumHomes.add(homeKey);
@@ -802,6 +807,19 @@ export async function scanConversations(
   homeDir: string,
   opts?: ScanFilterOptions
 ): Promise<{ records: TokenRecord[]; cascades: Set<string> }> {
+  const reader = ConversationReader.forScan();
+  try {
+    return await scanWithReader(homeDir, opts, reader);
+  } finally {
+    await reader?.close();
+  }
+}
+
+async function scanWithReader(
+  homeDir: string,
+  opts?: ScanFilterOptions,
+  reader?: ConversationReader
+) {
   const cascades = new Set<string>();
   const byId = new Map<string, TokenRecord>();
   let names: ModelNames | null = null;
@@ -847,7 +865,7 @@ export async function scanConversations(
       | { dbPath: string; decoded?: undefined; error: unknown }
     > => {
       try {
-        return { dbPath, decoded: await decodeCached(dbPath, homeDir) };
+        return { dbPath, decoded: await decodeCached(dbPath, homeDir, reader) };
       } catch (error) {
         return { dbPath, error };
       }
@@ -869,7 +887,7 @@ export async function scanConversations(
     const needsEnumNames = decoded.gens.some(
       (g) => !isRealId(g.modelId) && !ORCHESTRATOR_CODENAME_RE.test(g.modelId)
     );
-    if (needsEnumNames) names ??= await modelNames(homeDir);
+    if (needsEnumNames) names ??= await modelNames(homeDir, reader);
     const { records, undated } = recordsOf(
       item.dbPath,
       decoded,

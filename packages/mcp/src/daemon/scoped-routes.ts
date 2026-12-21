@@ -31,7 +31,7 @@ function getValidProviderIds(): Set<string> {
   return _validProviderIds;
 }
 
-function parseBoolParam(raw: string | null): boolean | undefined | "invalid" {
+export function parseBoolParam(raw: string | null): boolean | undefined | "invalid" {
   if (raw === null) return undefined;
   if (raw === "true" || raw === "1") return true;
   if (raw === "false" || raw === "0" || raw === "") return false;

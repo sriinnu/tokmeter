@@ -6,7 +6,7 @@
 // is read fresh every invocation. No app restart required.
 //
 // Layout:
-//   - Theme section (8-theme picker, same lineup as the bar's popover)
+//   - Theme section (grouped picker, same lineup as the bar's popover)
 //   - Refresh cadence section (bar + daemon steppers, live preview of seconds)
 //   - CLI defaults section (range + sort pickers)
 //   - Alerts section (daily cost threshold)
@@ -88,20 +88,10 @@ struct HubSettingsPanel: View {
 
     private var themeSection: some View {
         HubSettingsSection(title: "Theme", icon: "paintpalette.fill", theme: theme) {
-            LazyVGrid(columns: theme == .paper
-                          ? [GridItem(.flexible(), spacing: 28), GridItem(.flexible())]
-                          : [GridItem(.flexible()), GridItem(.flexible())],
-                      spacing: theme == .paper ? 0 : 10) {
-                ForEach(AppTheme.allCases) { t in
-                    HubThemePickerCell(
-                        candidate: t,
-                        isSelected: theme == t,
-                        currentTheme: theme
-                    ) {
-                        // Theme change re-renders the whole Hub; animating that
-                        // structural change re-enters the constraint pass. Instant.
-                        theme = t
-                    }
+            ThemeCatalog(host: theme, spacious: true) { t in
+                HubThemePickerCell(candidate: t, isSelected: theme == t, currentTheme: theme) {
+                    // Switching the whole Hub during animation re-enters layout.
+                    theme = t
                 }
             }
         }

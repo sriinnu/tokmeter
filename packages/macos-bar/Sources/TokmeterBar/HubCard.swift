@@ -63,6 +63,8 @@ struct HubCard<Content: View>: View {
             .background {
                 if theme == .nebula {
                     PrismPanel(colors: c)
+                } else if theme.hasCustomReadout {
+                    CardBackground(role: c.accent, cardMode: theme.cardMode, themeColors: c)
                 } else if bg.usesMaterial {
                     FrostedGlassPanel()
                 } else {

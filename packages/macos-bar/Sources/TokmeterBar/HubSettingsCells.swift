@@ -6,6 +6,7 @@ import SwiftUI
 // ─── Theme picker cell (Hub-sized variant) ───────────────────────────────
 
 struct HubThemePickerCell: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let candidate: AppTheme
     let isSelected: Bool
     let currentTheme: AppTheme
@@ -31,20 +32,7 @@ struct HubThemePickerCell: View {
         let host = currentTheme.backgroundMode
         return Button(action: onTap) {
             HStack(spacing: 10) {
-                ZStack {
-                    if candidate.backgroundMode.usesMaterial {
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(Color(red: 0.90, green: 0.94, blue: 0.97))
-                    }
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(candidate.backgroundMode.surfaceColor)
-                    RoundedRectangle(cornerRadius: 5)
-                        .strokeBorder(host.primaryTextColor.opacity(0.35), lineWidth: 1)
-                    Image(systemName: candidate.icon)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(candidate.backgroundMode.primaryTextColor)
-                }
-                .frame(width: 32, height: 32)
+                ThemeSwatch(theme: candidate, isSelected: isSelected, size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(candidate.displayName)
                         .font(currentTheme.fonts.label(size: 13, weight: .bold))
@@ -118,19 +106,7 @@ struct HubThemePickerCell: View {
     private var standardBody: some View {
         Button(action: onTap) {
             HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(
-                            LinearGradient(
-                                colors: candidate.selectedFill,
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 34, height: 34)
-                    Image(systemName: candidate.icon)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(candidate.onSelectedInk)
-                }
+                ThemeSwatch(theme: candidate, isSelected: isSelected, size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(candidate.displayName)
                         .font(.system(size: 12, weight: .semibold,
@@ -160,12 +136,14 @@ struct HubThemePickerCell: View {
                             .stroke(isSelected ? c.accent.opacity(0.5) : Color.clear, lineWidth: 1)
                     )
             )
-            .scaleEffect(isSelected ? 1.02 : (hovered ? 1.015 : 1.0))
-            .offset(y: hovered ? -1 : 0)
+            .scaleEffect(reduceMotion ? 1 : (isSelected ? 1.02 : (hovered ? 1.015 : 1.0)))
+            .offset(y: hovered && !reduceMotion ? -1 : 0)
         }
         .buttonStyle(.borderless)
-        .animation(.spring(response: 0.40, dampingFraction: 0.60), value: isSelected)
-        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: hovered)
+        .accessibilityLabel("\(candidate.displayName) theme")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .animation(reduceMotion ? nil : .spring(response: 0.40, dampingFraction: 0.60), value: isSelected)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: hovered)
         .onHover { hovered = $0 }
     }
 }

@@ -311,60 +311,68 @@ struct SignalsRibbon: View {
     }
 }
 
-/// Paper's market-data strip: one column per reading — a tracked kicker over
-/// a serif figure, columns split by hairlines. Ink for normal readings; a
-/// warning reading takes the status colour so colour still means something.
+/// Give the rate its own line. The four remaining readings get half a
+/// column each, including enough width for the full five-hour window label.
 private struct PaperIndicators: View {
     let items: [SignalsRibbon.Item]
 
     var body: some View {
-        let rows = stride(from: 0, to: items.count, by: items.count > 5 ? 3 : 5).map {
-            Array(items[$0..<min($0 + (items.count > 5 ? 3 : 5), items.count)])
-        }
-        VStack(spacing: 6) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                if index > 0 { InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.35)) }
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(Array(row.enumerated()), id: \.element.id) { i, item in
-                        if i > 0 {
-                            Rectangle().fill(Broadsheet.ink.opacity(0.25)).frame(width: 0.5)
+        VStack(spacing: 8) {
+            if let burn = items.first(where: { $0.id == "burn" }) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Kicker(text: burn.label)
+                    LeaderDots()
+                    Text(burn.value)
+                        .font(Broadsheet.display(17, weight: .bold).monospacedDigit())
+                        .foregroundColor(burn.alert ?? Broadsheet.ink)
+                        .fixedSize()
+                }
+                .help(burn.help)
+                .accessibilityElement(children: .combine)
+                if items.count > 1 { InkRule(weight: 0.5, color: Broadsheet.muted) }
+            }
+            let readings = items.filter { $0.id != "burn" }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
+                ForEach(Array(stride(from: 0, to: readings.count, by: 2)), id: \.self) { i in
+                    GridRow {
+                        column(readings[i])
+                        if i + 1 < readings.count {
+                            Rectangle().fill(Broadsheet.ink.opacity(0.25))
+                                .frame(width: 0.5).gridCellUnsizedAxes(.vertical)
+                            column(readings[i + 1])
                         }
-                        column(item)
+                    }
+                    if i + 2 < readings.count {
+                        InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.22))
+                            .gridCellUnsizedAxes(.horizontal)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func column(_ item: SignalsRibbon.Item) -> some View {
-        VStack(spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(item.label.uppercased())
-                .font(.system(size: 7.5, weight: .heavy))
-                .tracking(1.0)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.7)
                 .foregroundColor(Broadsheet.muted)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(item.value)
-                .font(Broadsheet.display(16, weight: .bold).monospacedDigit())
-                .foregroundColor(item.alert ?? Broadsheet.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .contentTransition(.numericText())
-                .animation(.spring(response: 0.55, dampingFraction: 0.78), value: item.value)
-            if let sub = item.sub {
-                Text(sub)
-                    .font(.system(size: 9, design: .serif).italic())
-                    .foregroundColor(Broadsheet.muted)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(item.value)
+                    .font(Broadsheet.display(17, weight: .bold).monospacedDigit())
+                    .foregroundColor(item.alert ?? Broadsheet.ink)
+                    .fixedSize()
+                if let sub = item.sub {
+                    Text(sub)
+                        .font(.system(size: 11, design: .serif).italic())
+                        .foregroundColor(Broadsheet.muted)
+                }
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .help(item.help)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.label): \(item.value)\(item.sub.map { ", " + $0 } ?? "")")
+        .accessibilityElement(children: .combine)
     }
 }
 

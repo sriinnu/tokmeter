@@ -31,7 +31,7 @@ struct TokmeterBarView: View {
     }
 
     /// Persisted theme. `@AppStorage` means picker changes survive app restarts.
-    @AppStorage("appTheme") var theme: AppTheme = .nebula
+    @AppStorage("appTheme") var theme: AppTheme = .defaultTheme
 
     /// Local UI state — never persisted.
     @State private var breathToggle = false
@@ -45,6 +45,7 @@ struct TokmeterBarView: View {
     @State private var activeOverlay: PopoverOverlay?
     /// Top-anchored gradient ripple flashed briefly on theme change so the
     /// transition reads as deliberate, not a glitch.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var themeRipple: Bool = false
     @State private var themeRippleTask: Task<Void, Never>?
     @ObservedObject private var restNudge = RestNudgeMonitor.shared
@@ -187,7 +188,7 @@ struct TokmeterBarView: View {
             .allowsHitTesting(false)
         }
         // Animate theme color updates throughout the tree.
-        .animation(.spring(response: 0.50, dampingFraction: 0.82), value: theme)
+        .animation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.82), value: theme)
         // Force the color scheme to match the theme's surface so built-in
         // SwiftUI chrome (Divider, .secondary, system sheets) reads correctly.
         .environment(\.colorScheme, bg.isLight ? .light : .dark)
@@ -218,6 +219,7 @@ struct TokmeterBarView: View {
         .onChange(of: theme) { _, _ in
             // Briefly flash the ripple, then fade it out smoothly.
             themeRippleTask?.cancel()
+            guard !reduceMotion else { themeRipple = false; return }
             themeRipple = true
             themeRippleTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 300_000_000)

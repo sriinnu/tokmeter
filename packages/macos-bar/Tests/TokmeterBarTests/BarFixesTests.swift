@@ -221,6 +221,26 @@ final class BarFixesTests: XCTestCase {
         XCTAssertEqual(Fmt.interval(90), "1m 30s")
     }
 
+    func testTerminalDefaultAndVisibleThemePreferences() throws {
+        let suite = "ThemeCatalogTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AppTheme.migrateStoredPreference(defaults)
+        XCTAssertNil(defaults.string(forKey: "appTheme"))
+        XCTAssertEqual(AppTheme.defaultTheme, .terminal)
+        XCTAssertEqual(AppTheme.allCases.first, .terminal)
+        let visible = AppTheme.families.flatMap(\.themes)
+        XCTAssertEqual(visible.count, Set(visible).count)
+        XCTAssertEqual(Set(visible), [.terminal, .nebula, .aurora, .nocturne, .paper,
+                                      .glass, .deck, .rams, .meter, .pump, .passbook,
+                                      .orbit, .bloom, .index])
+        for theme in visible {
+            defaults.set(theme.rawValue, forKey: "appTheme")
+            AppTheme.migrateStoredPreference(defaults)
+            XCTAssertEqual(defaults.string(forKey: "appTheme"), theme.rawValue)
+        }
+    }
+
     func testRetiredThemesMigrateToAVisibleOne() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "BarFixesTests-\(UUID().uuidString)"))
         for (stored, expected) in [("synthwave", "terminal"), ("daylight", "paper"), ("noise", "nebula"),

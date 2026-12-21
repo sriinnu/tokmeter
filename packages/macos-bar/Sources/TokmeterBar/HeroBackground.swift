@@ -25,6 +25,7 @@ struct HeroBackground: View {
 
     var body: some View {
         switch theme.heroMode {
+        case .illustrated:       IllustrationBackground(theme: theme)
         case .nebulaGradient:    nebula
         case .nocturneCalm:      nocturne
         case .daylightSoft:      daylight
@@ -61,13 +62,13 @@ struct HeroBackground: View {
             LinearGradient(colors: [Color(red: 0.025, green: 0.19, blue: 0.18),
                                     Color(red: 0.035, green: 0.12, blue: 0.15)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            Rectangle().fill(c.secondary.opacity(0.6)).frame(height: 2)
+            TidalLines(color: c.secondary)
         }
     }
 
     // MARK: - Prism (legacy Nebula identifier)
     private var nebula: some View {
-        PrismHeroBackdrop(colors: c)
+        PrismHeroBackdrop(colors: c).clipped()
     }
 
     // MARK: - Carbon (legacy Nocturne identifier)
@@ -75,7 +76,7 @@ struct HeroBackground: View {
     private var nocturne: some View {
         ZStack(alignment: .bottomLeading) {
             Color(red: 0.105, green: 0.105, blue: 0.11)
-            Rectangle().fill(c.highlight).frame(width: 60, height: 2)
+            Rectangle().fill(c.secondary.opacity(0.16)).frame(height: 1)
         }
     }
 

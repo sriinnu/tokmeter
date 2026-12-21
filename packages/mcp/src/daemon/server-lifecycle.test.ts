@@ -54,6 +54,7 @@ async function startTestDaemon(scanIntervalSeconds = 120, scan = async () => {})
   const refreshToday = vi.fn(async () => {});
   vi.doMock("@sriinnu/tokmeter", () => ({
     getReaderMetrics: () => ({}),
+    nullMap: () => Object.create(null),
     readCoverageReports: async () => [],
     relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false, scanIntervalSeconds } }),
@@ -61,6 +62,8 @@ async function startTestDaemon(scanIntervalSeconds = 120, scan = async () => {})
     pollAntigravityLiveStatus: vi.fn(),
     refreshKoshaRegistry: vi.fn(),
     TokmeterCore: class {
+      getDailyBreakdown = () => [];
+      getAliases = () => ({});
       scan = scan;
       refreshToday = refreshToday;
     },
@@ -280,6 +283,7 @@ test("a held HTTP port stops startup before any token, pid or identity is publis
   }));
   vi.doMock("@sriinnu/tokmeter", () => ({
     getReaderMetrics: () => ({}),
+    nullMap: () => Object.create(null),
     readCoverageReports: async () => [],
     relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
@@ -287,6 +291,8 @@ test("a held HTTP port stops startup before any token, pid or identity is publis
     pollAntigravityLiveStatus: vi.fn(),
     refreshKoshaRegistry: vi.fn(),
     TokmeterCore: class {
+      getDailyBreakdown = () => [];
+      getAliases = () => ({});
       async scan() {}
     },
   }));

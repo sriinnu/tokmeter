@@ -30,6 +30,7 @@ import { RefreshCoordinator } from "./refresh-coordinator.js";
 import {
   appendSummaryWarnings,
   executeScopedRoute,
+  parseBoolParam,
   parseDaemonScopeQuery,
   SUMMARY_SOURCE_HEADER,
   toErrorMessage,
@@ -57,7 +58,7 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader(
     "Access-Control-Expose-Headers",
-    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}`
+    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}, X-Tokmeter-Computed-At, X-Tokmeter-Refreshing, X-Tokmeter-Refresh-Failed`
   );
 }
 
@@ -72,6 +73,9 @@ export interface HttpCoreEntry {
   ts: number;
   lastScanDurationMs: number;
   hydratedOnly: boolean;
+  // The core mutates in place during a rescan. Publish a detached daily
+  // snapshot only after success, never half a scan or a disk-only warmup.
+  daily?: ReturnType<typeof readDailyFloored>;
 }
 
 export type DaemonEventListener = (
@@ -175,6 +179,7 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>(async (full) => {
       ts: finishedAt,
       lastScanDurationMs: finishedAt - startedAt,
       hydratedOnly: false,
+      daily: readDailyFloored(core, true),
     };
     _httpCoreReady = true;
     _hasCompletedLiveScan = true;
@@ -491,6 +496,30 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           return;
         }
 
+        // Plain history is a display read. The CLI asks for fresh=true,
+        // and filtered queries always wait for an up-to-date scoped view.
+        if (pathname === "/api/daily" && !parseDaemonScopeQuery(url).hasScope) {
+          const fresh = parseBoolParam(new URL(url, "http://localhost").searchParams.get("fresh"));
+          if (fresh === "invalid") {
+            res.writeHead(400);
+            json(res, { error: "fresh must be true or false." });
+            return;
+          }
+          if (!fresh && _httpCore?.daily && localDateKey(_httpCore.ts) === localDateKey()) {
+            await getHttpCoreNoWait();
+          } else {
+            await getHttpCore();
+          }
+          const snapshot = _httpCore;
+          if (!snapshot?.daily) throw new Error("Daily history unavailable");
+          res.setHeader("Cache-Control", "no-store");
+          res.setHeader("X-Tokmeter-Computed-At", String(snapshot.ts));
+          res.setHeader("X-Tokmeter-Refreshing", String(coreRefresh.busy));
+          res.setHeader("X-Tokmeter-Refresh-Failed", String(!!_lastRefreshFailure));
+          json(res, snapshot.daily);
+          return;
+        }
+
         if (pathname === "/api/bar-snapshot") {
           const warm = await getHttpCoreNoWait();
           json(
@@ -598,8 +627,6 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           json(res, { reports: await readCoverageReports(homedir(), 7) });
         } else if (pathname === "/api/cron-status") {
           json(res, readCronStatusPayload(homedir()));
-        } else if (pathname === "/api/daily") {
-          json(res, readDailyFloored(core, true));
         } else if (pathname === "/api/providers") {
           json(res, core.getProviderBreakdown());
         } else if (pathname === "/api/antigravity-live") {
