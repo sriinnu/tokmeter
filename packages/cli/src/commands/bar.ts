@@ -2,12 +2,19 @@
  * `tokmeter bar` — Multi-OS ambient status output & shell/bar integration snippets.
  *
  * Works across macOS, Linux, and Windows by querying the local warm daemon
- * (`/api/statusline-context`) in <25ms, with clean disk-cache fallback when
- * the daemon isn't running.
+ * (`/api/statusline-context`) in one lightweight loopback HTTP request, with
+ * clean disk-cache fallback when the daemon isn't running.
  */
 
+import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
-import { fetchDaemonJson, localDateKey, type QuotaWindow, TokmeterCore } from "@sriinnu/tokmeter";
+import {
+  localDateKey,
+  type QuotaWindow,
+  readDaemonAuthHeader,
+  resolveDaemonHttpBase,
+  TokmeterCore,
+} from "@sriinnu/tokmeter";
 import type { CliArgs } from "../args.js";
 
 export type BarFormat =
@@ -195,6 +202,49 @@ export function renderBarSnippet(target: BarSnippetTarget): string {
   }
 }
 
+function fetchContextDirect(
+  path: string,
+  timeoutMs = 1_200
+): Promise<DaemonStatuslineContextWire | null> {
+  const authorization = readDaemonAuthHeader();
+  if (!authorization) return Promise.resolve(null);
+  const baseUrl = resolveDaemonHttpBase();
+  return new Promise((resolve) => {
+    const req = httpRequest(
+      `${baseUrl}${path}`,
+      {
+        method: "GET",
+        timeout: timeoutMs,
+        headers: { Authorization: authorization, Connection: "close" },
+      },
+      (res) => {
+        if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(
+              JSON.parse(Buffer.concat(chunks).toString("utf8")) as DaemonStatuslineContextWire
+            );
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
 export async function runBar(args: CliArgs): Promise<void> {
   if (args.barSnippet) {
     console.log(renderBarSnippet(args.barSnippet));
@@ -207,14 +257,9 @@ export async function runBar(args: CliArgs): Promise<void> {
   const path = `/api/statusline-context${qs.size > 0 ? `?${qs.toString()}` : ""}`;
 
   let data: AmbientBarData | null = null;
-  const liveRes = await fetchDaemonJson<DaemonStatuslineContextWire>(path, {
-    probeTimeoutMs: 250,
-    timeoutMs: 1_200,
-    warmingTimeoutMs: 1_500,
-  });
+  const d = await fetchContextDirect(path, 1_200);
 
-  if (liveRes.ok && liveRes.data.today) {
-    const d = liveRes.data;
+  if (d?.today) {
     const quotas = (d.quotas ?? []).filter((q) => q.verdict !== "expired");
     const topQuota = quotas.slice().sort((a, b) => b.usedPct - a.usedPct)[0];
     const activeSessions = d.liveSessions?.active ?? [];

@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer, type Server, type Socket } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocketServer } from "ws";
@@ -126,5 +127,63 @@ describe("pushSessionUpdate", () => {
     await expect(
       pushSessionUpdate(push, { url: "not a url", authorization: "Bearer x" })
     ).resolves.toBe(false);
+  });
+
+  test("prefers HTTP POST /api/session-push (204), falls back to WS on 404, and rejects on 401", async () => {
+    let seenAuth: string | undefined;
+    let seenBody = "";
+    let statusCode = 204;
+    const httpSrv = createHttpServer((req, res) => {
+      seenAuth = req.headers.authorization;
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        seenBody = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(statusCode);
+        res.end();
+      });
+    });
+    httpSrv.listen(0, "127.0.0.1");
+    cleanups.push(() => new Promise<void>((resolve) => httpSrv.close(() => resolve())));
+    const httpPort = await listen(httpSrv);
+
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    cleanups.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
+    const wsPort = await listen(wss);
+    let wsUpdates = 0;
+    wss.on("connection", (ws) => {
+      ws.on("message", () => {
+        wsUpdates++;
+      });
+    });
+
+    const httpOk = await pushSessionUpdate(push, {
+      httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
+      url: `ws://127.0.0.1:${wsPort}`,
+      authorization: "Bearer http-tok",
+    });
+    expect(httpOk).toBe(true);
+    expect(seenAuth).toBe("Bearer http-tok");
+    expect(JSON.parse(seenBody)).toEqual(push);
+    expect(wsUpdates).toBe(0);
+
+    statusCode = 404;
+    const fallbackOk = await pushSessionUpdate(push, {
+      httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
+      url: `ws://127.0.0.1:${wsPort}`,
+      authorization: "Bearer fb-tok",
+    });
+    expect(fallbackOk).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(wsUpdates).toBe(1);
+
+    statusCode = 401;
+    const rejected = await pushSessionUpdate(push, {
+      httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
+      url: `ws://127.0.0.1:${wsPort}`,
+      authorization: "Bearer bad-tok",
+    });
+    expect(rejected).toBe(false);
+    expect(wsUpdates).toBe(1);
   });
 });

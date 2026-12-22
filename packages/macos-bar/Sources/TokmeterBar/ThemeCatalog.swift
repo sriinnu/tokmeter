@@ -36,23 +36,30 @@ struct ThemeSwatch: View {
         ZStack {
             theme.backgroundMode.surfaceColor
             switch theme {
-            case .orbit: OrbitalArt()
-            case .bloom: BloomArt()
-            case .index: IndexMark().foregroundStyle(theme.colors.accent).padding(5)
-            case .nebula:
-                PrismHeroBackdrop(colors: theme.colors)
-                Image(systemName: "diamond.fill").foregroundStyle(theme.colors.accent)
-            case .aurora:
-                Image(systemName: "water.waves").foregroundStyle(theme.colors.secondary)
-            case .nocturne:
-                Text("///").font(.system(size: 14, weight: .black)).foregroundStyle(theme.costInk)
             case .terminal:
-                Text(">_").font(.system(size: 14, weight: .bold, design: .monospaced))
+                Text(">_")
+                    .font(.system(size: size * 0.48, weight: .bold, design: .monospaced))
                     .foregroundStyle(theme.colors.secondary)
+            case .nocturne:
+                CarbonCaliperMark(accent: theme.costInk, ink: theme.colors.secondary)
+                    .padding(size * 0.16)
             case .paper:
-                Text("T").font(Broadsheet.display(20, weight: .bold)).foregroundStyle(Broadsheet.ink)
-            default:
-                Image(systemName: theme.icon).foregroundStyle(theme.backgroundMode.primaryTextColor)
+                Text("T")
+                    .font(Broadsheet.display(size * 0.68, weight: .bold))
+                    .foregroundStyle(Broadsheet.ink)
+            case .index:
+                IndexMark()
+                    .foregroundStyle(theme.colors.accent)
+                    .padding(size * 0.18)
+            case .surya:
+                AlmanacSeal(solar: true)
+                    .padding(size * 0.08)
+            case .soma:
+                AlmanacSeal(solar: false)
+                    .padding(size * 0.08)
+            case .deck, .rams:
+                Image(systemName: theme.icon)
+                    .foregroundStyle(theme.backgroundMode.primaryTextColor)
             }
         }
         .frame(width: size, height: size)

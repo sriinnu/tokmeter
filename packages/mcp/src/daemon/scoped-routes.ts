@@ -38,6 +38,25 @@ export function parseBoolParam(raw: string | null): boolean | undefined | "inval
   return "invalid";
 }
 
+export function parseAgentsScopeQuery(url: string): {
+  scope: "today" | "recent";
+  error?: string;
+} {
+  const qi = url.indexOf("?");
+  if (qi < 0) return { scope: "today" };
+  const params = new URLSearchParams(url.slice(qi + 1));
+  const rawScope = params.get("scope");
+  if (rawScope === null) return { scope: "today" };
+  const trimmed = rawScope.trim();
+  if (trimmed === "today" || trimmed === "recent") {
+    return { scope: trimmed };
+  }
+  return {
+    scope: "today",
+    error: `Invalid scope "${rawScope}". Expected today or recent.`,
+  };
+}
+
 export function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -193,6 +212,14 @@ export function executeScopedRoute(
   core: TokmeterCore,
   scanDurationMs = 0
 ): ScopedRouteResult | null {
+  if (pathname === "/api/agents") {
+    const parsedAgents = parseAgentsScopeQuery(url);
+    if (parsedAgents.error) {
+      return { status: 400, body: { error: parsedAgents.error } };
+    }
+    return { status: 200, body: core.getAgentMission({ scope: parsedAgents.scope }) };
+  }
+
   const isScopedView = pathname === "/api/scoped-view";
   const isHubActivity = pathname === "/api/hub-activity";
   const isScopedRoute =
@@ -209,6 +236,12 @@ export function executeScopedRoute(
   const parsed = parseDaemonScopeQuery(url);
   if (parsed.error) {
     return { status: 400, body: { error: parsed.error } };
+  }
+  if (pathname === "/api/daily") {
+    const fresh = parseBoolParam(new URL(url, "http://localhost").searchParams.get("fresh"));
+    if (fresh === "invalid") {
+      return { status: 400, body: { error: "fresh must be true or false." } };
+    }
   }
   if (!isScopedView && !isHubActivity && !parsed.hasScope) {
     return null;

@@ -712,6 +712,210 @@ describe("CodexParser", () => {
     expect(spawnerCounted).toBe(true);
     expect(totalIn).toBe(100_000 + 140_000); // spawner + the larger of sub/resume
   });
+
+  it("extracts attested agent metadata from first session_meta without conflating forked resumes", async () => {
+    const fs = require("node:fs");
+    const dir = join(tmpDir, ".codex", "sessions", "2026", "07", "12");
+    fs.mkdirSync(dir, { recursive: true });
+
+    const subFile = join(dir, "rollout-2026-07-12T10-00-00-sub-spawn.jsonl");
+    writeFileSync(
+      subFile,
+      `${[
+        JSON.stringify({
+          timestamp: "2026-07-12T10:00:00.000Z",
+          type: "session_meta",
+          payload: {
+            id: "thread-child-1",
+            source: { subagent: { thread_spawn: { parent_thread_id: "thread-parent-1" } } },
+            agent_nickname: "  Builder  ",
+            agent_role: "coder",
+            team_name: "swarm-core",
+            cwd: "/tmp/test-project",
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-07-12T10:00:00.001Z",
+          type: "session_meta",
+          payload: {
+            id: "thread-parent-1",
+            agent_nickname: "ParentWrong",
+            agent_role: "orchestrator",
+            cwd: "/tmp/test-project",
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-07-12T10:00:01.000Z",
+          type: "turn_context",
+          payload: { model: "gpt-5.6-sol" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-07-12T10:00:02.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 50 },
+            },
+          },
+        }),
+      ].join("\n")}\n`
+    );
+
+    const forkFile = join(dir, "rollout-2026-07-12T11-00-00-fork-resume.jsonl");
+    writeFileSync(
+      forkFile,
+      `${[
+        JSON.stringify({
+          timestamp: "2026-07-12T11:00:00.000Z",
+          type: "session_meta",
+          payload: {
+            id: "thread-resume-1",
+            forked_from_id: "thread-parent-1",
+            agent_nickname: "   ",
+            cwd: "/tmp/test-project",
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-07-12T11:00:01.000Z",
+          type: "turn_context",
+          payload: { model: "gpt-5.6-sol" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-07-12T11:00:02.000Z",
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: { input_tokens: 2000, cached_input_tokens: 0, output_tokens: 80 },
+            },
+          },
+        }),
+      ].join("\n")}\n`
+    );
+
+    const records = await new CodexParser().scan(tmpDir);
+    const sub = records.find((r) => r.sourceFile === subFile);
+    const fork = records.find((r) => r.sourceFile === forkFile);
+
+    expect(sub).toMatchObject({
+      isSubagent: true,
+      agentId: "thread-child-1",
+      parentAgentId: "thread-parent-1",
+      agentName: "Builder",
+      agentRole: "coder",
+      agentGroup: "swarm-core",
+    });
+
+    expect(fork).toMatchObject({
+      agentId: "thread-resume-1",
+    });
+    expect(fork?.isSubagent).toBeUndefined();
+    expect(fork?.parentAgentId).toBeUndefined();
+    expect(fork?.agentName).toBeUndefined();
+    expect(fork?.agentRole).toBeUndefined();
+    expect(fork?.agentGroup).toBeUndefined();
+  });
+
+  it("does not fabricate agentRole from thread_source and extracts nested thread_spawn fields", async () => {
+    const fs = require("node:fs");
+    const dir = join(tmpDir, ".codex", "sessions", "2026", "07", "13");
+    fs.mkdirSync(dir, { recursive: true });
+
+    const writeRollout = (name: string, metaPayload: Record<string, unknown>, input: number) => {
+      const file = join(dir, name);
+      writeFileSync(
+        file,
+        `${[
+          JSON.stringify({
+            timestamp: "2026-07-13T10:00:00.000Z",
+            type: "session_meta",
+            payload: metaPayload,
+          }),
+          JSON.stringify({
+            timestamp: "2026-07-13T10:00:01.000Z",
+            type: "turn_context",
+            payload: { model: "gpt-5.6-sol" },
+          }),
+          JSON.stringify({
+            timestamp: "2026-07-13T10:00:02.000Z",
+            type: "event_msg",
+            payload: {
+              type: "token_count",
+              info: {
+                total_token_usage: {
+                  input_tokens: input,
+                  cached_input_tokens: 0,
+                  output_tokens: 20,
+                },
+              },
+            },
+          }),
+        ].join("\n")}\n`
+      );
+      return file;
+    };
+
+    const cliFile = writeRollout(
+      "rollout-cli.jsonl",
+      { id: "root-cli", thread_source: "cli", cwd: "/tmp/cli" },
+      100
+    );
+    const vscodeFile = writeRollout(
+      "rollout-vscode.jsonl",
+      { id: "root-vscode", thread_source: "vscode", cwd: "/tmp/vscode" },
+      200
+    );
+    const nestedFile = writeRollout(
+      "rollout-nested.jsonl",
+      {
+        id: "child-nested",
+        source: {
+          subagent: {
+            thread_spawn: {
+              parent_thread_id: "root-cli",
+              agent_nickname: "Atlas",
+              agent_role: "reviewer",
+            },
+          },
+        },
+        cwd: "/tmp/cli",
+      },
+      300
+    );
+    const stringSubFile = writeRollout(
+      "rollout-review.jsonl",
+      {
+        id: "child-review",
+        parent_thread_id: "root-cli",
+        source: { subagent: "review" },
+        cwd: "/tmp/cli",
+      },
+      400
+    );
+
+    const records = await new CodexParser().scan(tmpDir);
+    const cli = records.find((r) => r.sourceFile === cliFile);
+    const vscode = records.find((r) => r.sourceFile === vscodeFile);
+    const nested = records.find((r) => r.sourceFile === nestedFile);
+    const review = records.find((r) => r.sourceFile === stringSubFile);
+
+    expect(cli?.agentRole).toBeUndefined();
+    expect(vscode?.agentRole).toBeUndefined();
+    expect(nested).toMatchObject({
+      isSubagent: true,
+      agentId: "child-nested",
+      parentAgentId: "root-cli",
+      agentName: "Atlas",
+      agentRole: "reviewer",
+    });
+    expect(review).toMatchObject({
+      isSubagent: true,
+      agentId: "child-review",
+      parentAgentId: "root-cli",
+      agentRole: "review",
+    });
+  });
 });
 
 describe("compressed and archived rollouts", () => {
@@ -1012,4 +1216,47 @@ describe("Codex — 2026-10-29 accounting audit", () => {
       expect(notices.some((m) => /skipped 1 oversized line/.test(m))).toBe(true);
     }
   );
+
+  it("extracts agentRole from source.subagent.other", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tokmeter-codex-other-"));
+    try {
+      const file = join(dir, "rollout-other.jsonl");
+      const lines = [
+        JSON.stringify({
+          type: "session_meta",
+          payload: {
+            id: "sub-guardian",
+            parent_thread_id: "root-1",
+            source: { subagent: { other: "guardian" } },
+            cwd: "/work/app",
+          },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-20T10:00:00.000Z",
+          type: "turn_context",
+          payload: { turn_id: "t1", model: "gpt-5" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-20T10:00:01.000Z",
+          type: "token_usage_record",
+          payload: {
+            thread_id: "sub-guardian",
+            turn_id: "t1",
+            response_id: "resp-g1",
+            usage: u(10, 0, 5, 0),
+          },
+        }),
+      ];
+      writeFileSync(file, `${lines.join("\n")}\n`);
+      const records = await parseCodexFile(file);
+      expect(records[0]).toMatchObject({
+        isSubagent: true,
+        agentId: "sub-guardian",
+        parentAgentId: "root-1",
+        agentRole: "guardian",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

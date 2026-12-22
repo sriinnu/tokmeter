@@ -20,7 +20,8 @@ struct DaemonPushEvent: Decodable, Equatable {
 final class DaemonEventStream {
     private let wsURL: URL
     private let tokenProvider: (Bool) -> String?
-    private let session: URLSession
+    private let externalSession: URLSession?
+    private var ownedSession: URLSession?
     private let onEvent: @MainActor (DaemonPushEvent) -> Void
 
     private var runTask: Task<Void, Never>?
@@ -49,13 +50,31 @@ final class DaemonEventStream {
         tokenProvider: @escaping (Bool) -> String? = { forceReload in
             DaemonClient.shared.currentBearerToken(forceReload: forceReload)
         },
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         onEvent: @escaping @MainActor (DaemonPushEvent) -> Void
     ) {
         self.wsURL = wsURL
         self.tokenProvider = tokenProvider
-        self.session = session
+        self.externalSession = session
         self.onEvent = onEvent
+    }
+
+    deinit {
+        runTask?.cancel()
+        activeSocket?.cancel(with: .goingAway, reason: nil)
+        ownedSession?.invalidateAndCancel()
+    }
+
+    private func activeURLSession() -> URLSession {
+        if let externalSession { return externalSession }
+        if let ownedSession { return ownedSession }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 2
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let created = URLSession(configuration: config)
+        self.ownedSession = created
+        return created
     }
 
     func start() {
@@ -77,6 +96,8 @@ final class DaemonEventStream {
         runTask = nil
         activeSocket?.cancel(with: .normalClosure, reason: nil)
         activeSocket = nil
+        ownedSession?.invalidateAndCancel()
+        ownedSession = nil
     }
 
     /// Connect immediately only when disconnected or stopped, keeping an
@@ -90,7 +111,7 @@ final class DaemonEventStream {
     }
 
     /// Tear down any sleeping backoff or stale socket (e.g. after wake or daemon
-    /// restart) and connect immediately.
+    /// restart) and connect immediately while reusing the bounded session.
     func reconnectNow() {
         stopped = false
         isConnected = false
@@ -126,7 +147,7 @@ final class DaemonEventStream {
             let delay = min(30.0, max(1.0, reconnectDelay(attempt: stream.reconnectAttempt)))
             return .backoff(delay)
         }
-        return .connect(url: stream.wsURL, session: stream.session, token: token)
+        return .connect(url: stream.wsURL, session: stream.activeURLSession(), token: token)
     }
 
     private static func connectionLoop(

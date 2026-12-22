@@ -39,7 +39,7 @@ enum RamsFooter: SkinFooterSpec {
                     .frame(width: 30, height: 30)
                     .background(
                         Circle()
-                            .fill(LinearGradient(colors: [RamsSkin.yellow, RamsSkin.yellowDeep],
+                            .fill(LinearGradient(colors: [RamsSkin.yellow, Color(red: 0.910, green: 0.663, blue: 0.0)],
                                                  startPoint: .top, endPoint: .bottom))
                             .shadow(color: Color(red: 0.54, green: 0.42, blue: 0.0).opacity(busy ? 0 : 0.9),
                                     radius: 0, x: 0, y: busy ? 0 : 2)

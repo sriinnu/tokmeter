@@ -295,6 +295,14 @@ export function isValidRecord(r: TokenRecord): boolean {
   for (const n of nums) {
     if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return false;
   }
+  if (
+    r.cacheWrite1hTokens !== undefined &&
+    (typeof r.cacheWrite1hTokens !== "number" ||
+      !Number.isFinite(r.cacheWrite1hTokens) ||
+      r.cacheWrite1hTokens < 0)
+  ) {
+    return false;
+  }
   return typeof r.model === "string" && r.model.length > 0;
 }
 

@@ -871,10 +871,51 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     const records = await new AntigravityParser().scan(home);
     const byId = new Map(records.map((r) => [r.apiCallId, r]));
     expect(byId.get("root-only")?.isSubagent).toBeUndefined();
+    expect(byId.get("root-only")?.agentId).toBe("cascade-root");
+    expect(byId.get("root-only")?.parentAgentId).toBeUndefined();
+    expect(byId.get("root-only")?.agentRole).toBeUndefined();
     expect(byId.get("shared-root-wins")?.isSubagent).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.agentId).toBe("cascade-root");
+    expect(byId.get("shared-root-wins")?.parentAgentId).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.agentRole).toBeUndefined();
     expect(byId.get("shared-root-wins")?.sourceFile).toContain("cascade-root.db");
     expect(byId.get("shared-root-wins")?.timestamp).toBe(T0);
     expect(byId.get("sub-worker")?.isSubagent).toBe(true);
+    expect(byId.get("sub-worker")?.agentId).toBe("cascade-child-1");
+    expect(byId.get("sub-worker")?.parentAgentId).toBe("cascade-root");
+    expect(byId.get("sub-worker")?.agentRole).toBe("teamwork_worker");
     expect(byId.get("sub-root-diff")?.isSubagent).toBe(true);
+    expect(byId.get("sub-root-diff")?.agentId).toBe("cascade-child-2");
+    expect(byId.get("sub-root-diff")?.parentAgentId).toBe("cascade-root");
+    expect(byId.get("sub-root-diff")?.agentRole).toBeUndefined();
   });
+
+  it.skipIf(!existsSync(workerModule))(
+    "rejects pending reads with ConversationReader closed on early close and stays clean on idle close",
+    async () => {
+      const { ConversationReader }: typeof import("./antigravity-reader.js") = await import(
+        workerModule.href
+      );
+      const idleReader = ConversationReader.forScan();
+      if (!idleReader) throw new Error("Compiled Node reader unavailable");
+      await idleReader.close();
+      await expect(idleReader.read(join(home, "missing.db"), false)).rejects.toThrow(
+        "ConversationReader closed"
+      );
+
+      const gens = Array.from({ length: 400 }, (_, i) =>
+        generation({
+          calls: [{ input: i + 1, response: 2, thinking: 3, id: `close-${i}` }],
+          lastStep: i,
+          modelId: "gemini-2.5-pro",
+        })
+      );
+      const path = seedConversation("close-pending", gens, [{ idx: 0, ms: T0 }]);
+      const busyReader = ConversationReader.forScan()!;
+      const inflight = busyReader.read(path, false);
+      const rejection = expect(inflight).rejects.toThrow("ConversationReader closed");
+      await busyReader.close();
+      await rejection;
+    }
+  );
 });

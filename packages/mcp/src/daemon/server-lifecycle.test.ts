@@ -1,14 +1,22 @@
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import WebSocket from "ws";
 
-const cleanups: Array<() => void> = [];
+const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
-  for (const cleanup of cleanups.reverse()) cleanup();
+  for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups.length = 0;
   await new Promise((resolve) => setTimeout(resolve, 20));
   vi.restoreAllMocks();
@@ -368,4 +376,261 @@ test("a held HTTP port stops startup before any token, pid or identity is publis
   expect(delayed).toHaveLength(1);
   delayed[0]();
   expect(exit).toHaveBeenCalledWith(1);
+}, 10_000);
+
+test("stopDaemon drains active refresh work and awaits in-flight flushRecordCacheAsync and flushRecordCacheWrites", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tokmeter-stop-drain-"));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  if (!address || typeof address === "string") throw new Error("missing test port");
+  const port = address.port;
+  await new Promise<void>((resolve, reject) =>
+    probe.close((error) => (error ? reject(error) : resolve()))
+  );
+
+  const files = {
+    DAEMON_STATE_DIR: root,
+    DAEMON_PID_FILE: join(root, "daemon.pid"),
+    DAEMON_IDENTITY_FILE: join(root, "identity.json"),
+    DAEMON_TOKEN_FILE: join(root, "daemon.token"),
+    DAEMON_STATE_FILE: join(root, "state.json"),
+    LEGACY_DAEMON_PID_FILE: join(root, "legacy.pid"),
+    LEGACY_DAEMON_TOKEN_FILE: join(root, "legacy.token"),
+  };
+  vi.doMock("./protocol.js", () => ({
+    ...files,
+    DAEMON_PORT: port,
+    DAEMON_HOST: "127.0.0.1",
+    DAEMON_URL: `ws://127.0.0.1:${port}`,
+  }));
+  vi.doMock("./identity.js", async () => ({
+    ...(await vi.importActual<object>("./identity.js")),
+    readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
+  }));
+
+  let releaseFlush!: () => void;
+  const flushGate = new Promise<void>((resolve) => {
+    releaseFlush = resolve;
+  });
+  let releaseWrites!: () => void;
+  const writesGate = new Promise<void>((resolve) => {
+    releaseWrites = resolve;
+  });
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  cleanups.push(() => {
+    releaseRefresh();
+    releaseFlush();
+    releaseWrites();
+  });
+
+  const events: string[] = [];
+  const flushRecordCacheAsync = vi.fn(async () => {
+    events.push("flushAsync:start");
+    await flushGate;
+    events.push("flushAsync:end");
+  });
+  const flushRecordCacheWrites = vi.fn(async () => {
+    events.push("flushWrites:start");
+    await writesGate;
+    events.push("flushWrites:end");
+  });
+
+  vi.doMock("@sriinnu/tokmeter", () => ({
+    getReaderMetrics: () => ({}),
+    nullMap: () => Object.create(null),
+    readCoverageReports: async () => [],
+    relayIssues: () => new Map(),
+    loadConfig: () => ({ daemon: { antigravityLivePolling: false, scanIntervalSeconds: 60 } }),
+    localDateKey: () => "2026-12-22",
+    pollAntigravityLiveStatus: vi.fn(),
+    refreshKoshaRegistry: vi.fn(),
+    flushRecordCacheWrites,
+    TokmeterCore: class {
+      getDailyBreakdown = () => [];
+      getAliases = () => ({});
+      scan = vi.fn(async () => {
+        events.push("scan:start");
+        await refreshGate;
+        events.push("scan:end");
+      });
+      refreshToday = vi.fn(async () => {});
+      flushRecordCacheAsync = flushRecordCacheAsync;
+    },
+  }));
+
+  vi.doMock("node:http", () => ({
+    createServer: () => {
+      const server = new EventEmitter() as EventEmitter & {
+        listen: (...args: unknown[]) => void;
+        close: (cb?: () => void) => void;
+        closeAllConnections: () => void;
+        listening: boolean;
+      };
+      server.listening = false;
+      server.listen = (...args) => {
+        server.listening = true;
+        (args.at(-1) as () => void)();
+      };
+      server.closeAllConnections = () => {};
+      server.close = (cb) => {
+        server.listening = false;
+        cb?.();
+      };
+      return server;
+    },
+  }));
+
+  const sockets: EventEmitter[] = [];
+  vi.doMock("ws", async () => {
+    const real = await vi.importActual<typeof import("ws")>("ws");
+    return {
+      ...real,
+      WebSocketServer: class extends real.WebSocketServer {
+        constructor(options: import("ws").ServerOptions) {
+          super(options);
+          sockets.push(this);
+        }
+      },
+    };
+  });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  const server = await import("./server.js");
+  cleanups.push(() => server.stopDaemon());
+  server.startDaemon();
+  await once(sockets[0], "listening");
+  await vi.waitFor(() => expect(events).toContain("scan:start"));
+
+  let stopped = false;
+  const stopPromise = Promise.all([server.stopDaemon(), server.stopDaemon()]).then(() => {
+    stopped = true;
+  });
+
+  await Promise.resolve();
+  expect(stopped).toBe(false);
+
+  releaseRefresh();
+  await vi.waitFor(() => expect(events).toContain("flushAsync:start"));
+  expect(stopped).toBe(false);
+
+  releaseFlush();
+  await vi.waitFor(() => expect(events).toContain("flushWrites:start"));
+  expect(stopped).toBe(false);
+
+  releaseWrites();
+  await stopPromise;
+  expect(stopped).toBe(true);
+  expect(events).toEqual([
+    "scan:start",
+    "scan:end",
+    "flushAsync:start",
+    "flushAsync:end",
+    "flushWrites:start",
+    "flushWrites:end",
+  ]);
+  expect(flushRecordCacheAsync).toHaveBeenCalledTimes(1);
+  expect(flushRecordCacheWrites).toHaveBeenCalledTimes(1);
+  expect(existsSync(files.DAEMON_PID_FILE)).toBe(false);
+  expect(existsSync(files.DAEMON_TOKEN_FILE)).toBe(false);
+}, 10_000);
+
+test("idle daemon skips state writes and broadcast reuses a single baseAggregated snapshot without mutation", async () => {
+  // Install fake timers before startTestDaemon so saveStateInterval and cleanupInterval use them.
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  cleanups.push(() => vi.useRealTimers());
+  const { winner, token, port, files } = await startTestDaemon(120);
+  const { SessionManager } = await import("./session.js");
+  const aggSpy = vi.spyOn(SessionManager.prototype, "getAggregated");
+
+  // Idle ticks do not write state.json when nothing mutated.
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(existsSync(files.DAEMON_STATE_FILE)).toBe(false);
+
+  const connect = async () => {
+    const client = new WebSocket(`ws://127.0.0.1:${port}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    cleanups.push(() => client.terminate());
+    await once(client, "open");
+    const broadcasts: Array<{
+      aggregated: { sessions: number; totalCost: number; byProvider: Array<{ cost: number }> };
+    }> = [];
+    client.on("message", (frame) => {
+      const parsed = JSON.parse(frame.toString()) as {
+        type?: string;
+        aggregated?: { sessions: number; totalCost: number; byProvider: Array<{ cost: number }> };
+      };
+      if (parsed.type === "broadcast" && parsed.aggregated) {
+        broadcasts.push({ aggregated: parsed.aggregated });
+      }
+    });
+    return { client, broadcasts };
+  };
+
+  const c1 = await connect();
+  const c2 = await connect();
+
+  c1.client.send(
+    JSON.stringify({
+      type: "update",
+      session: { provider: "claude-code", sessionId: "s1", model: "claude-sonnet-4-5" },
+      cost: 1.5,
+      tokens: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })
+  );
+  c2.client.send(
+    JSON.stringify({
+      type: "update",
+      session: { provider: "codex", sessionId: "s2", model: "gpt-5" },
+      cost: 1.0,
+      tokens: { inputTokens: 20, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })
+  );
+  await vi.waitFor(() => {
+    expect(c1.broadcasts.length).toBeGreaterThanOrEqual(1);
+    expect(c2.broadcasts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  // Dirty state persists on the next 10s tick, then stops rewriting while idle.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(existsSync(files.DAEMON_STATE_FILE)).toBe(true);
+  unlinkSync(files.DAEMON_STATE_FILE);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(existsSync(files.DAEMON_STATE_FILE)).toBe(false);
+
+  // Jump past LIVE_IDLE_MS without triggering cleanupStale so s2 is non-live during broadcast.
+  vi.setSystemTime(Date.now() + 6 * 60_000);
+  c1.broadcasts.length = 0;
+  c2.broadcasts.length = 0;
+  aggSpy.mockClear();
+  c1.client.send(
+    JSON.stringify({
+      type: "update",
+      session: { provider: "claude-code", sessionId: "s1", model: "claude-sonnet-4-5" },
+      cost: 1.5,
+      tokens: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+    })
+  );
+  await vi.waitFor(() => {
+    expect(c1.broadcasts).toHaveLength(1);
+    expect(c2.broadcasts).toHaveLength(1);
+  });
+
+  expect(aggSpy).toHaveBeenCalledTimes(1);
+  expect(c1.broadcasts[0].aggregated.sessions).toBe(1);
+  expect(c1.broadcasts[0].aggregated.totalCost).toBeCloseTo(1.5, 6);
+  expect(c2.broadcasts[0].aggregated.sessions).toBe(2);
+  expect(c2.broadcasts[0].aggregated.totalCost).toBeCloseTo(2.5, 6);
+
+  // Stopping after dirtying state flushes the final update.
+  await winner.stopDaemon();
+  expect(existsSync(files.DAEMON_STATE_FILE)).toBe(true);
 }, 10_000);

@@ -42,6 +42,7 @@ struct HubPulseCard: View {
                     let cacheHit = signals.cacheHitToday.canonicalRate ?? signals.cacheHitToday.rate
                     let cacheMiss = signals.cacheHitToday.missRate ?? max(0, 1 - cacheHit)
                     let cacheWrite = signals.cacheHitToday.cacheWriteShare ?? 0
+                    let cacheSplit = Fmt.cacheSplitPercents(hit: cacheHit, miss: cacheMiss, write: cacheWrite)
                     PulseTile(
                         label: "Burn rate",
                         value: burnActive
@@ -59,10 +60,10 @@ struct HubPulseCard: View {
                     PulseTile(
                         label: "Cache",
                         value: cacheActive
-                            ? "hit \(pct(cacheHit))%"
+                            ? "hit \(cacheSplit.hit)%"
                             : "—",
                         sub: cacheActive
-                            ? "miss \(pct(cacheMiss))% · write \(pct(cacheWrite))%"
+                            ? "miss \(cacheSplit.miss)% · write \(cacheSplit.write)%"
                             : "cache telemetry unavailable",
                         icon: "tray.full.fill",
                         accent: c.secondary,
@@ -75,9 +76,9 @@ struct HubPulseCard: View {
                             ? "\(Int(signals.compactionToday.share * 100))%"
                             : "—",
                         sub: compActive
-                            ? String(format: "$%.2f · %d run(s)",
+                            ? String(format: "$%.2f · %@",
                                      signals.compactionToday.cost,
-                                     signals.compactionToday.events)
+                                     Fmt.count(signals.compactionToday.events, "run"))
                             : "no /compact today",
                         icon: "rectangle.compress.vertical",
                         accent: c.tertiary,
@@ -159,6 +160,7 @@ struct PulseTile: View {
     let theme: AppTheme
 
     @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bg: BackgroundMode { theme.backgroundMode }
 
@@ -173,7 +175,7 @@ struct PulseTile: View {
     }
 
     private var skinBody: some View {
-        HubCard(theme: theme, nested: true) {
+        HubCard(theme: theme, nested: true, fillHeight: true) {
             VStack(alignment: .leading, spacing: 4) {
                 HubSkinLabel(text: label, theme: theme)
                 HubSkinFigure(value: value, size: 20, theme: theme,
@@ -183,7 +185,6 @@ struct PulseTile: View {
                     .font(theme.fonts.body(size: 10.5))
                     .foregroundColor(theme.backgroundMode.secondaryTextColor.opacity(active ? 1 : 0.75))
                     .lineLimit(2, reservesSpace: true)
-                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .combine)
@@ -194,7 +195,7 @@ struct PulseTile: View {
     /// Paper: a ruled column. Kicker, serif figure, sub-line; colour only
     /// where the signal itself means something (burn, status).
     private var paperBody: some View {
-        HubCard(theme: theme, nested: true) {
+        HubCard(theme: theme, nested: true, fillHeight: true) {
             VStack(alignment: .leading, spacing: 4) {
                 HubPaperLabel(text: label)
                 Text(value)
@@ -210,7 +211,6 @@ struct PulseTile: View {
                     .italic(!active)
                     .foregroundColor(Broadsheet.muted)
                     .lineLimit(2, reservesSpace: true)
-                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .combine)
@@ -219,12 +219,13 @@ struct PulseTile: View {
     }
 
     private var standardBody: some View {
-        HubCard(theme: theme) {
+        HubCard(theme: theme, fillHeight: true) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: icon)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(active ? accent : bg.secondaryTextColor.opacity(0.5))
+                        .frame(width: 14, height: 14)
                     Text(label.uppercased())
                         .font(.system(size: 9, weight: .semibold, design: theme.fonts.labelDesign))
                         .tracking(1.2)
@@ -246,14 +247,13 @@ struct PulseTile: View {
                     .font(.system(size: 10, design: theme.fonts.bodyDesign))
                     .foregroundColor(bg.secondaryTextColor.opacity(active ? 1 : 0.70))
                     .lineLimit(2, reservesSpace: true)
-                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scaleEffect(hovered ? 1.015 : 1.0)
-        .animation(.spring(response: 0.30, dampingFraction: 0.72), value: hovered)
+        .scaleEffect(hovered && !reduceMotion ? 1.015 : 1.0)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.72), value: hovered)
         .onHover { hovered = $0 }
     }
 }
@@ -261,6 +261,7 @@ struct PulseTile: View {
 struct ContextPressureStrip: View {
     let pressure: ContextPressure
     let theme: AppTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var bg: BackgroundMode { theme.backgroundMode }
 
@@ -355,7 +356,7 @@ struct ContextPressureStrip: View {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(accent)
                         .frame(width: safeDim(geo.size.width * pressure.dragShare, floor: 2), height: 5)
-                        .animation(.spring(response: 0.6, dampingFraction: 0.85),
+                        .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85),
                                    value: pressure.dragShare)
                 }
             }
@@ -417,6 +418,7 @@ struct ContextPressureStrip: View {
 struct BillingStrip: View {
     let window: BillingWindow
     let theme: AppTheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
@@ -501,7 +503,7 @@ struct BillingStrip: View {
                             height: 5
                         )
                         .animation(
-                            .spring(response: 0.6, dampingFraction: 0.85),
+                            reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.85),
                             value: window.elapsedPct
                         )
                 }

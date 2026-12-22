@@ -13,6 +13,7 @@ import SwiftUI
 /// Which panel is currently shown in the hub's detail area.
 enum HubSection: String, CaseIterable, Identifiable {
     case overview
+    case agents
     case projects
     case commands
     case settings
@@ -22,6 +23,7 @@ enum HubSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .overview: return "Overview"
+        case .agents:   return "Agents"
         case .projects: return "Projects"
         case .commands: return "Commands"
         case .settings: return "Settings"
@@ -31,6 +33,7 @@ enum HubSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .overview: return "chart.bar.doc.horizontal"
+        case .agents:   return "person.3.fill"
         case .projects: return "folder.fill"
         case .commands: return "terminal.fill"
         case .settings: return "gearshape.fill"
@@ -39,7 +42,8 @@ enum HubSection: String, CaseIterable, Identifiable {
 
     var tagline: String {
         switch self {
-        case .overview: return "Totals, activity, top movers"
+        case .overview: return "Totals, activity, movers"
+        case .agents:   return "Runs, subagents & cost"
         case .projects: return "Drill into one project"
         case .commands: return "Every CLI command, copied"
         case .settings: return "Theme, refresh, thresholds"
@@ -55,6 +59,8 @@ struct HubView: View {
     /// Same @AppStorage key as the bar — picking a theme in either surface
     /// retints the other instantly.
     @AppStorage("appTheme") var theme: AppTheme = .defaultTheme
+    @AppStorage("autoDayNightCelestial") private var autoDayNightCelestial = false
+    @StateObject private var hubVisibility = PanelVisibility(managesWindowFrame: false)
 
     @State private var selection: HubSection
 
@@ -75,13 +81,26 @@ struct HubView: View {
         // so the loop has nowhere to live. Fixed 232pt sidebar matches the prior
         // pinned column.
         HStack(spacing: 0) {
-            HubSidebar(selection: $selection, loader: loader, theme: theme)
+            HubSidebar(
+                selection: $selection,
+                loader: loader,
+                theme: theme,
+                isVisible: hubVisibility.isVisible
+            )
                 .frame(width: 232)
                 .frame(maxHeight: .infinity)
                 .background(sidebarBackground)
             if theme == .paper {
                 // A column rule, in ink.
                 Rectangle().fill(Broadsheet.ink).frame(width: 1)
+                    .ignoresSafeArea()
+            } else if theme == .index {
+                Rectangle().fill(theme.colors.primary.opacity(0.85)).frame(width: 1)
+                    .ignoresSafeArea()
+            } else if theme.celestial {
+                Rectangle()
+                    .fill((theme == .surya ? Metal.saffronGold : MoonInk.blue).opacity(0.35))
+                    .frame(width: 1)
                     .ignoresSafeArea()
             } else if theme.skin != nil {
                 Rectangle().fill(bg.primaryTextColor.opacity(0.22)).frame(width: 1)
@@ -94,11 +113,17 @@ struct HubView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(hubBackground)
         }
-        .background {
-            if bg.usesMaterial { FrostedGlassBackground() }
-        }
+        .trackPanelVisibility(hubVisibility)
         .environment(\.colorScheme, bg.isLight ? .light : .dark)
         .preferredColorScheme(bg.isLight ? .light : .dark)
+        .onReceive(DayClock.shared.$isDaylightNow.removeDuplicates()) { _ in
+            let resolved = DayClock.shared.resolvedTheme(for: theme, autoDayNight: autoDayNightCelestial)
+            if resolved != theme { theme = resolved }
+        }
+        .onChange(of: autoDayNightCelestial) { _, _ in
+            let resolved = DayClock.shared.resolvedTheme(for: theme, autoDayNight: autoDayNightCelestial)
+            if resolved != theme { theme = resolved }
+        }
     }
 
     // MARK: - Detail panel switching
@@ -116,7 +141,11 @@ struct HubView: View {
     private var detailPanel: some View {
         switch selection {
         case .overview:
-            HubOverviewPanel(loader: loader, theme: theme).id(HubSection.overview)
+            HubOverviewPanel(loader: loader, theme: theme, isVisible: hubVisibility.isVisible)
+                .id(HubSection.overview)
+        case .agents:
+            AgentBoard(loader: loader, theme: theme, isVisible: hubVisibility.isVisible)
+                .id(HubSection.agents)
         case .projects:
             HubProjectsPanel(loader: loader, theme: theme).id(HubSection.projects)
         case .commands:
@@ -132,21 +161,27 @@ struct HubView: View {
     /// split reads as intentional, not a matte seam.
     @ViewBuilder
     private var sidebarBackground: some View {
-        if theme == .paper {
+        if theme.celestial {
+            AlmanacRail(solar: theme == .surya)
+        } else if theme == .paper {
             Broadsheet.stock
+        } else if theme == .index {
+            Color(.sRGB, red: 0.945, green: 0.953, blue: 0.972)
         } else if theme.skin != nil {
             // The skin's surface, a shade deeper: the sidebar is the fascia.
             ZStack {
                 bg.surfaceColor
                 Color.black.opacity(bg.isLight ? 0.04 : 0.18)
             }
-        } else if bg.usesMaterial {
-            Color.black.opacity(0.08)
+        } else if theme == .terminal {
+            Color(.sRGB, red: 0.027, green: 0.051, blue: 0.035)
+        } else if theme == .nocturne {
+            Color(.sRGB, red: 0.078, green: 0.078, blue: 0.086)
         } else {
             LinearGradient(
                 colors: [
                     bg.surfaceColor.opacity(bg.isLight ? 1.0 : 0.90),
-                    bg.surfaceColor.opacity(bg.isLight ? 0.92 : 0.75),
+                    bg.surfaceColor.opacity(bg.isLight ? 1.0 : 0.75),
                 ],
                 startPoint: .top, endPoint: .bottom
             )
@@ -157,13 +192,12 @@ struct HubView: View {
     /// hub reads as one continuous surface with the bar.
     @ViewBuilder
     private var hubBackground: some View {
-        if theme == .paper {
+        if theme.celestial {
+            SkyStock(solar: theme == .surya)
+        } else if theme == .paper {
             Broadsheet.stock
         } else if theme.skin != nil {
             LinearGradient(colors: bg.gradientColors(), startPoint: .top, endPoint: .bottom)
-        } else if bg.usesMaterial {
-            // The root supplies one continuous material behind sidebar and detail.
-            Color.clear
         } else {
             LinearGradient(
                 colors: bg.gradientColors(),

@@ -73,10 +73,44 @@ export class OpenCodeParser implements SessionParser {
     if (opts?.modifiedSinceMs !== undefined) {
       jsonFiles = await filterFilesByMtime(jsonFiles, opts.modifiedSinceMs);
     }
+    const legacySessions = new Map<string, { parentId?: string; directory?: string }>();
+    if (jsonFiles.length > 0) {
+      const sessionDir = expandHome("~/.local/share/opencode/storage/session", homeDir);
+      const sessionFiles = await findFiles(sessionDir, (f) => f.endsWith(".json"), 3).catch(
+        () => []
+      );
+      for (const sf of sessionFiles) {
+        try {
+          const meta = await readJsonFile<{
+            id?: string;
+            parentID?: string;
+            directory?: string;
+          }>(sf);
+          if (meta?.id) {
+            legacySessions.set(meta.id, {
+              ...(typeof meta.parentID === "string" && meta.parentID.trim()
+                ? { parentId: meta.parentID.trim() }
+                : {}),
+              ...(typeof meta.directory === "string" && meta.directory.trim()
+                ? { directory: meta.directory.trim() }
+                : {}),
+            });
+          }
+        } catch {
+          // Best-effort metadata join for legacy storage.
+        }
+      }
+    }
     for (const file of jsonFiles) {
       try {
         const msg = await readJsonFile<OpenCodeMessageData>(file);
-        const rec = openCodeMessageToRecord(msg, "opencode", file, { legacyJson: true });
+        const sess = msg?.sessionID ? legacySessions.get(msg.sessionID) : undefined;
+        const rec = openCodeMessageToRecord(msg, "opencode", file, {
+          legacyJson: true,
+          sessionId: msg?.sessionID,
+          parentSessionId: sess?.parentId,
+          cwd: sess?.directory,
+        });
         if (rec) add(rec);
       } catch (error) {
         opts?.onWarning?.(

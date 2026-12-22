@@ -1,9 +1,4 @@
 // SkinFooter.swift — how a skin dresses the popover's footer.
-//
-// The footer keeps its controls, actions, shortcuts and popovers; a skin
-// only supplies the faces: icon keys, the Refresh key, the live lamp, the
-// small print and the rule above. Each skin implements this in its own
-// Skin+<Name>Footer.swift.
 
 import SwiftUI
 
@@ -25,11 +20,8 @@ protocol SkinFooterSpec {
 extension Skin {
     var footer: any SkinFooterSpec.Type {
         switch self {
-        case .meter: return MeterFooter.self
-        case .pump: return PumpFooter.self
         case .rams: return RamsFooter.self
         case .deck: return DeckFooter.self
-        case .passbook: return PassbookFooter.self
         }
     }
 }

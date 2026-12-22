@@ -212,7 +212,7 @@ deduplicated on the provider's response identifier, and compare. A shrinking
 total is not evidence of data loss when a parser bug for that provider was just
 fixed — it may be the correction.
 
-**Bump `CACHE_VERSION`** in `packages/core/src/parsers/utils.ts` whenever a
+**Bump `CACHE_VERSION`** in `packages/core/src/parsers/utils/record-cache.ts` (currently `40`) whenever a
 parser changes how tokens or cost are derived. Cached records from the previous
 logic otherwise survive the fix and keep serving the old numbers.
 

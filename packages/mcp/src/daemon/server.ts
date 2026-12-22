@@ -21,7 +21,6 @@ import { ensureCursorHook, loadConfig, pollAntigravityLiveStatus } from "@sriinn
 import { WebSocket, WebSocketServer } from "ws";
 import {
   closeHttpApi,
-  flushHttpCoreRecordCache,
   getWarmHttpCoreEntry,
   HTTP_PORT,
   refreshSubscribedCore,
@@ -67,10 +66,15 @@ export {
   type TodayTotals,
   todayTotalsFrom,
 } from "./floors.js";
-export { createDaemonTestHttpServer } from "./http-api.js";
+export {
+  createDaemonTestHttpServer,
+  type DailyFreshnessHeaderOptions,
+  type TestDailyHeaderOptions,
+} from "./http-api.js";
 export { isAllowedHttpHost, isValidAuthHeader } from "./http-auth.js";
 export {
   executeScopedRoute,
+  parseAgentsScopeQuery,
   parseDaemonScopeQuery,
   type ScopedRouteResult,
 } from "./scoped-routes.js";
@@ -92,6 +96,8 @@ let subscriberRefreshInterval: ReturnType<typeof setInterval> | null = null;
 let cursorHookInterval: ReturnType<typeof setInterval> | null = null;
 let logCapInterval: ReturnType<typeof setInterval> | null = null;
 let _ownsDaemonState = false;
+let _stopInFlight: Promise<void> | null = null;
+let stateDirty = false;
 
 /** How often the daemon re-checks the Cursor hook (it also checks at start). */
 const CURSOR_HOOK_CHECK_MS = 24 * 60 * 60 * 1000;
@@ -218,6 +224,10 @@ export function startDaemon(): void {
       onListening: () => publishAndRun(evidence),
       onBindError: (err) => refuseStartup(err),
       onCoreEvent: broadcastDaemonEvent,
+      onSessionPush: () => {
+        stateDirty = true;
+        broadcast();
+      },
     });
   });
 
@@ -241,6 +251,7 @@ export function startDaemon(): void {
     cleanupInterval = setInterval(() => {
       const cleaned = sessionManager?.cleanupStale() ?? 0;
       if (cleaned > 0) {
+        stateDirty = true;
         console.log(`Cleaned ${cleaned} stale sessions`);
       }
     }, 30_000);
@@ -287,14 +298,16 @@ export function startDaemon(): void {
       const touched = clientTouched.get(ws);
       if (touched && sessionManager) {
         for (const { provider, sessionId } of touched.values()) {
-          sessionManager.disconnect(provider, sessionId);
+          if (sessionManager.get(provider, sessionId)) {
+            sessionManager.disconnect(provider, sessionId);
+            stateDirty = true;
+          }
         }
       }
       clientSessions.delete(ws);
       clientTouched.delete(ws);
       eventSubscribers.delete(ws);
       syncSubscriberRefresh();
-      broadcast();
     });
 
     ws.on("error", (err) => {
@@ -329,6 +342,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
         send(ws, { type: "error", message: "Session limit reached or invalid session" });
         return;
       }
+      stateDirty = true;
       clientSessions.set(ws, {
         provider: msg.session.provider,
         sessionId: msg.session.sessionId,
@@ -376,6 +390,7 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
       );
 
       if (session) {
+        stateDirty = true;
         clientSessions.set(ws, {
           provider: msg.session.provider,
           sessionId: msg.session.sessionId,
@@ -387,7 +402,10 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
     }
 
     case "unregister": {
-      sessionManager.unregister(msg.provider, msg.sessionId);
+      if (sessionManager.get(msg.provider, msg.sessionId)) {
+        sessionManager.unregister(msg.provider, msg.sessionId);
+        stateDirty = true;
+      }
       clientSessions.delete(ws);
       send(ws, { type: "ack", success: true });
       broadcast();
@@ -406,8 +424,10 @@ function handleMessage(ws: WebSocket, msg: ClientMessage): void {
 // ─── Broadcasting ───────────────────────────────────────────────────────
 
 function broadcast(): void {
-  if (!wss || !sessionManager) return;
+  if (!wss || !sessionManager || wss.clients.size === 0) return;
+  const now = Date.now();
   const httpCore = getWarmHttpCoreEntry();
+  const baseAggregated = sessionManager.getAggregated(undefined, now);
 
   for (const ws of wss.clients) {
     if (ws.readyState !== WebSocket.OPEN) continue;
@@ -418,14 +438,15 @@ function broadcast(): void {
     const session = sessionManager.get(clientSession.provider, clientSession.sessionId);
     if (!session) continue;
 
-    const fullAggregated = sessionManager.isLive(session)
-      ? sessionManager.getAggregated()
+    const fullAggregated = sessionManager.isLive(session, now)
+      ? baseAggregated
       : (() => {
-          const base = sessionManager.getAggregated();
-          const providers = base.providers.includes(session.provider)
-            ? base.providers
-            : [...base.providers, session.provider];
-          const byProviderMap = new Map(base.byProvider.map((p) => [p.provider, { ...p }]));
+          const providers = baseAggregated.providers.includes(session.provider)
+            ? baseAggregated.providers
+            : [...baseAggregated.providers, session.provider];
+          const byProviderMap = new Map(
+            baseAggregated.byProvider.map((p) => [p.provider, { ...p }])
+          );
           const existingProv = byProviderMap.get(session.provider);
           if (existingProv) {
             existingProv.cost += session.cost;
@@ -438,7 +459,7 @@ function broadcast(): void {
             });
           }
           const shortModel = session.model.replace(/^claude-/, "").slice(0, 20);
-          const byModelMap = new Map(base.byModel.map((m) => [m.model, { ...m }]));
+          const byModelMap = new Map(baseAggregated.byModel.map((m) => [m.model, { ...m }]));
           const existingModel = byModelMap.get(shortModel);
           if (existingModel) {
             existingModel.cost += session.cost;
@@ -453,15 +474,15 @@ function broadcast(): void {
             });
           }
           return {
-            ...base,
-            totalCost: base.totalCost + session.cost,
-            totalInputTokens: base.totalInputTokens + session.tokens.inputTokens,
-            totalOutputTokens: base.totalOutputTokens + session.tokens.outputTokens,
+            ...baseAggregated,
+            totalCost: baseAggregated.totalCost + session.cost,
+            totalInputTokens: baseAggregated.totalInputTokens + session.tokens.inputTokens,
+            totalOutputTokens: baseAggregated.totalOutputTokens + session.tokens.outputTokens,
             totalCacheTokens:
-              base.totalCacheTokens +
+              baseAggregated.totalCacheTokens +
               session.tokens.cacheReadTokens +
               session.tokens.cacheWriteTokens,
-            sessions: base.sessions + 1,
+            sessions: baseAggregated.sessions + 1,
             providers,
             byModel: [...byModelMap.values()].sort((a, b) => b.cost - a.cost),
             byProvider: [...byProviderMap.values()].sort((a, b) => b.cost - a.cost),
@@ -469,7 +490,7 @@ function broadcast(): void {
         })();
 
     const ledger =
-      session.transcriptPath && httpCore
+      session.transcriptPath && httpCore && !httpCore.hydratedOnly
         ? sessionLedgerForTranscript(session.transcriptPath, httpCore.core.getHomeDir?.())
         : null;
 
@@ -497,8 +518,8 @@ function send(ws: WebSocket, msg: ServerMessage): void {
 
 // ─── State Persistence ──────────────────────────────────────────────────
 
-function saveState(): void {
-  if (!sessionManager) return;
+function saveState(force = false): void {
+  if (!sessionManager || (!force && !stateDirty)) return;
 
   const state = {
     sessions: sessionManager.getAll().map((s) => ({
@@ -518,6 +539,7 @@ function saveState(): void {
       closeSync(fd);
     }
     renameSync(tmp, DAEMON_STATE_FILE);
+    stateDirty = false;
   } catch {
     // Ignore save errors
   }
@@ -554,10 +576,12 @@ function loadState(): void {
 
 // ─── Daemon Management ──────────────────────────────────────────────────
 
-export function stopDaemon(): void {
-  if (_ownsDaemonState) {
-    saveState();
-    flushHttpCoreRecordCache();
+export function stopDaemon(): Promise<void> {
+  if (_stopInFlight) return _stopInFlight;
+
+  const ownsState = _ownsDaemonState;
+  if (ownsState && (stateDirty || (sessionManager?.getAll().length ?? 0) > 0)) {
+    saveState(true);
   }
 
   if (cleanupInterval) {
@@ -581,17 +605,24 @@ export function stopDaemon(): void {
     logCapInterval = null;
   }
 
-  if (wss) {
-    wss.close();
-    wss = null;
+  const wsServer = wss;
+  wss = null;
+  let wsClosePromise: Promise<void> | undefined;
+  if (wsServer) {
+    for (const client of wsServer.clients) {
+      client.terminate();
+    }
+    wsClosePromise = new Promise<void>((resolve) => {
+      wsServer.close(() => resolve());
+    });
   }
   eventSubscribers.clear();
   syncSubscriberRefresh();
 
-  closeHttpApi();
+  const httpClosePromise = closeHttpApi();
 
   const ownsPid =
-    _ownsDaemonState &&
+    ownsState &&
     (() => {
       try {
         return readFileSync(DAEMON_PID_FILE, "utf8").trim() === String(process.pid);
@@ -617,8 +648,20 @@ export function stopDaemon(): void {
 
   clearAuthToken();
   _ownsDaemonState = false;
+  stateDirty = false;
   sessionManager = null;
-  console.log("Daemon stopped");
+
+  const drainPromise = (async () => {
+    try {
+      await Promise.allSettled([...(wsClosePromise ? [wsClosePromise] : []), httpClosePromise]);
+      console.log("Daemon stopped");
+    } finally {
+      _stopInFlight = null;
+    }
+  })();
+
+  _stopInFlight = drainPromise;
+  return drainPromise;
 }
 
 export function isDaemonRunning(): boolean {

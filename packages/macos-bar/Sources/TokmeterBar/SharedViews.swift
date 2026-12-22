@@ -113,13 +113,11 @@ struct SectionHeader: View {
             Group {
                 switch theme {
                 case .terminal: Text(">").bold()
-                case .index: IndexMark().frame(width: 11, height: 11)
-                case .bloom: BloomArt().frame(width: 15, height: 15)
-                case .orbit: Image(systemName: "circle.circle")
+                case .index:    IndexMark().frame(width: 11, height: 11)
                 case .nocturne: Rectangle().fill(theme.costInk).frame(width: 3, height: 12)
-                case .aurora: Image(systemName: "water.waves")
-                case .nebula: Image(systemName: "diamond.fill")
-                default: EmptyView()
+                case .surya:    Image(systemName: "sun.max.fill")
+                case .soma:     Image(systemName: "moon.stars.fill")
+                default:        EmptyView()
                 }
             }.font(.system(size: 11)).foregroundStyle(theme.colors.accent).accessibilityHidden(true)
             Text(theme == .terminal ? label.lowercased() : label)

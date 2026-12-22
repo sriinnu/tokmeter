@@ -296,6 +296,116 @@ describe("DailyAccumulator — the live leg of the relay", () => {
     });
   });
 
+  test("duplicate subagent response deltas do not inflate project.subagentRecords or break sealing", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tokmeter-sub-seal-"));
+    try {
+      const acc = new DailyAccumulator("2026-05-22");
+      const sub1 = r({
+        timestamp: ts("2026-05-22"),
+        project: "demo",
+        provider: "claude-code",
+        apiCallId: "sub-resp-1",
+        isSubagent: true,
+        inputTokens: 100,
+        outputTokens: 10,
+        cost: 0.2,
+      });
+      const sub2 = { ...sub1, outputTokens: 80, cacheReadTokens: 40, cost: 0.5 };
+      const sub3 = { ...sub1, outputTokens: 120, cacheReadTokens: 40, cost: 0.7 };
+      expect(acc.fold(sub1)).toBe(true);
+      expect(acc.fold(sub2)).toBe(true);
+      expect(acc.fold(sub3)).toBe(true);
+
+      const sealed = acc.seal();
+      expect(sealed.projects.demo?.recordCount).toBe(1);
+      expect(sealed.projects.demo?.subagentRecords).toBe(1);
+      expect(
+        sealed.projects.demo?.modelBuckets["claude-code claude-sonnet-4-5"]?.subagentRecords
+      ).toBe(1);
+      expect(sealed.projects.demo?.subagentTokens).toBe(260);
+      expect(sealed.projects.demo?.subagentCost).toBeCloseTo(0.7, 10);
+      expect(() => writeDayFile(tmp, sealed)).not.toThrow();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("folding subagent then root with same stableResponseKey matches aggregateRecordsByDay", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "tokmeter-promote-"));
+    try {
+      const sub = r({
+        timestamp: Date.parse("2026-05-22T10:00:00Z"),
+        project: "sub-proj",
+        provider: "claude-code",
+        model: "claude-sonnet-4-5",
+        apiCallId: "shared-1",
+        isSubagent: true,
+        inputTokens: 100,
+        outputTokens: 50,
+        cost: 0.8,
+        usage: {
+          source: "tool_jsonl",
+          inputTokens: "direct",
+          outputTokens: "direct",
+          cacheReadTokens: "direct",
+          cacheWriteTokens: "direct",
+          reasoningTokens: "not_exposed",
+          cost: "direct",
+        },
+      });
+      const root = r({
+        timestamp: Date.parse("2026-05-22T11:00:00Z"),
+        project: "root-proj",
+        provider: "claude-code",
+        model: "claude-opus-4-6",
+        apiCallId: "shared-1",
+        inputTokens: 100,
+        outputTokens: 50,
+        cost: 0.4,
+        usage: {
+          source: "tool_jsonl",
+          inputTokens: "direct",
+          outputTokens: "direct",
+          cacheReadTokens: "direct",
+          cacheWriteTokens: "direct",
+          reasoningTokens: "not_exposed",
+          cost: "direct",
+        },
+      });
+
+      const acc = new DailyAccumulator("2026-05-22");
+      expect(acc.fold(sub)).toBe(true);
+      expect(acc.fold(root)).toBe(true);
+      const fromFold = acc.seal();
+      const [fromBatch] = aggregateRecordsByDay([sub, root]);
+      expect(fromFold).toEqual(fromBatch);
+      expect(fromFold.projects["sub-proj"]).toBeUndefined();
+      expect(fromFold.models["claude-sonnet-4-5"]).toBeUndefined();
+      expect(fromFold.projects["root-proj"]?.subagentRecords).toBeUndefined();
+      expect(fromFold.projects["root-proj"]?.subagentCost).toBeUndefined();
+      expect(fromFold.cost).toBeCloseTo(0.4, 10);
+      expect(() => writeDayFile(tmp, fromFold)).not.toThrow();
+
+      // Same-project promotion with identical tokens still updates subagent flags and returns true.
+      const subSame = {
+        ...sub,
+        apiCallId: "shared-2",
+        project: "demo",
+        model: "claude-sonnet-4-5",
+        cost: 0.5,
+      };
+      const rootSame = { ...subSame, isSubagent: undefined };
+      const accSame = new DailyAccumulator("2026-05-22");
+      expect(accSame.fold(subSame)).toBe(true);
+      expect(accSame.fold(rootSame)).toBe(true);
+      const [batchSame] = aggregateRecordsByDay([subSame, rootSame]);
+      expect(accSame.seal()).toEqual(batchSame);
+      expect(accSame.toAggregate().projects.demo?.subagentRecords).toBeUndefined();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("fold adds a record, updates totals at every level", () => {
     const acc = new DailyAccumulator("2026-05-22");
     const added = acc.fold(
@@ -632,5 +742,84 @@ describe("DailyAccumulator.fold — malformed records can't poison totals", () =
     expect(Object.getPrototypeOf(after.providers)).toBeNull();
     expect(after.models[ctorKey]?.inputTokens).toBe(100);
     expect(after.cost).toBe(4);
+  });
+
+  test("handles cacheWrite1hTokens growing faster than cacheWriteTokens, unclamped initial values, and invalid 1h values", () => {
+    const acc = new DailyAccumulator("2026-05-22");
+    // Invalid cacheWrite1hTokens values are rejected by isValidRecord / fold.
+    expect(
+      acc.fold(
+        r({
+          timestamp: ts("2026-05-22"),
+          apiCallId: "msg_bad_nan",
+          cacheWriteTokens: 100,
+          cacheWrite1hTokens: Number.NaN,
+        })
+      )
+    ).toBe(false);
+    expect(
+      acc.fold(
+        r({
+          timestamp: ts("2026-05-22"),
+          apiCallId: "msg_bad_neg",
+          cacheWriteTokens: 100,
+          cacheWrite1hTokens: -5,
+        })
+      )
+    ).toBe(false);
+
+    // Unclamped initial observation (1h > total) clamps to total without poisoning later deltas.
+    const rUnclamped = r({
+      timestamp: ts("2026-05-22"),
+      apiCallId: "msg_unclamped",
+      cacheWriteTokens: 0,
+      cacheWrite1hTokens: 2050,
+    });
+    expect(acc.fold(rUnclamped)).toBe(true);
+    expect(acc.toAggregate().cacheWrite1hTokens).toBeUndefined();
+
+    // Streaming observation where cacheWrite1hTokens rises while cacheWriteTokens stays flat.
+    const r1 = r({
+      timestamp: ts("2026-05-22"),
+      apiCallId: "msg_stream_1h",
+      isSubagent: true,
+      cacheWriteTokens: 1000,
+      cost: 1.0,
+    });
+    const r2 = r({
+      timestamp: ts("2026-05-22"),
+      apiCallId: "msg_stream_1h",
+      isSubagent: true,
+      cacheWriteTokens: 1000,
+      cacheWrite1hTokens: 1000,
+      cost: 1.5,
+    });
+    const r3 = r({
+      timestamp: ts("2026-05-22"),
+      apiCallId: "msg_stream_1h",
+      isSubagent: false,
+      cacheWriteTokens: 1000,
+      cacheWrite1hTokens: 1000,
+      cost: 1.5,
+    });
+    // Another record on the same day proves unfold never underflows unrelated 1h writes.
+    const rOther = r({
+      timestamp: ts("2026-05-22") + 1000,
+      apiCallId: "msg_other",
+      cacheWriteTokens: 500,
+      cacheWrite1hTokens: 200,
+      cost: 0.5,
+    });
+    expect(acc.fold(rOther)).toBe(true);
+    expect(acc.fold(r1)).toBe(true);
+    expect(acc.fold(r2)).toBe(true);
+    expect(acc.toAggregate().cacheWrite1hTokens).toBe(1200);
+    expect(acc.fold(r3)).toBe(true);
+
+    const day = acc.toAggregate();
+    expect(day.cacheWriteTokens).toBe(1500);
+    expect(day.cacheWrite1hTokens).toBe(1200);
+    expect(day.subagentRecords ?? 0).toBe(0);
+    expect(day.cost).toBeCloseTo(2.0, 10);
   });
 });

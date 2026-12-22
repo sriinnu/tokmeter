@@ -60,9 +60,19 @@ interface CursorBubble {
   workspaceUris?: string[];
 }
 
-/** A `composerData:<composerId>` row: the conversation's bubble order. */
+/** A `composerData:<composerId>` row: the conversation's bubble order and subagent info. */
 interface CursorComposerData {
   fullConversationHeadersOnly?: { bubbleId?: string }[];
+  subagentInfo?: {
+    parentComposerId?: string;
+    rootParentConversationId?: string;
+    subagentTypeName?: string;
+  };
+}
+
+interface CursorSubagentMeta {
+  parentAgentId?: string;
+  agentRole?: string;
 }
 
 function toJson<T>(raw: string | Uint8Array): T | null {
@@ -292,10 +302,30 @@ export class CursorParser implements SessionParser {
       // Where each bubble sits in its composer's own header list: the
       // tie-break when two bubbles share a createdAt.
       const headerIndex = new Map<string, number>();
+      const subagentByComposer = new Map<string, CursorSubagentMeta>();
       for (const row of composerRows) {
         const composerId = row.key.slice("composerData:".length);
-        const headers = toJson<CursorComposerData>(row.value)?.fullConversationHeadersOnly;
-        if (!composerId || !Array.isArray(headers)) continue;
+        const composer = toJson<CursorComposerData>(row.value);
+        if (!composerId || !composer) continue;
+        if (composer.subagentInfo && typeof composer.subagentInfo === "object") {
+          const rawParent =
+            typeof composer.subagentInfo.parentComposerId === "string" &&
+            composer.subagentInfo.parentComposerId.trim()
+              ? composer.subagentInfo.parentComposerId.trim()
+              : typeof composer.subagentInfo.rootParentConversationId === "string" &&
+                  composer.subagentInfo.rootParentConversationId.trim()
+                ? composer.subagentInfo.rootParentConversationId.trim()
+                : undefined;
+          const parentAgentId = rawParent && rawParent !== composerId ? rawParent : undefined;
+          const agentRole =
+            typeof composer.subagentInfo.subagentTypeName === "string" &&
+            composer.subagentInfo.subagentTypeName.trim()
+              ? composer.subagentInfo.subagentTypeName.trim()
+              : undefined;
+          subagentByComposer.set(composerId, { parentAgentId, agentRole });
+        }
+        const headers = composer.fullConversationHeadersOnly;
+        if (!Array.isArray(headers)) continue;
         headers.forEach((header, index) => {
           if (typeof header?.bubbleId === "string") {
             headerIndex.set(`bubbleId:${composerId}:${header.bubbleId}`, index);
@@ -343,7 +373,16 @@ export class CursorParser implements SessionParser {
           // One record per counted bubble. Each is its own response; folding
           // several into one (max per bucket) would drop real usage.
           for (const bubble of segment.counted) {
-            records.push(toRecord(segment, bubble, project, dbPath));
+            records.push(
+              toRecord(
+                segment,
+                bubble,
+                project,
+                dbPath,
+                composerId,
+                subagentByComposer.get(composerId)
+              )
+            );
           }
         }
       }
@@ -429,7 +468,9 @@ function toRecord(
   segment: RequestSegment,
   counted: ParsedBubble,
   project: string,
-  dbPath: string
+  dbPath: string,
+  composerId?: string,
+  subagent?: CursorSubagentMeta
 ): TokenRecord {
   const inputTokens = counted.bubble.tokenCount?.inputTokens ?? 0;
   const outputTokens = counted.bubble.tokenCount?.outputTokens ?? 0;
@@ -442,6 +483,10 @@ function toRecord(
     model: modelName === "default" ? "cursor-auto" : modelName,
     project,
     sourceFile: dbPath,
+    ...(composerId ? { agentId: composerId } : {}),
+    ...(subagent ? { isSubagent: true } : {}),
+    ...(subagent?.parentAgentId ? { parentAgentId: subagent.parentAgentId } : {}),
+    ...(subagent?.agentRole ? { agentRole: subagent.agentRole } : {}),
     // The counted bubble's key: the thread key earlier versions wrote for the
     // same bubble, so the today journal sees the same threads across the
     // upgrade instead of carrying every old one as deleted (double-counting

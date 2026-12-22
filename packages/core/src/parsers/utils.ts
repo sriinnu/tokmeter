@@ -44,6 +44,7 @@ export {
   invalidateRecordCache,
   markRecordCacheDirty,
   peekCachedRecords,
+  peekLoadedCachedRecords,
   saveRecordCacheToDisk,
   setCachedKoshaMtime,
   setCachedOverridesMtime,

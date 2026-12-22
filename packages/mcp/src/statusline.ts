@@ -15,6 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -843,30 +844,41 @@ async function getStatuslineContextCached(
 
   let refused = false;
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), DAEMON_FETCH_MS);
-    let ctx: StatuslineContextResponse | null = null;
-    try {
-      if (authorization) {
-        const res = await fetch(`${baseUrl}/api/statusline-context${query}`, {
-          signal: ctrl.signal,
-          headers: { Authorization: authorization },
-        });
-        if (res.ok) {
-          ctx = (await res.json()) as StatuslineContextResponse;
-        } else if (res.status === 404) {
-          // Graceful fallback to older daemons serving /api/today only.
-          const legacyRes = await fetch(`${baseUrl}/api/today`, {
-            signal: ctrl.signal,
-            headers: { Authorization: authorization },
-          });
-          if (legacyRes.ok) {
-            ctx = emptyContextFromToday((await legacyRes.json()) as TodayTotals);
+    const httpGet = (url: string): Promise<{ status: number; body: string }> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          url,
+          {
+            method: "GET",
+            timeout: DAEMON_FETCH_MS,
+            headers: { Authorization: authorization!, Connection: "close" },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") })
+            );
           }
+        );
+        req.on("timeout", () => {
+          req.destroy(new Error("timeout"));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    let ctx: StatuslineContextResponse | null = null;
+    if (authorization) {
+      const res = await httpGet(`${baseUrl}/api/statusline-context${query}`);
+      if (res.status >= 200 && res.status < 300) {
+        ctx = JSON.parse(res.body) as StatuslineContextResponse;
+      } else if (res.status === 404) {
+        // Graceful fallback to older daemons serving /api/today only.
+        const legacyRes = await httpGet(`${baseUrl}/api/today`);
+        if (legacyRes.status >= 200 && legacyRes.status < 300) {
+          ctx = emptyContextFromToday(JSON.parse(legacyRes.body) as TodayTotals);
         }
       }
-    } finally {
-      clearTimeout(t);
     }
 
     if (ctx) {
@@ -876,7 +888,8 @@ async function getStatuslineContextCached(
       return { state: ageMs > TODAY_STALE_MS ? "stale" : "fresh", ctx, ageMs };
     }
   } catch (err) {
-    refused = isConnectionRefused(err);
+    refused =
+      isConnectionRefused(err) || (err as { code?: string } | null)?.code === "ECONNREFUSED";
   }
 
   if (refused) await startDaemonThrottled();
@@ -1187,8 +1200,11 @@ export async function runStatusline(argv: string[] = process.argv.slice(3)): Pro
     );
 
     // ── Daemon push: built now, sent only after the line is on stdout ──
-    const sessionId = input.session_id ?? `session-${now}`;
-    if (input.session_id) {
+    const sessionId =
+      typeof input.session_id === "string" && input.session_id.trim().length > 0
+        ? input.session_id.trim()
+        : null;
+    if (sessionId) {
       const fillUsed =
         finite(ctxMax) && ctxMax > 0 && finite(usedPct)
           ? Math.round((usedPct / 100) * ctxMax)
@@ -1198,7 +1214,7 @@ export async function runStatusline(argv: string[] = process.argv.slice(3)): Pro
       pendingPush = {
         session: {
           provider: agentName,
-          sessionId: input.session_id,
+          sessionId,
           model: modelId ?? "unknown",
           project: canonicalizeProjectName(input.workspace?.project_dir || projectDir, projectName),
           cwd: projectDir,
@@ -1247,7 +1263,7 @@ export async function runStatusline(argv: string[] = process.argv.slice(3)): Pro
       ctx: {
         pct: ctxPct,
         ...(ctxMax > 0 ? { windowTokens: ctxMax } : {}),
-        turnsLeft: ctxPct === null ? null : trackContextTurns(sessionId, ctxPct),
+        turnsLeft: ctxPct === null || !sessionId ? null : trackContextTurns(sessionId, ctxPct),
         ...(input.exceeds_200k_tokens === true ? { exceeds200k: true } : {}),
       },
       ...(cache ? { cache } : {}),
@@ -1306,7 +1322,10 @@ export async function runStatusline(argv: string[] = process.argv.slice(3)): Pro
         : {}),
     };
     if (ctxRead.state !== "down" && ctxData) {
-      const proj = findProjectTotal(ctxData.today, input.workspace?.project_dir || projectDir);
+      const daemonRepo = ctxData.repo;
+      const proj = daemonRepo
+        ? { cost: daemonRepo.cost, in: daemonRepo.in, out: daemonRepo.out }
+        : findProjectTotal(ctxData.today, input.workspace?.project_dir || projectDir);
       if (proj && proj.cost > 0 && proj.cost < ctxData.today.cost - 0.005) {
         view.repo = { usd: proj.cost, stale: ctxRead.state === "stale" };
       }

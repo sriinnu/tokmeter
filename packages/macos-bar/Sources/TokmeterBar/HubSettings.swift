@@ -20,7 +20,8 @@ struct HubSettingsPanel: View {
     @ObservedObject var loader: TokmeterLoader
     @Binding var theme: AppTheme
 
-    @StateObject private var store = HubConfigStore.shared
+    @ObservedObject private var store = HubConfigStore.shared
+    @AppStorage("autoDayNightCelestial") private var autoDayNightCelestial = false
 
     // Deep rescan is a mutation (rewrites sealed relay days), so it's gated
     // behind an explicit confirm — never a one-tap surprise.
@@ -88,10 +89,32 @@ struct HubSettingsPanel: View {
 
     private var themeSection: some View {
         HubSettingsSection(title: "Theme", icon: "paintpalette.fill", theme: theme) {
-            ThemeCatalog(host: theme, spacious: true) { t in
-                HubThemePickerCell(candidate: t, isSelected: theme == t, currentTheme: theme) {
-                    // Switching the whole Hub during animation re-enters layout.
-                    theme = t
+            VStack(alignment: .leading, spacing: 14) {
+                ThemeCatalog(host: theme, spacious: true) { t in
+                    HubThemePickerCell(candidate: t, isSelected: theme == t, currentTheme: theme) {
+                        // Switching the whole Hub during animation re-enters layout.
+                        theme = t
+                    }
+                }
+                Divider().opacity(0.3)
+                HubToggleRow(
+                    label: "Auto Day/Night (Surya ↔ Soma)",
+                    helpText: "Automatically pair sunlit Surya by day and moonlit Soma after local sunset without altering other themes.",
+                    isOn: $autoDayNightCelestial,
+                    theme: theme
+                )
+                if !theme.celestial {
+                    HStack(spacing: 8) {
+                        Text("Applies to Surya & Soma")
+                            .font(.system(size: 11, design: theme.fonts.bodyDesign))
+                            .foregroundColor(bg.secondaryTextColor)
+                        Spacer()
+                        Button("Use Surya") {
+                            theme = .surya
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: theme.fonts.labelDesign))
+                        .modifier(HubBorderedButton(theme: theme))
+                    }
                 }
             }
         }
@@ -549,13 +572,7 @@ struct HubSettingsPanel: View {
                 theme: theme,
                 tint: .accent
             ) {
-                let path = HubConfigStore.filePath
-                // Create the file if it doesn't exist yet — opening `open`
-                // on a missing path fails silently otherwise.
-                if !FileManager.default.fileExists(atPath: path) {
-                    store.update { _ in /* trigger save with current values */ }
-                }
-                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                store.openConfigFile()
             }
             Spacer()
         }

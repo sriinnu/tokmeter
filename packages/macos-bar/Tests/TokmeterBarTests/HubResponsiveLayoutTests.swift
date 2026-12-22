@@ -47,13 +47,12 @@ final class HubResponsiveLayoutTests: XCTestCase {
                 XCTAssertEqual(host.fittingSize.height, 900, accuracy: 1)
                 let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                 host.cacheDisplay(in: host.bounds, to: bitmap)
-                if theme == .glass {
-                    // Dark ink needs the light material under the sidebar too.
+                if theme == .surya {
+                    // Sunlit Surya uses warm parchment stock under both sidebar and detail.
                     let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / Int(width) * 100,
                         y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-                    XCTAssertGreaterThan(pixel.redComponent, 0.55)
-                    XCTAssertGreaterThan(pixel.greenComponent, 0.55)
-                    XCTAssertGreaterThan(pixel.blueComponent, 0.55)
+                    XCTAssertGreaterThan(pixel.redComponent, 0.70)
+                    XCTAssertGreaterThan(pixel.greenComponent, 0.65)
                 }
                 if let directory = ProcessInfo.processInfo.environment["TOKMETER_UI_QA_DIR"] {
                     try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

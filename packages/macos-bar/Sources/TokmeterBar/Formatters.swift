@@ -110,6 +110,47 @@ enum Fmt {
         return "\(formatted) \(n == 1 ? noun : (plural ?? noun + "s"))"
     }
 
+    /// Rounds cache hit / miss / write shares to whole percentages without
+    /// exceeding 100%. When the three shares sum close to 1.0, normalizes and
+    /// applies largest-remainder rounding so `hit + miss + write == 100`.
+    /// Otherwise rounds independently while ensuring `hit + miss <= 100`
+    /// whenever `hit + miss <= 1.001`.
+    static func cacheSplitPercents(hit: Double, miss: Double, write: Double) -> (hit: Int, miss: Int, write: Int) {
+        let h = hit.isFinite ? max(0, min(1, hit)) : 0
+        let m = miss.isFinite ? max(0, min(1, miss)) : 0
+        let w = write.isFinite ? max(0, min(1, write)) : 0
+        let sum = h + m + w
+        if sum > 0 && abs(sum - 1.0) < 0.02 {
+            let scaled = [h / sum * 100, m / sum * 100, w / sum * 100]
+            var floors = scaled.map { Int(floor($0)) }
+            let remainderTarget = max(0, 100 - floors.reduce(0, +))
+            let order = scaled.enumerated()
+                .map { (idx: $0.offset, frac: $0.element - floor($0.element), val: $0.element) }
+                .sorted { a, b in
+                    if abs(a.frac - b.frac) > 1e-12 { return a.frac > b.frac }
+                    if a.val != b.val { return a.val > b.val }
+                    return a.idx < b.idx
+                }
+            for i in 0..<min(remainderTarget, order.count) {
+                floors[order[i].idx] += 1
+            }
+            return (floors[0], floors[1], floors[2])
+        }
+        var hi = Int((h * 100).rounded())
+        var mi = Int((m * 100).rounded())
+        let wi = Int((w * 100).rounded())
+        if h + m <= 1.001 && hi + mi > 100 {
+            let hFrac = (h * 100) - floor(h * 100)
+            let mFrac = (m * 100) - floor(m * 100)
+            if hFrac >= mFrac {
+                mi = max(0, 100 - hi)
+            } else {
+                hi = max(0, 100 - mi)
+            }
+        }
+        return (hi, mi, wi)
+    }
+
     /// True for Claude Code's `<synthetic>` placeholder turns (no tokens, no
     /// cost): not a model anyone chose, so lists leave it out. A synthetic
     /// row that does carry tokens or cost still shows, so totals reconcile.

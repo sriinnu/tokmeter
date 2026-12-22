@@ -38,6 +38,7 @@ import { recordReaderSkips } from "./utils/reader-metrics.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { sanitizeDataLabel } from "../display-safety.js";
 import { ensurePrivateDirectory, ensurePrivateFile, writePrivateFile } from "../private-files.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, TokenRecord } from "../types.js";
@@ -181,6 +182,10 @@ interface Generation {
   modelId: string;
   display: string;
   modelEnum: string;
+  cascadeId: string;
+  parentCascadeId: string;
+  rootCascadeId: string;
+  subagentType: string;
   isSubagent: boolean;
   calls: ReturnType<typeof decodeUsage>[];
 }
@@ -213,10 +218,10 @@ function decodeGeneration(row: number, data: Uint8Array, stepTime: Map<number, n
   const stepIndex = lastStep !== undefined && /^\d+$/.test(lastStep) ? Number(lastStep) : undefined;
   const cascadeId = meta.get("cascade_id") ?? "";
   const rootCascadeId = meta.get("root_cascade_id") ?? "";
+  const parentCascadeId = meta.get("parent_cascade_id") ?? "";
+  const subagentType = meta.get("subagent_type") ?? "";
   const isSubagent = Boolean(
-    meta.get("parent_cascade_id") ||
-      meta.get("subagent_type") ||
-      (rootCascadeId && cascadeId && rootCascadeId !== cascadeId)
+    parentCascadeId || subagentType || (rootCascadeId && cascadeId && rootCascadeId !== cascadeId)
   );
   return {
     row,
@@ -226,6 +231,10 @@ function decodeGeneration(row: number, data: Uint8Array, stepTime: Map<number, n
     modelId: text(one(g, 19)),
     display: text(one(g, 21)),
     modelEnum: meta.get("model_enum") ?? "",
+    cascadeId,
+    parentCascadeId,
+    rootCascadeId,
+    subagentType,
     isSubagent,
     calls,
   } satisfies Generation;
@@ -732,6 +741,12 @@ function modelOf(g: Generation, names: ModelNames): string {
 
 // ─── Records ────────────────────────────────────────────────────────
 
+function cleanAgentLabel(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = sanitizeDataLabel(value, 256);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function recordsOf(
   dbPath: string,
   decoded: DecodedDb,
@@ -742,6 +757,12 @@ function recordsOf(
   let undated = 0;
   for (const g of decoded.gens) {
     const model = modelOf(g, names);
+    const agentId = cleanAgentLabel(g.cascadeId) ?? cleanAgentLabel(cascade);
+    const rawParent =
+      cleanAgentLabel(g.parentCascadeId) ??
+      (g.isSubagent ? cleanAgentLabel(g.rootCascadeId) : undefined);
+    const parentAgentId = rawParent && rawParent !== agentId ? rawParent : undefined;
+    const agentRole = cleanAgentLabel(g.subagentType);
     g.calls.forEach((usage, n) => {
       if (
         !usage.inputTokens &&
@@ -764,6 +785,9 @@ function recordsOf(
           project: decoded.project,
           ...(decoded.cwd ? { cwd: decoded.cwd } : {}),
           ...(g.isSubagent ? { isSubagent: true } : {}),
+          ...(agentId ? { agentId } : {}),
+          ...(parentAgentId ? { parentAgentId } : {}),
+          ...(agentRole ? { agentRole } : {}),
           sourceFile: dbPath,
           ...usage,
           apiCallId: usage.apiCallId || `${cascade}:${g.row}:${n}`,

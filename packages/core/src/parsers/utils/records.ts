@@ -90,6 +90,10 @@ function defaultUsageProvenance(provider: ProviderId): UsageProvenance {
       return withMetrics(baseProvenance("tool_sqlite"), {
         reasoningTokens: directMetric,
       });
+    case "ribhu":
+      return withMetrics(baseProvenance("tool_jsonl"), {
+        reasoningTokens: directMetric,
+      });
     case "kilo":
     case "roo-code":
       return baseProvenance("tool_json");
@@ -260,6 +264,19 @@ export function createRecord(
     record.toolCalls = record.toolCalls
       .map((tool) => sanitizeDataLabel(tool, 256))
       .filter((tool) => tool.length > 0);
+  }
+  for (const field of [
+    "agentId",
+    "parentAgentId",
+    "agentName",
+    "agentRole",
+    "agentGroup",
+  ] as const) {
+    if (record[field] !== undefined) {
+      const cleaned = sanitizeDataLabel(record[field], 256);
+      if (cleaned) record[field] = cleaned;
+      else delete record[field];
+    }
   }
   return record;
 }

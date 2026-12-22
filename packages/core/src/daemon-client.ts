@@ -89,8 +89,8 @@ export async function probeDaemonReady(
     try {
       const res = await fetch(`${base}/api/ready`, { signal: ctrl.signal });
       if (!res.ok) return "down";
-      const json = (await res.json()) as { ready?: boolean };
-      return json.ready ? "ready" : "warming";
+      const json = (await res.json()) as { ready?: boolean; warming?: boolean };
+      return json.warming || !json.ready ? "warming" : "ready";
     } finally {
       clearTimeout(timer);
     }

@@ -3,8 +3,8 @@ import SwiftUI
 extension AppTheme {
     var hasCustomReadout: Bool {
         switch self {
-        case .terminal, .nebula, .aurora, .nocturne, .orbit, .bloom, .index: true
-        default: false
+        case .terminal, .nocturne, .index, .surya, .soma: true
+        case .paper, .deck, .rams: false
         }
     }
 }
@@ -13,9 +13,9 @@ extension AppTheme {
 extension HeroHeader {
     private var dataInk: Color {
         switch theme {
-        case .index, .bloom: theme.colors.primary
-        case .nebula: .white
-        default: theme.colors.secondary
+        case .index: theme.colors.primary
+        case .surya: theme.backgroundMode.primaryTextColor
+        default:     theme.colors.secondary
         }
     }
 
@@ -48,17 +48,18 @@ extension HeroHeader {
                 Text(">_ tokmeter").font(.system(size: 15, weight: .bold, design: .monospaced))
             case .nocturne:
                 HStack(spacing: 2) {
-                    ForEach(0..<4) { _ in Rectangle().frame(width: 3, height: 13) }
+                    ForEach(0..<4, id: \.self) { _ in Rectangle().frame(width: 3, height: 13) }
                 }.transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.3, d: 1, tx: 3, ty: 0)).foregroundStyle(theme.costInk)
                 Text("TOKMETER").font(.system(size: 12, weight: .black)).tracking(2.2)
             case .index:
                 IndexMark().frame(width: 19, height: 19).foregroundStyle(theme.colors.accent)
                 Text("Tokmeter").font(.system(size: 21, weight: .black)).tracking(-1)
-            case .bloom:
-                Text("Tokmeter").font(.system(size: 22, weight: .semibold, design: .serif)).italic()
-            case .aurora:
-                Image(systemName: "water.waves")
-                Text("tokmeter").font(.system(size: 18, weight: .bold, design: .rounded))
+            case .surya, .soma:
+                AlmanacSeal(solar: theme == .surya, lunarPhase: DayClock.shared.moon)
+                    .frame(width: 23, height: 23)
+                Text("TOKMETER")
+                    .font(.system(size: 13, weight: .bold, design: .serif))
+                    .tracking(2.4)
             default:
                 Image(systemName: theme.icon).foregroundStyle(theme.colors.accent)
                 Text("TOKMETER").font(theme.fonts.label(size: 12, weight: .bold)).tracking(2.5)
@@ -76,15 +77,6 @@ extension HeroHeader {
                 commandLine(false)
                 commandLine(true)
             }
-        case .orbit, .bloom:
-            HStack(spacing: 15) {
-                if theme == .orbit { OrbitalArt().frame(width: 88, height: 82) }
-                VStack(alignment: .leading, spacing: 2) {
-                    inlineFigure(false)
-                    inlineFigure(true)
-                }
-                if theme == .bloom { BloomArt().frame(width: 86, height: 82) }
-            }
         case .nocturne:
             HStack(spacing: 12) {
                 Rectangle().fill(theme.costInk).frame(width: 3)
@@ -100,11 +92,20 @@ extension HeroHeader {
                     column(true, size: 36)
                 }.fixedSize(horizontal: false, vertical: true)
             }.foregroundStyle(dataInk)
-        case .aurora:
-            HStack(alignment: .top, spacing: 12) {
-                column(false, size: 36)
-                column(true, size: 28, trailing: true).padding(.top, 14)
-            }.padding(.bottom, 6)
+        case .surya, .soma:
+            VStack(spacing: 7) {
+                DaySky(solar: theme == .surya, compact: true)
+                    .frame(height: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: theme == .surya ? 5 : 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme == .surya ? 5 : 11, style: .continuous)
+                            .strokeBorder(theme.colors.accent.opacity(0.35), lineWidth: 0.7)
+                    )
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    column(false, size: 31)
+                    column(true, size: 30, trailing: true)
+                }
+            }
         default:
             HStack(spacing: 22) {
                 column(false, size: 34)
@@ -135,15 +136,6 @@ extension HeroHeader {
                 .frame(minWidth: 8, maxWidth: .infinity).frame(height: 2)
                 .mask { DashedRule() }
             figure(cost, size: 23).fixedSize()
-        }
-    }
-
-    private func inlineFigure(_ cost: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if theme == .bloom { caption(cost) }
-            figure(cost, size: 27)
-                .frame(maxWidth: .infinity, alignment: theme == .bloom ? .trailing : .leading)
-            if theme == .orbit { caption(cost) }
         }
     }
 

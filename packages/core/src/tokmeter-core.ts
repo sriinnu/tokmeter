@@ -1,5 +1,10 @@
+import { type AgentMissionPayload, computeAgentMission } from "./agents.js";
 import { cacheEconomics } from "./cache-economics.js";
-import { preloadRecordCache, saveRecordCacheAsync } from "./parsers/utils/record-cache.js";
+import {
+  flushRecordCacheWrites,
+  preloadRecordCache,
+  saveRecordCacheAsync,
+} from "./parsers/utils/record-cache.js";
 import { readRateSnapshot, saveRateSnapshot } from "./price-snapshots.js";
 import {
   addLateReceipts,
@@ -224,6 +229,12 @@ export class TokmeterCore {
 
   /** Force-flush any dirty in-memory record cache entries for this core to disk. */
   flushRecordCache(): void {
+    saveRecordCacheToDisk(this.homeDir, { force: true });
+  }
+
+  /** Await any in-flight async cache writes, then force-flush dirty entries. */
+  async flushRecordCacheAsync(): Promise<void> {
+    await flushRecordCacheWrites();
     saveRecordCacheToDisk(this.homeDir, { force: true });
   }
 
@@ -1448,6 +1459,23 @@ export class TokmeterCore {
       this.getDailyAggregates()
     );
     return { pace, subagentToday };
+  }
+
+  /**
+   * Compute strictly attested agent/subagent mission attribution over the
+   * reconciled in-memory recent records.
+   *
+   * Note on `scope: "recent"` cold-start behavior: `recentRecords` starts with
+   * today's records on daemon cold start and accumulates yesterday's tail
+   * forward (no synthetic floor padding), whereas `scope: "today"` (default)
+   * filters strictly to the local calendar day of `now`.
+   */
+  getAgentMission(opts?: { scope?: "today" | "recent"; now?: number }): AgentMissionPayload {
+    const reconciled = reconcileResponseRecords(this.recentRecords);
+    return computeAgentMission(reconciled, {
+      ...opts,
+      aliases: this.getAliases(),
+    });
   }
 
   getStatbarSignals(now: number = Date.now()): StatbarSignals {

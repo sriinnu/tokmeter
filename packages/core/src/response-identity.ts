@@ -35,31 +35,72 @@ export function stableResponseKey(record: TokenRecord): string | undefined {
   return `${record.provider}\u0000${record.apiCallId}`;
 }
 
-/** Keep the greatest observed value of every cumulative usage bucket. */
+/** Keep the greatest observed value of every cumulative usage bucket.
+ *
+ * When a response appears in both a subagent transcript and its non-subagent
+ * root session, the non-subagent root always takes precedence regardless of
+ * arrival order or timestamp, preserving the root's attested attribution.
+ */
 export function mergeResponseMaxima(current: TokenRecord, observed: TokenRecord): TokenRecord {
+  const currentSub = current.isSubagent === true;
+  const observedSub = observed.isSubagent === true;
+  const promoteObserved = currentSub && !observedSub;
+  const winner = promoteObserved ? observed : current;
+  const loser = promoteObserved ? current : observed;
+
   const cacheWriteTokens = Math.max(current.cacheWriteTokens, observed.cacheWriteTokens);
   const cacheWrite1hTokens = Math.min(
     cacheWriteTokens,
     Math.max(current.cacheWrite1hTokens ?? 0, observed.cacheWrite1hTokens ?? 0)
   );
-  const grew =
-    observed.inputTokens > current.inputTokens ||
-    observed.outputTokens > current.outputTokens ||
-    observed.cacheReadTokens > current.cacheReadTokens ||
-    observed.cacheWriteTokens > current.cacheWriteTokens ||
-    (observed.cacheWrite1hTokens ?? 0) > (current.cacheWrite1hTokens ?? 0) ||
-    observed.reasoningTokens > current.reasoningTokens;
+  const grewOverWinner =
+    loser.inputTokens > winner.inputTokens ||
+    loser.outputTokens > winner.outputTokens ||
+    loser.cacheReadTokens > winner.cacheReadTokens ||
+    loser.cacheWriteTokens > winner.cacheWriteTokens ||
+    (loser.cacheWrite1hTokens ?? 0) > (winner.cacheWrite1hTokens ?? 0) ||
+    loser.reasoningTokens > winner.reasoningTokens;
+
+  let cost: number;
+  if (promoteObserved) {
+    cost = grewOverWinner
+      ? Math.max(winner.cost, loser.cost)
+      : winner.cost > 0 || winner.usage?.cost === "direct"
+        ? winner.cost
+        : loser.cost;
+  } else {
+    // Pricing is derived and can change between scans. A byte-for-byte replay
+    // must not revise a frozen response merely because it was re-priced.
+    cost = grewOverWinner ? Math.max(current.cost, observed.cost) : current.cost;
+  }
+
+  // Only backfill missing attested agent metadata when both records share
+  // subagent status and do not disagree on agentId (never leak a subagent's
+  // parentAgentId/role/name onto a non-subagent root record).
+  const sameHierarchySide = Boolean(winner.isSubagent) === Boolean(loser.isSubagent);
+  const compatibleAgentId =
+    winner.agentId === undefined || loser.agentId === undefined || winner.agentId === loser.agentId;
+  const fillAgentMeta = sameHierarchySide && compatibleAgentId;
+  const agentId = winner.agentId ?? (fillAgentMeta ? loser.agentId : undefined);
+  const parentAgentId = winner.parentAgentId ?? (fillAgentMeta ? loser.parentAgentId : undefined);
+  const agentName = winner.agentName ?? (fillAgentMeta ? loser.agentName : undefined);
+  const agentRole = winner.agentRole ?? (fillAgentMeta ? loser.agentRole : undefined);
+  const agentGroup = winner.agentGroup ?? (fillAgentMeta ? loser.agentGroup : undefined);
+
   return {
-    ...current,
+    ...winner,
+    ...(agentId !== undefined ? { agentId } : {}),
+    ...(parentAgentId !== undefined ? { parentAgentId } : {}),
+    ...(agentName !== undefined ? { agentName } : {}),
+    ...(agentRole !== undefined ? { agentRole } : {}),
+    ...(agentGroup !== undefined ? { agentGroup } : {}),
     inputTokens: Math.max(current.inputTokens, observed.inputTokens),
     outputTokens: Math.max(current.outputTokens, observed.outputTokens),
     cacheReadTokens: Math.max(current.cacheReadTokens, observed.cacheReadTokens),
     cacheWriteTokens,
     ...(cacheWrite1hTokens > 0 ? { cacheWrite1hTokens } : {}),
     reasoningTokens: Math.max(current.reasoningTokens, observed.reasoningTokens),
-    // Pricing is derived and can change between scans. A byte-for-byte replay
-    // must not revise a frozen response merely because it was re-priced.
-    cost: grew ? Math.max(current.cost, observed.cost) : current.cost,
+    cost,
   };
 }
 

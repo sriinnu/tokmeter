@@ -252,7 +252,6 @@ struct HeroHeader: View {
             }
             if loader.isDaemonAlive {
                 switch theme {
-                case .hud: return .liveHud
                 case .terminal: return .liveTerminal
                 default: return .liveIdle
                 }
@@ -374,14 +373,12 @@ struct HeroHeader: View {
     private var ecgColor: Color {
         // Prefer a color that reads well against the hero BG per theme.
         switch theme {
-        case .daylight: return c.highlight                  // warm amber on cream
         case .paper:    return c.highlight                  // editorial red on cream
+        case .index:    return c.accent                     // Swiss cobalt on white
         case .terminal: return c.secondary                  // phosphor green on black
-        case .hud:      return c.secondary                  // phosphor green on tactical
-        case .noise:    return Color.black.opacity(0.75)    // ink on canary yellow
-        case .mint:     return c.highlight                  // brick-red on peach
-        case .blueprint: return c.primary                   // technical blue on cream
-        default:        return theme.skin.map { $0.spec.isLight ? Color.black.opacity(0.75) : Color.white.opacity(0.85) } ?? Color.white.opacity(0.85)    // clean white on dark heroes
+        case .surya:    return c.highlight                  // burnt saffron on sunlit parchment
+        case .soma:     return c.secondary                  // silver moonlight on deep indigo
+        default:        return theme.backgroundMode.isLight ? Color.black.opacity(0.75) : Color.white.opacity(0.85)
         }
     }
 
@@ -445,50 +442,36 @@ struct HeroHeader: View {
     /// themes use their signature phosphor/ink hue.
     private var foreground: Color {
         switch theme {
-        case .daylight, .paper, .noise, .mint, .blueprint, .bloom, .index:
-            // Light surfaces — dark ink. The previous default-to-white was
-            // baking white text into the canary-yellow Noise hero. .blueprint
-            // is hidden from picker but kept here for consistency.
+        case .paper, .index:
             return Color.black.opacity(0.92)
-        case .hud, .terminal:   return c.secondary
-        case .glass:            return Color(red: 0.14, green: 0.20, blue: 0.28)
+        case .surya:
+            return theme.backgroundMode.primaryTextColor
+        case .terminal:
+            return c.secondary
         default:
-            // Skins: shared helpers (status, offline, cache key) must stay
-            // legible on light skins too.
             if let skin = theme.skin, skin.spec.isLight { return Color.black.opacity(0.92) }
             return Color.white
         }
     }
 
-    /// Synthwave and Paper go a hair larger for display effect.
+    /// Paper goes a hair larger for display effect.
     /// Most themes sit at 32pt — enough to dominate without inflating the hero.
     private var heroFontSize: CGFloat {
         switch theme {
-        case .synthwave, .paper: return 34
-        default:                 return 32
+        case .paper: return 34
+        default:     return 32
         }
     }
 
     private var ambientShadow: Color {
         switch theme {
-        case .nebula, .orbit, .bloom, .index: return Color.clear
-        case .nocturne:  return Color.clear
-        case .daylight:  return Color.black.opacity(0.12)
-        case .synthwave: return c.primary.opacity(0.60)
-        case .hud:       return c.secondary.opacity(0.30)
-        case .terminal:  return c.secondary.opacity(0.40)
-        case .paper:     return Color.black.opacity(0.08)
-        case .glass:     return Color.clear
-        case .aurora:    return Color.clear
-        case .blueprint: return Color.black.opacity(0.10)
-        case .noise:     return Color.black.opacity(0.40)   // hard offset reads as "stuck on"
-        case .mint:      return Color.black.opacity(0.06)   // hairline whisper
-        case .meter, .pump, .rams, .deck, .passbook: return Color.clear
+        case .terminal: return c.secondary.opacity(0.40)
+        case .paper:    return Color.black.opacity(0.08)
+        default:        return Color.clear
         }
     }
 
     private var contactShadow: Color {
-        if theme == .glass { return Color.clear }
         return theme.backgroundMode.isLight ? Color.black.opacity(0.08) : Color.black.opacity(0.30)
     }
 
@@ -498,11 +481,10 @@ struct HeroHeader: View {
     /// to match the menubar chrome; bottom corners tuck inward.
     private var heroCornerRadius: CGFloat {
         switch theme {
-        case .glass: return 0
         case .nocturne: return 6
-        case .nebula: return 18
-        case .aurora: return 14
-        default: return 26
+        case .surya:    return 8
+        case .soma:     return 16
+        default:        return 26
         }
     }
 
@@ -514,12 +496,11 @@ struct HeroHeader: View {
         )
     }
 
-    /// Inner glossy highlight — a thin white gradient line along the top
-    /// that sells "material." Flat-aesthetic themes opt out.
+    /// Inner glossy highlight — flat-aesthetic themes opt out.
     @ViewBuilder
     private var innerHighlight: some View {
         switch theme {
-        case .daylight, .hud, .terminal, .paper, .blueprint, .noise, .mint, .glass, .nocturne, .aurora:
+        case .terminal, .paper, .nocturne, .index, .surya:
             EmptyView()
         default:
             notchShape.strokeBorder(
@@ -535,16 +516,11 @@ struct HeroHeader: View {
     private var borderOverlay: some View {
         let strokeColor: Color = {
             switch theme {
-            case .daylight:  return Color.black.opacity(0.06)
-            case .synthwave: return c.secondary.opacity(0.45)
-            case .hud:       return c.secondary.opacity(0.30)
-            case .terminal:  return c.secondary.opacity(0.40)
-            case .paper:     return Color.black.opacity(0.18)
-            case .glass:     return Color.clear
-            case .noise:     return Color.black.opacity(0.45)   // ink frame
-            case .mint:      return Color.black.opacity(0.12)   // hairline
-            case .blueprint: return Color.black.opacity(0.18)
-            default:         return Color.white.opacity(0.10)
+            case .terminal: return c.secondary.opacity(0.40)
+            case .paper:    return Color.black.opacity(0.18)
+            case .surya:    return c.accent.opacity(0.35)
+            case .soma:     return c.accent.opacity(0.28)
+            default:        return Color.white.opacity(0.10)
             }
         }()
         return notchShape.stroke(strokeColor, lineWidth: 1)

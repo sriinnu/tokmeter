@@ -15,8 +15,9 @@ import {
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
+  type AgentMissionPayload,
   localDateKey,
-  peekCachedRecords,
+  peekLoadedCachedRecords,
   type QuotaWindow,
   type TokmeterCore,
 } from "@sriinnu/tokmeter";
@@ -120,6 +121,12 @@ export async function buildStatuslineContext(
     homeDir?: string;
     todayFloored?: TodayTotals;
     quotasOverride?: QuotaWindow[];
+    cachedSignals?: {
+      paceMultiple: number | null;
+      subagentToday: StatuslineContextResponse["subagentToday"];
+      unpricedModelsCount: number;
+      dailyCostThreshold: number | null;
+    };
   } = {}
 ): Promise<StatuslineContextResponse> {
   const computedAt = opts.computedAt ?? Date.now();
@@ -156,40 +163,43 @@ export async function buildStatuslineContext(
     }
   }
 
-  let paceMultiple: number | null = null;
-  let subagentToday: StatuslineContextResponse["subagentToday"] = {
+  let paceMultiple: number | null = opts.cachedSignals?.paceMultiple ?? null;
+  let subagentToday: StatuslineContextResponse["subagentToday"] = opts.cachedSignals
+    ?.subagentToday ?? {
     cost: 0,
     tokens: 0,
     share: 0,
     records: 0,
   };
-  if (typeof core.getStatuslineSignals === "function") {
+  let unpricedModelsCount = opts.cachedSignals?.unpricedModelsCount ?? 0;
+  let dailyCostThreshold: number | null = opts.cachedSignals?.dailyCostThreshold ?? null;
+  if (!opts.cachedSignals) {
+    if (typeof core.getStatuslineSignals === "function") {
+      try {
+        const sig = core.getStatuslineSignals();
+        paceMultiple = sig.pace?.multiple ?? null;
+        if (sig.subagentToday) {
+          subagentToday = {
+            cost: sig.subagentToday.cost,
+            tokens: sig.subagentToday.tokens ?? 0,
+            share: sig.subagentToday.share,
+            ...(sig.subagentToday.shareBasis ? { shareBasis: sig.subagentToday.shareBasis } : {}),
+            records: sig.subagentToday.records,
+          };
+        }
+      } catch {}
+    }
+
+    if (typeof core.getScanMeta === "function") {
+      try {
+        unpricedModelsCount = core.getScanMeta().unpricedModels.length;
+      } catch {}
+    }
+
     try {
-      const sig = core.getStatuslineSignals();
-      paceMultiple = sig.pace?.multiple ?? null;
-      if (sig.subagentToday) {
-        subagentToday = {
-          cost: sig.subagentToday.cost,
-          tokens: sig.subagentToday.tokens ?? 0,
-          share: sig.subagentToday.share,
-          ...(sig.subagentToday.shareBasis ? { shareBasis: sig.subagentToday.shareBasis } : {}),
-          records: sig.subagentToday.records,
-        };
-      }
+      dailyCostThreshold = coreApi.loadConfig(homeDir).alerts.dailyCostThreshold;
     } catch {}
   }
-
-  let unpricedModelsCount = 0;
-  if (typeof core.getScanMeta === "function") {
-    try {
-      unpricedModelsCount = core.getScanMeta().unpricedModels.length;
-    } catch {}
-  }
-
-  let dailyCostThreshold: number | null = null;
-  try {
-    dailyCostThreshold = coreApi.loadConfig(homeDir).alerts.dailyCostThreshold;
-  } catch {}
 
   const live = (opts.sessions ?? [])
     .filter((s) => !s.ended)
@@ -382,13 +392,27 @@ export function sessionLedgerForTranscript(transcriptPath: string, homeDir?: str
   if (!isTranscriptPath(transcriptPath, homeDir)) return null;
   const resolvedTranscript = resolve(transcriptPath);
   const files = [resolvedTranscript];
-  const subagentDir = `${resolvedTranscript.slice(0, -".jsonl".length)}/subagents`;
-  try {
-    for (const f of readdirSync(subagentDir).slice(0, 256)) {
-      if (f.endsWith(".jsonl")) files.push(`${subagentDir}/${f}`);
+  const rootSubagents = `${resolvedTranscript.slice(0, -".jsonl".length)}/subagents`;
+  const walkSubagents = (dir: string, depth: number): void => {
+    if (depth <= 0 || files.length >= 257) return;
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
     }
-  } catch {}
-  const records = files.flatMap((f) => peekCachedRecords(f, homeDir) ?? []);
+    for (const entry of entries) {
+      if (files.length >= 257) break;
+      const full = `${dir}/${entry}`;
+      if (entry.endsWith(".jsonl")) {
+        files.push(full);
+      } else if (!entry.startsWith(".") && !entry.endsWith(".meta.json")) {
+        walkSubagents(`${full}/subagents`, depth - 1);
+      }
+    }
+  };
+  walkSubagents(rootSubagents, 4);
+  const records = files.flatMap((f) => peekLoadedCachedRecords(f, homeDir) ?? []);
   return records.length > 0 ? computeSessionLedger(records, transcriptPath) : null;
 }
 
@@ -406,6 +430,7 @@ export interface BarSnapshotResponse {
   crossTool: Awaited<ReturnType<TokmeterCore["getCrossToolComparison"]>> | null;
   quota: { windows: QuotaWindow[] } | null;
   antigravityLive: Awaited<ReturnType<typeof readAntigravityLivePayload>> | null;
+  agents?: AgentMissionPayload | null;
   partialErrors: string[];
   refreshing?: boolean;
   computedAt?: number;
@@ -464,6 +489,15 @@ export async function buildBarSnapshot(
   const health = capture("health", () => readHealthPayload(core));
   const anomalies = capture("anomalies", () => readAnomaliesPayload(home));
   const statbarSignals = capture("statbarSignals", () => core.getStatbarSignals());
+  const agents =
+    typeof core.getAgentMission === "function"
+      ? capture("agents", () =>
+          core.getAgentMission({
+            scope: "today",
+            ...(opts.computedAt !== undefined ? { now: opts.computedAt } : {}),
+          })
+        )
+      : undefined;
 
   const [crossTool, quotaWindows, antigravityLive] = await Promise.all([
     captureAsync("crossTool", () => core.getCrossToolComparison(opts.todayDate)),
@@ -487,6 +521,7 @@ export async function buildBarSnapshot(
     crossTool,
     quota: quotaWindows !== null ? { windows: quotaWindows } : null,
     antigravityLive,
+    ...(agents !== undefined ? { agents } : {}),
     partialErrors,
     ...(opts.refreshing !== undefined ? { refreshing: opts.refreshing } : {}),
     ...(opts.computedAt !== undefined ? { computedAt: opts.computedAt } : {}),

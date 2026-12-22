@@ -42,7 +42,14 @@ enum DeckFooter: SkinFooterSpec {
     }
 
     @MainActor static func lamp(isAlive: Bool, isVisible: Bool) -> AnyView {
-        AnyView(DeckSkin.Lamp(text: isAlive ? "Live" : "Offline", color: DeckSkin.lampRed, lit: isAlive))
+        AnyView(
+            DeckSkin.Lamp(
+                text: isAlive ? "Live" : "Offline",
+                color: DeckSkin.lampRed,
+                lit: isAlive
+            )
+            .opacity(isVisible ? 1 : 0.85)
+        )
     }
 
     static var printFont: Font { .system(size: 8, weight: .medium).width(.expanded) }

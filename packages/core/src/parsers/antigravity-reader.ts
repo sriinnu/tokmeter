@@ -46,7 +46,9 @@ const workerURL = new URL("./antigravity-reader.js", import.meta.url);
 
 export class ConversationReader {
   private worker?: Worker;
+  private detachListeners?: () => void;
   private next = 0;
+  private closed = false;
   private failed?: Error;
   private pending = new Map<
     number,
@@ -64,20 +66,37 @@ export class ConversationReader {
   private start() {
     const worker = new Worker(workerURL, { workerData: marker, execArgv: [] });
     const fail = (error: Error) => {
+      if (this.closed || this.failed) return;
       this.failed = error;
+      const detach = this.detachListeners;
+      this.detachListeners = undefined;
+      detach?.();
+      if (this.worker === worker) this.worker = undefined;
+      void worker.terminate().catch(() => {});
       for (const job of this.pending.values()) job.reject(error);
       this.pending.clear();
     };
-    worker.on("message", (reply: Reply) => this.pending.get(reply.id)?.receive(reply));
-    worker.on("messageerror", fail);
-    worker.on("error", fail);
-    worker.on("exit", () => fail(new Error("Antigravity reader stopped early")));
+    const onMessage = (reply: Reply) => this.pending.get(reply.id)?.receive(reply);
+    const onMessageError = (err: Error) => fail(err);
+    const onError = (err: Error) => fail(err);
+    const onExit = () => fail(new Error("Antigravity reader stopped early"));
+    worker.on("message", onMessage);
+    worker.on("messageerror", onMessageError);
+    worker.on("error", onError);
+    worker.on("exit", onExit);
+    this.detachListeners = () => {
+      worker.off("message", onMessage);
+      worker.off("messageerror", onMessageError);
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+    };
     return worker;
   }
 
   read(path: string, namesOnly: true): Promise<Names>;
   read(path: string, namesOnly: false): Promise<Decoded>;
   read(path: string, namesOnly: boolean): Promise<Names | Decoded> {
+    if (this.closed) return Promise.reject(new Error("ConversationReader closed"));
     if (this.failed) return Promise.reject(this.failed);
     this.worker ??= this.start();
     const worker = this.worker;
@@ -99,7 +118,22 @@ export class ConversationReader {
     }).finally(() => this.pending.delete(id));
   }
 
-  async close() {
-    await this.worker?.terminate();
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.pending.size > 0) {
+      const err = new Error("ConversationReader closed");
+      const jobs = [...this.pending.values()];
+      this.pending.clear();
+      for (const job of jobs) job.reject(err);
+    }
+    const worker = this.worker;
+    this.worker = undefined;
+    const detach = this.detachListeners;
+    this.detachListeners = undefined;
+    detach?.();
+    if (worker) {
+      await worker.terminate().catch(() => {});
+    }
   }
 }

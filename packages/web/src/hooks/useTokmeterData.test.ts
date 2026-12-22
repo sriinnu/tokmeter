@@ -232,4 +232,34 @@ describe("fetchTokmeterData", () => {
     await expect(fetchTokmeterData()).rejects.toThrow("/api/summary returned HTTP 503");
     expect(fetchMock.mock.calls.every(([u]) => String(u) === "/api/summary")).toBe(true);
   });
+
+  it("surfaces X-Tokmeter-Refreshing even when the summary payload text is unchanged", async () => {
+    const payload = JSON.stringify({
+      stats: { totalTokens: 100, totalCost: 1 },
+      meta: { lastScanAt: 5000, warnings: [] },
+    });
+    let refreshingHeader = "true";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        return new Response(payload, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Tokmeter-Summary-Source": "live",
+            "X-Tokmeter-Refreshing": refreshingHeader,
+          },
+        });
+      })
+    );
+
+    const first = await fetchTokmeterData();
+    expect(first.refreshing).toBe(true);
+    expect(first.unchanged).toBe(false);
+
+    refreshingHeader = "false";
+    const second = await fetchTokmeterData();
+    expect(second.refreshing).toBe(false);
+    expect(second.unchanged).toBe(true);
+  });
 });

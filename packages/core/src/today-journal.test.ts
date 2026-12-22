@@ -365,6 +365,11 @@ describe("TodayJournal", () => {
               model: "gpt\u202eexe",
               cwd: "/tmp\u001b[31mred",
               toolCalls: ["Read\u0007", "\u202eWrite"],
+              agentId: "agent\u001b[31m-1",
+              parentAgentId: "\u202eparent\u0007",
+              agentName: "Scout\u001b]8;;https://example.test\u0007X\u001b]8;;\u0007",
+              agentRole: "\u001b[2Jrole",
+              agentGroup: "\u0007\u202e",
               apiCallId: "response-identity",
             }),
           ],
@@ -377,6 +382,12 @@ describe("TodayJournal", () => {
     expect(record.model).toBe("gpt exe");
     expect(record.cwd).toBe("/tmpred");
     expect(record.toolCalls).toEqual(["Read", "Write"]);
+    expect(record.agentId).toBe("agent-1");
+    expect(record.parentAgentId).toBe("parent");
+    expect(record.agentName).toBe("ScoutX");
+    expect(record.agentRole).toBe("role");
+    expect(record.agentGroup).toBeUndefined();
+    expect("agentGroup" in record).toBe(false);
     expect(record.sourceFile).toBe(sourceFile);
     expect(record.apiCallId).toBe("response-identity");
   });

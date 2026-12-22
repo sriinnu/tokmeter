@@ -23,6 +23,7 @@ import SwiftUI
 struct StatsGrid: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
+    var isVisible: Bool = true
 
     private var c: ThemeColors { theme.colors }
 
@@ -45,7 +46,7 @@ struct StatsGrid: View {
 
     var body: some View {
         if let skin = theme.skin {
-            SkinLedger(skin: skin, rows: ledgerRows, theme: theme)
+            SkinLedger(skin: skin, rows: ledgerRows, theme: theme, isVisible: isVisible)
         } else if theme == .paper {
             paperLedger
         } else {
@@ -57,7 +58,7 @@ struct StatsGrid: View {
         HStack(spacing: 8) {
             StatCard(
                 icon: "square.stack.3d.up.fill",
-                label: "TOKENS",
+                label: "ALL-TIME TOKENS",
                 value: Fmt.number(loader.totalTokens),
                 role: c.secondary,
                 delta: recordedDayTrend(metric: .tokens) { Double($0.tokens) },
@@ -65,11 +66,12 @@ struct StatsGrid: View {
                 sparkDays: settledDaily,
                 theme: theme,
                 isWarming: loader.showWarmingSkeleton,
+                isVisible: isVisible,
                 index: 0
             )
             StatCard(
                 icon: "dollarsign.circle.fill",
-                label: "COST TOTAL",
+                label: "ALL-TIME COST",
                 value: Fmt.cost(loader.totalCost),
                 role: c.highlight,
                 delta: recordedDayTrend(metric: .cost) { $0.cost },
@@ -77,6 +79,7 @@ struct StatsGrid: View {
                 sparkDays: settledDaily,
                 theme: theme,
                 isWarming: loader.showWarmingSkeleton,
+                isVisible: isVisible,
                 index: 1
             )
             paceCard
@@ -94,7 +97,7 @@ struct StatsGrid: View {
            signals.pace.daysOfHistory >= 2 {
             StatCard(
                 icon: paceIcon(for: multiple),
-                label: "PACE",
+                label: "PACE TODAY",
                 value: Fmt.paceMultiple(multiple),
                 role: paceRole(for: multiple),
                 delta: nil,
@@ -166,6 +169,7 @@ struct StatCard: View {
     var sparkDays: [DailyUsage] = []
     let theme: AppTheme
     let isWarming: Bool
+    var isVisible: Bool = true
     /// Card's position in the row (0..2). Controls enter-animation stagger.
     let index: Int
 
@@ -180,6 +184,7 @@ struct StatCard: View {
     /// Flash opacity briefly bumped on value change — a colored ring-glow
     /// behind the card announces "this number just updated."
     @State private var flashOpacity: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -200,7 +205,7 @@ struct StatCard: View {
 
             VStack(spacing: 2) {
                 if isWarming {
-                    ShimmerBar(width: 52, height: 18, breathToggle: true)
+                    ShimmerBar(width: 52, height: 18, breathToggle: isVisible)
                 } else {
                     Text(value)
                         .font(theme == .paper
@@ -208,7 +213,7 @@ struct StatCard: View {
                               : theme.fonts.value(size: 22))
                         .foregroundColor(theme == .paper ? Broadsheet.ink : role)
                         .contentTransition(.numericText())
-                        .animation(.spring(response: 0.55, dampingFraction: 0.70), value: value)
+                        .animation(reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.70), value: value)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .truncationMode(.tail)
@@ -247,24 +252,29 @@ struct StatCard: View {
         )
         .onChange(of: value) { _, _ in
             // Skip the initial set-to-real-data transition — only flash on live updates.
-            guard appeared else { return }
+            guard appeared, !reduceMotion else { return }
             flashOpacity = 0.6
             withAnimation(.easeOut(duration: 0.55)) { flashOpacity = 0 }
         }
         .shadow(color: hovered ? role.opacity(0.35) : Color.clear, radius: hovered ? 10 : 0)
         // Compose transforms: enter scale × hover lift × press squeeze.
         // Multiplying is idempotent when each state is 1.0 at rest.
-        .scaleEffect(appeared ? (pressed ? 0.97 : (hovered ? 1.02 : 1.0)) : 0.92)
-        .offset(y: hovered && !pressed ? -1.5 : 0)
-        .opacity(appeared ? 1.0 : 0.0)
-        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: hovered)
-        .animation(.spring(response: 0.18, dampingFraction: 0.62), value: pressed)
+        .scaleEffect(reduceMotion ? 1.0 : (appeared ? (pressed ? 0.97 : (hovered ? 1.02 : 1.0)) : 0.92))
+        .offset(y: hovered && !pressed && !reduceMotion ? -1.5 : 0)
+        .opacity(appeared || reduceMotion ? 1.0 : 0.0)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72), value: hovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.62), value: pressed)
         .onHover { hovered = $0 }
         .zIndex(hovered ? 10 : 0)
         .onLongPressGesture(minimumDuration: 0, maximumDistance: .infinity, pressing: { isPressing in
             pressed = isPressing
         }, perform: {})
         .onAppear {
+            if reduceMotion {
+                appeared = true
+                sparkProgress = 1.0
+                return
+            }
             // Staggered entry so the cards cascade in — left then center then right.
             let delay = Double(index) * 0.06
             withAnimation(.spring(response: 0.55, dampingFraction: 0.75).delay(delay)) {
@@ -288,7 +298,7 @@ struct IconBadge: View {
 
     private var radius: CGFloat {
         switch cardMode {
-        case .hudPanel, .terminalPanel: return 3
+        case .terminalPanel: return 3
         case .paperHairline: return 2
         default: return 6
         }
@@ -339,6 +349,7 @@ struct DeltaPill: View {
     /// Signs-flipped detector: when the sign changes (e.g. trend reversed),
     /// we briefly scale the pill so the user's eye catches the shift.
     @State private var pulseScale: CGFloat = 1.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let positive = trend.percent >= 0
@@ -370,6 +381,7 @@ struct DeltaPill: View {
         .scaleEffect(pulseScale)
         // Bump scale → spring back on any sign change (positive flag toggles).
         .onChange(of: positive) { _, _ in
+            guard !reduceMotion else { return }
             pulseScale = 1.25
             withAnimation(.spring(response: 0.35, dampingFraction: 0.45)) {
                 pulseScale = 1.0

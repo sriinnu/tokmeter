@@ -5,6 +5,12 @@
  *   import { TokmeterCore } from "@sriinnu/tokmeter-core";
  */
 
+export type {
+  AgentAttributionNode,
+  AgentMissionPayload,
+  ComputeAgentMissionOptions,
+} from "./agents.js";
+export { computeAgentMission } from "./agents.js";
 export { nullMap } from "./aggregates.js";
 export {
   aggregateByDate,
@@ -177,11 +183,13 @@ export {
   getParsers,
 } from "./parsers/index.js";
 export { getReaderMetrics } from "./parsers/utils/reader-metrics.js";
+export { flushRecordCacheWrites } from "./parsers/utils/record-cache.js";
 export {
   clearRecordCache,
   flushAllRecordCaches,
   invalidateRecordCache,
   peekCachedRecords,
+  peekLoadedCachedRecords,
 } from "./parsers/utils.js";
 export type { PriceFlag, PricingSource, PricingSourceTier } from "./pricing.js";
 export {

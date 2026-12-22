@@ -338,4 +338,84 @@ describe("KiloCliParser", () => {
     });
     expect(records[0].project).not.toBe("kilo-cli"); // resolved from the session path
   });
+
+  it("extracts session, session_v2, and legacy parent_id subagent/sub-sub-agent links while ignoring message.parentID", async () => {
+    const dir = join(home, ".local/share/opencode");
+    mkdirSync(dir, { recursive: true });
+    execSql(
+      join(dir, "opencode.db"),
+      [
+        "CREATE TABLE session_v2 (id text, parent_id text, agent text, directory text);",
+        "CREATE TABLE session_message (id text, session_id text, type text, time_created int, data text);",
+        "INSERT INTO session_v2 VALUES ('ses_root', NULL, 'build', '/work/app');",
+        "INSERT INTO session_v2 VALUES ('ses_child', 'ses_root', 'explore', '/work/app');",
+        "INSERT INTO session_v2 VALUES ('ses_grand', 'ses_child', 'general', '/work/app');",
+        `INSERT INTO session_message VALUES ('m_root', 'ses_root', 'assistant', 1790000000000, '{"parentID":"msg_user_1","model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"tokens":{"input":10,"output":5}}');`,
+        `INSERT INTO session_message VALUES ('m_child', 'ses_child', 'assistant', 1790000001000, '{"parentID":"msg_user_2","model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"tokens":{"input":20,"output":5}}');`,
+        `INSERT INTO session_message VALUES ('m_grand', 'ses_grand', 'assistant', 1790000002000, '{"parentID":"msg_user_3","model":{"id":"claude-sonnet-4-6","providerID":"anthropic"},"tokens":{"input":30,"output":5}}');`,
+      ].join("\n")
+    );
+    // Legacy storage/session + storage/message JSON pair
+    const legacySessDir = join(dir, "storage/session/proj");
+    const legacyMsgDir = join(dir, "storage/message/ses_leg_sub");
+    mkdirSync(legacySessDir, { recursive: true });
+    mkdirSync(legacyMsgDir, { recursive: true });
+    writeFileSync(
+      join(legacySessDir, "ses_leg_sub.json"),
+      JSON.stringify({ id: "ses_leg_sub", parentID: "ses_leg_root", directory: "/work/leg" })
+    );
+    writeFileSync(
+      join(legacyMsgDir, "m_leg.json"),
+      JSON.stringify({
+        id: "m_leg",
+        sessionID: "ses_leg_sub",
+        parentID: "msg_not_a_session",
+        role: "assistant",
+        modelID: "claude-sonnet-4-6",
+        providerID: "anthropic",
+        tokens: { input: 40, output: 5 },
+        time: { created: 1790000003000 },
+      })
+    );
+
+    const records = await new OpenCodeParser().scan(home);
+    const byId = new Map(records.map((r) => [r.apiCallId, r]));
+    expect(byId.get("m_root")?.isSubagent).toBeUndefined();
+    expect(byId.get("m_root")?.agentId).toBe("ses_root");
+    expect(byId.get("m_child")).toMatchObject({
+      isSubagent: true,
+      agentId: "ses_child",
+      parentAgentId: "ses_root",
+      agentRole: "explore",
+    });
+    expect(byId.get("m_grand")).toMatchObject({
+      isSubagent: true,
+      agentId: "ses_grand",
+      parentAgentId: "ses_child",
+      agentRole: "general",
+    });
+    expect(byId.get("m_leg")).toMatchObject({
+      isSubagent: true,
+      agentId: "ses_leg_sub",
+      parentAgentId: "ses_leg_root",
+    });
+  });
+
+  it("still reads older session tables without parent_id or agent columns", async () => {
+    const dir = join(home, ".local/share/opencode");
+    mkdirSync(dir, { recursive: true });
+    execSql(
+      join(dir, "opencode.db"),
+      [
+        "CREATE TABLE session (id text, directory text);",
+        "CREATE TABLE message (id text, session_id text, time_created int, data text);",
+        "INSERT INTO session VALUES ('s_old', '/work/old');",
+        `INSERT INTO message VALUES ('m_old', 's_old', 1790000000000, '{"role":"assistant","modelID":"gpt-5","tokens":{"input":11,"output":3}}');`,
+      ].join("\n")
+    );
+    const records = await new OpenCodeParser().scan(home);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ apiCallId: "m_old", agentId: "s_old", inputTokens: 11 });
+    expect(records[0]?.isSubagent).toBeUndefined();
+  });
 });

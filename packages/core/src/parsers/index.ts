@@ -25,6 +25,7 @@ import { OpenClawParser } from "./openclaw.js";
 import { OpenCodeParser } from "./opencode.js";
 import { PiParser } from "./pi.js";
 import { QwenParser } from "./qwen.js";
+import { RibhuParser } from "./ribhu.js";
 import { RooCodeParser } from "./roo-code.js";
 import { SyntheticParser } from "./synthetic.js";
 import { VSCodeCopilotParser } from "./vscode-copilot.js";
@@ -56,6 +57,7 @@ function buildParsers(): SessionParser[] {
     new AugmentParser(),
     new CopilotCliParser(),
     new DeepSeekHarnessParser(),
+    new RibhuParser(),
     new CustomSourceParser(),
     new SyntheticParser(),
   ];

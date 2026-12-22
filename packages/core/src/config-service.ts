@@ -85,8 +85,8 @@ export interface CustomSource {
   format: CustomSourceFormat;
   /**
    * Provider id to tag these records with. One of the custom-eligible ids
-   * ("ribhu", "chitragupta", "grok", "custom"); anything else falls back to
-   * "custom".
+   * ("chitragupta", "grok", "custom"); anything else falls back to "custom".
+   * Legacy "ribhu" entries are still picked up by the built-in RibhuParser.
    */
   provider?: string;
   /** Human label for the UI (e.g. "Takumi"). Cosmetic. */

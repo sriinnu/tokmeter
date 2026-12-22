@@ -26,6 +26,8 @@ import SwiftUI
 struct SignalsRibbon: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
+    var isVisible: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var c: ThemeColors { theme.colors }
 
@@ -91,10 +93,12 @@ struct SignalsRibbon: View {
         if signals.cacheHitToday.measured {
             let cacheHit = signals.cacheHitToday.canonicalRate ?? signals.cacheHitToday.rate
             let cacheMiss = signals.cacheHitToday.missRate ?? max(0, 1 - cacheHit)
+            let cacheWrite = signals.cacheHitToday.cacheWriteShare ?? 0
+            let cacheSplit = Fmt.cacheSplitPercents(hit: cacheHit, miss: cacheMiss, write: cacheWrite)
             out.append(Item(
                 id: "cache", icon: "tray.full.fill", iconColor: cacheColor(cacheHit),
-                chipText: "hit \(pct(cacheHit))% miss \(pct(cacheMiss))%",
-                label: "Cache hit", value: "\(pct(cacheHit))%", sub: "\(pct(cacheMiss))% miss",
+                chipText: "hit \(cacheSplit.hit)% miss \(cacheSplit.miss)%",
+                label: "Cache hit", value: "\(cacheSplit.hit)%", sub: "\(cacheSplit.miss)% miss",
                 alert: cacheHit >= 0.90 ? nil : cacheColor(cacheHit),
                 help:
                     "Cache today — hit is cacheRead / total input; miss is uncached input / total input. "
@@ -216,7 +220,7 @@ struct SignalsRibbon: View {
                 .foregroundColor(theme.backgroundMode.primaryTextColor.opacity(0.85))
                 .lineLimit(1)
                 .contentTransition(.numericText())
-                .animation(.spring(response: 0.55, dampingFraction: 0.78), value: text)
+                .animation(isVisible && !reduceMotion ? .spring(response: 0.55, dampingFraction: 0.78) : nil, value: text)
         }
         .help(help)
     }
@@ -236,7 +240,7 @@ struct SignalsRibbon: View {
                 .foregroundColor(theme.backgroundMode.primaryTextColor.opacity(0.85))
                 .lineLimit(1)
                 .contentTransition(.numericText(value: cph))
-                .animation(.spring(response: 0.55, dampingFraction: 0.78), value: cph)
+                .animation(isVisible && !reduceMotion ? .spring(response: 0.55, dampingFraction: 0.78) : nil, value: cph)
         }
         .help(
             "Burn rate over the last \(rate.windowMinutes) min — "

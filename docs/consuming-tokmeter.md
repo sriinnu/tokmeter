@@ -9,7 +9,7 @@ Use this guide when another AI project, CLI, service, or editor integration need
 | Local programmatic access in Node/Bun | `@sriinnu/tokmeter` | Lowest-level API with full scan, aggregation, filtering, cleanup, and pricing access |
 | Shell automation / CI / scripting | `npx @sriinnu/tokmeter --json` | Stable shell entrypoint that emits machine-readable JSON |
 | Convenience helpers without shelling out | `@sriinnu/tokmeter/cli` imports | Wraps the common summary/project/model/stats queries |
-| Live token telemetry from an AI agent | `@sriinnu/tokmeter-mcp` | MCP server, daemon, live tracker, and statusline surface |
+| Live token usage and cost from an AI agent | `@sriinnu/tokmeter-mcp` | MCP server, daemon, live tracker, and statusline surface |
 | Human exploration | `npx -p @sriinnu/tokmeter tokmeter-tui` or the web workspace | Best for interactive/manual use, not for automation |
 
 ## Canonical published package names

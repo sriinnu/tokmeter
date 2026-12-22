@@ -2,10 +2,11 @@
 
 ## LobeHub Icons
 
-The agent logos in `Sources/TokmeterBar/ProviderLogos.swift` come from
+The third-party agent logos in `Sources/TokmeterBar/ProviderLogos.swift` come from
 [lobe-icons](https://github.com/lobehub/lobe-icons), `@lobehub/icons-static-svg` 1.102.0.
 The licence below covers those files. Each logo remains a trademark of its owner
-and is used only to show which agent a row came from.
+and is used only to show which agent a row came from. Ribhu's Tsugite mark in the
+same file is the author's own mark (`ribhu-favicon-16.svg` geometry).
 
 ```text
 MIT License

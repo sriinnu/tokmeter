@@ -1,28 +1,12 @@
 // HubOverview.swift — The Hub's dashboard pane (orchestrator).
-//
-// Layout (top-to-bottom):
-//   ┌ KPI tiles (4 across) ───────────────────────────────┐
-//   │ Total cost · Total tokens · Today cost · Projects   │
-//   ├ Today's pulse ─────────────────────────────────────┤
-//   │ Burn / Cache / Compaction / Reasoning + billing     │
-//   ├ Today's tools ─────────────────────────────────────┤
-//   │ Animated cost-per-tool bars                         │
-//   ├ 30-day activity chart ─────────────────────────────┤
-//   │ Bars + 7-day moving avg                             │
-//   ├ 365-day heatmap ───────────────────────────────────┤
-//   │ GitHub-style year-at-a-glance                       │
-//   └ Top projects ──── │ ──── Top models ─────────────────┘
-//
-// Each section is its own View struct in a sibling file (HubPulseCard,
-// HubToolCallsCard, HubActivityChart, HubYearHeatmap, HubTopLists, HubCard,
-// HubKpiTile). This file orchestrates the cascade and the conditional
-// rendering, keeping the orchestrator under the per-file budget.
 
 import SwiftUI
 
 struct HubOverviewPanel: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
+    var isVisible: Bool = true
+    @ObservedObject private var restNudge = RestNudgeMonitor.shared
 
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
@@ -73,12 +57,25 @@ struct HubOverviewPanel: View {
         .scrollIndicators(.never)
     }
 
-    // MARK: - Header
+    // MARK: - Per-Theme Hub Headers (zero chibi mascots)
 
     @ViewBuilder
     private var header: some View {
-        if theme.skin != nil {
-            HubSkinPageHeader(theme: theme,
+        if theme == .deck || theme == .rams {
+            MachineHeader(
+                theme: theme,
+                title: "Overview",
+                subtitle: "Usage across your projects. Costs include estimates and tool reports.",
+                dateline: BroadsheetDateline.date() + " · "
+                    + BroadsheetDateline.edition(daysRecorded: loader.stats?.activeDays ?? 0),
+                isVisible: isVisible,
+                liveSession: loader.liveSession,
+                burnRate: loader.statbarSignals?.burnRate,
+                billingWindow: loader.statbarSignals?.billingWindow
+            )
+        } else if theme.skin != nil {
+            HubSkinPageHeader(
+                theme: theme,
                 title: "Overview",
                 subtitle: "Usage across your projects. Costs include estimates and tool reports.",
                 dateline: BroadsheetDateline.date() + " · "
@@ -91,25 +88,112 @@ struct HubOverviewPanel: View {
                 dateline: BroadsheetDateline.date() + " · "
                     + BroadsheetDateline.edition(daysRecorded: loader.stats?.activeDays ?? 0)
             )
+        } else if theme.celestial {
+            AlmanacHeader(
+                theme: theme,
+                subtitle: "Usage across your projects. Costs include estimates and tool reports.",
+                eveningWindDownVisible: restNudge.isShowingEveningCue
+            )
         } else {
-            standardHeader
+            switch theme {
+            case .terminal: terminalHeader
+            case .nocturne: carbonHeader
+            case .index:    indexHeader
+            default:        carbonHeader
+            }
         }
     }
 
-    private var standardHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Overview")
-                    .font(.system(size: 24, weight: .bold, design: theme.fonts.heroDesign))
-                    .foregroundColor(bg.primaryTextColor)
-                Text("Usage across your projects. Costs include estimates and tool reports.")
-                    .font(.system(size: 12, design: theme.fonts.bodyDesign))
-                    .foregroundColor(bg.secondaryTextColor)
+    private var terminalHeader: some View {
+        let isActiveBurn = (loader.statbarSignals?.burnRate.recordsInWindow ?? 0) > 0
+            && ((loader.statbarSignals?.burnRate.tokensPerHour ?? 0) > 0
+                || (loader.statbarSignals?.burnRate.costPerHour ?? 0) > 0)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(">_ OVERVIEW")
+                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+                        .foregroundColor(c.secondary)
+                    Text("Usage across your projects. Costs include estimates and tool reports.")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(bg.secondaryTextColor)
+                }
+                Spacer()
+                TerminalStatusBadge(
+                    isLive: loader.isDaemonAlive,
+                    isActiveBurn: isActiveBurn,
+                    daily: last30,
+                    theme: theme
+                )
             }
-            Spacer()
-            // Tok waves hello from the header — the mascot echoed where there's
-            // real room, not crammed into a data view.
-            TokMascot(theme: theme, scale: 0.42)
+            Rectangle()
+                .fill(c.secondary.opacity(0.35))
+                .frame(height: 1)
+        }
+    }
+
+    private var carbonHeader: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Rectangle().fill(theme.costInk).frame(width: 14, height: 2)
+                        Text("CARBON // OVERVIEW")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .tracking(1.6)
+                            .foregroundColor(theme.costInk)
+                    }
+                    Text("Overview")
+                        .font(.system(size: 24, weight: .bold, design: theme.fonts.heroDesign))
+                        .foregroundColor(bg.primaryTextColor)
+                    Text("Usage across your projects. Costs include estimates and tool reports.")
+                        .font(.system(size: 12, design: theme.fonts.bodyDesign))
+                        .foregroundColor(bg.secondaryTextColor)
+                }
+                Spacer()
+                CarbonCaliperMark(accent: theme.costInk, ink: c.secondary)
+                    .frame(width: 44, height: 44)
+            }
+            Rectangle()
+                .fill(Color.white.opacity(0.14))
+                .frame(height: 1)
+        }
+    }
+
+    private var indexHeader: some View {
+        let days = loader.stats?.activeDays ?? loader.allDaily.count
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text("INDEX // NO. \(max(1, days))")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .tracking(1.3)
+                            .foregroundColor(c.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .overlay(Rectangle().strokeBorder(c.accent.opacity(0.7), lineWidth: 0.8))
+                        Text(BroadsheetDateline.date().uppercased())
+                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(bg.secondaryTextColor)
+                    }
+                    Text("Overview")
+                        .font(.system(size: 26, weight: .black, design: theme.fonts.heroDesign))
+                        .foregroundColor(bg.primaryTextColor)
+                    Text("Usage across your projects. Costs include estimates and tool reports.")
+                        .font(.system(size: 12, design: theme.fonts.bodyDesign))
+                        .foregroundColor(bg.secondaryTextColor)
+                }
+                Spacer()
+                IndexMark()
+                    .foregroundColor(c.accent)
+                    .frame(width: 36, height: 36)
+                    .padding(6)
+                    .overlay(Rectangle().strokeBorder(c.primary.opacity(0.45), lineWidth: 1))
+            }
+            Rectangle()
+                .fill(c.primary.opacity(0.85))
+                .frame(height: 1.5)
         }
     }
 
@@ -132,9 +216,6 @@ struct HubOverviewPanel: View {
                 theme: theme
             )
             HubKpiTile(
-                // The sidebar's Today is the API estimate alone (as in the
-                // popover hero); this tile adds tool-reported cost, so it
-                // says so rather than showing a second, larger "Today".
                 label: "Today · est. + tool",
                 value: Fmt.cost(loader.todayCost),
                 icon: "sun.max.fill",

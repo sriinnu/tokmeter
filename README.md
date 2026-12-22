@@ -6,7 +6,7 @@
 
 **Every AI coding agent you run, on one ledger.**
 
-Tokmeter reads the session files your agents already write to disk and turns them into token and cost totals by project, model, provider, and day — across 24 agents and editors, including Claude Code, Codex, Gemini CLI, Cursor, Muse, Cline, Augment, Copilot CLI, Kimi Code and DeepSeek Harness. An agent it has no built-in parser for can register a path and emit a simple usage line to show up too. No API keys, no telemetry, no account. Your data never leaves the machine.
+Tokmeter reads the session files your agents already write to disk and turns them into token and cost totals by project, model, provider, and day — across 25 agents and editors, including Claude Code, Codex, Gemini CLI, Cursor, Muse, Cline, Augment, Copilot CLI, Kimi Code, DeepSeek Harness and Ribhu. An agent it has no built-in parser for can register a path and emit a simple usage line to show up too. No API keys, no telemetry, no analytics, no crash reports, no account. Your usage data never leaves your machine.
 
 [![release](https://img.shields.io/badge/release-v1.29.3-8b5cf6)](https://github.com/sriinnu/tokmeter/releases)
 [![npm](https://img.shields.io/npm/v/%40sriinnu%2Ftokmeter?color=cb3837&label=npm)](https://www.npmjs.com/package/@sriinnu/tokmeter)
@@ -58,7 +58,7 @@ tokmeter receipt --week --style broadsheet --svg receipt.svg
 # 2. Per-branch / per-PR AI cost attribution (paste right into GitHub PRs)
 tokmeter git --markdown
 
-# 3. Ambient statusline on Linux, Windows & macOS terminals (<25ms via daemon)
+# 3. Ambient statusline on Linux, Windows & macOS terminals (<20ms daemon query; ~122ms CLI cold start)
 tokmeter bar --format tmux        # or: waybar | polybar | starship | powershell | json
 tokmeter bar --snippet waybar     # ready-to-paste config snippet
 ```
@@ -166,7 +166,7 @@ Release builds target Apple silicon and macOS 14+. Node.js 22+ with npx is also 
 
 Install it with `brew install --cask sriinnu/homebrew-tap/tokmeterbar`, or download `TokmeterBar-<version>.zip` from [GitHub Releases](https://github.com/sriinnu/tokmeter/releases) and move it to `/Applications`. The app starts the version-matched `@sriinnu/tokmeter-mcp` daemon itself when none is running, and updates through Sparkle.
 
-The popup gives today's tokens and estimated API cost equal prominence, with models and projects below. Chart hover cards show exact daily tokens and cost. **Usage details** expands lifetime totals, trends, and signals. Themes: Terminal, Paper, Prism, Lagoon, Carbon, Glass, and (since 1.15.0) the instrument themes Meter, Pump, Rams, Deck, and Passbook. A **$/M** button in the models header shows each model's list price per million tokens (input, output, cache read, cache write) and where that price came from, and the dashboard port is configurable. The Hub provides larger breakdowns and settings. Settings → **Open web dashboard** starts its local server on demand; **Stop web dashboard** or quitting the app stops it.
+The popup gives today's tokens and estimated API cost equal prominence, with models and projects below. Chart hover cards show exact daily tokens and cost. **Usage details** expands lifetime totals, trends, and signals. The Hub adds **Agents** Mission Control (strictly attested parent/subagent attribution trees, cache efficiency, and cost per response), project drilldowns, and settings. Themes are curated into eight flagship choices in four pairs: Pro Dark (Terminal, Carbon), Editorial Light (Paper, Index), Instruments (Deck, Rams), and Celestial (Surya, Soma, with optional sunrise/sunset Auto Day/Night). Previously saved retired themes migrate automatically to the closest flagship theme. A **$/M** button in the models header shows each model's list price per million tokens (input, output, cache read, cache write) and where that price came from, and the dashboard port is configurable. Settings → **Open web dashboard** starts its local server on demand; **Stop web dashboard** or quitting the app stops it.
 
 See [macOS build and runtime details](packages/macos-bar/README.md), [first-use checks](docs/macos/first-use.md), and [popover validation](docs/macos/popover-usability.md). The [completion tracker](docs/macos-completion.md) records remaining fresh-machine, reliability, update, accounting, accessibility, and trial gates.
 
@@ -184,14 +184,29 @@ The [synthetic walkthrough](docs/assets/demo/README.md) documents how the exampl
 
 ## Privacy
 
-Tokmeter reads session files your agents already wrote, sends **no credentials**
-and **no telemetry**, and requires **no account**. Your usage data doesn't leave
-the machine.
+Tokmeter reads session files your agents already wrote, collects **zero
+telemetry, zero analytics, and zero crash reports**, sends **no credentials**
+for reading or pricing usage, and requires **no account**. Your usage data never
+leaves your machine.
 
-It does download public price catalogs: the daemon refreshes them about daily on
-its own, and `--light` skips that only for the command it's on. The macOS app also
-checks GitHub for updates. [Security and privacy](docs/security.md) lists every
-host and how to check.
+Four narrow, non-usage requests exist:
+
+- **Public price catalogs (automatic, keyless):** the daemon and priced CLI
+  commands refresh public catalogs from Kosha about daily (`--light` skips this
+  for one command).
+- **macOS app updates & bootstrap:** release builds check GitHub via Sparkle
+  (with system profile reporting off), and `TokmeterBar` invokes `npx` against
+  `registry.npmjs.org` only when the matching `@sriinnu/tokmeter-mcp` version
+  isn't cached locally.
+- **Cursor billing export (opt-in):** `tokmeter cursor sync` runs only when you
+  invoke it and sends your existing Cursor session cookie to `cursor.com` only.
+- **Celestial sunrise/sunset location (opt-in, RAM only):** clicking **Use My
+  Location** for `Surya`/`Soma` requests a single approximate fix via macOS Core
+  Location, rounds it to `0.01°` (~1.1 km), keeps it in memory for the current
+  session only, and never persists or transmits it.
+
+[Security and privacy](docs/security.md) lists every host, outbound path, and
+how to check.
 
 ## Support
 

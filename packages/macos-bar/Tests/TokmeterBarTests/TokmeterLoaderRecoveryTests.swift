@@ -3,7 +3,7 @@ import XCTest
 @testable import TokmeterBar
 
 private final class SequenceURLProtocol: URLProtocol {
-    static var handler: ((URLRequest, Int) -> (Int, Data?, Error?))?
+    static var handler: ((URLRequest, Int) -> (Int, [String: String], Data?, Error?))?
     private static var attempt = 0
     private static let lock = NSLock()
 
@@ -22,7 +22,7 @@ private final class SequenceURLProtocol: URLProtocol {
         let current = Self.attempt
         Self.lock.unlock()
 
-        guard let (status, data, error) = Self.handler?(request, current) else {
+        guard let (status, extraHeaders, data, error) = Self.handler?(request, current) else {
             client?.urlProtocol(self, didFailWithError: URLError(.unknown))
             return
         }
@@ -30,11 +30,15 @@ private final class SequenceURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: error)
             return
         }
+        var headers = ["X-Tokmeter-API": "tokmeter-api/1"]
+        for (k, v) in extraHeaders {
+            headers[k] = v
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: status,
             httpVersion: "HTTP/1.1",
-            headerFields: ["X-Tokmeter-API": "tokmeter-api/1"]
+            headerFields: headers
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if let data {
@@ -114,10 +118,10 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
         SequenceURLProtocol.handler = { request, attempt in
             XCTAssertEqual(request.timeoutInterval, DaemonClient.fastGetTimeout)
             if attempt == 1 {
-                return (0, nil, URLError(.networkConnectionLost))
+                return (0, [:], nil, URLError(.networkConnectionLost))
             }
             let payload = #"{"ready":true,"warming":false,"apiVersion":1}"#
-            return (200, Data(payload.utf8), nil)
+            return (200, [:], Data(payload.utf8), nil)
         }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [SequenceURLProtocol.self]
@@ -168,5 +172,121 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
         stream = nil
         await Task.yield()
         XCTAssertNil(weakStream())
+    }
+
+    func testFetchDailyWithMetadataParsesFreshnessHeaders() async throws {
+        SequenceURLProtocol.reset()
+        SequenceURLProtocol.handler = { request, _ in
+            XCTAssertEqual(request.url?.path, "/api/daily")
+            let body = #"[{"date":"2026-11-24","totalTokens":12000,"inputTokens":3000,"outputTokens":900,"cacheReadTokens":7500,"cacheWriteTokens":400,"reasoningTokens":200,"cost":3.25,"records":14}]"#
+            return (
+                200,
+                [
+                    "x-tokmeter-computed-at": "1795760000123",
+                    "X-Tokmeter-Refreshing": "true",
+                    "x-tokmeter-refresh-failed": "true",
+                ],
+                Data(body.utf8),
+                nil
+            )
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SequenceURLProtocol.self]
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: URLSession(configuration: cfg))
+
+        let result = try await client.fetchDailyWithMetadata()
+        XCTAssertEqual(result.days.count, 1)
+        XCTAssertEqual(result.days.first?.date, "2026-11-24")
+        XCTAssertEqual(result.computedAt, 1_795_760_000_123)
+        XCTAssertTrue(result.refreshing)
+        XCTAssertTrue(result.refreshFailed)
+    }
+
+    @MainActor
+    func testLoadPhase2LegacyPropagatesDailyHeadersPreservesValidDataAndTriggersFollowUp() async throws {
+        let originalDelay = TokmeterLoader.dailyRefreshFollowUpDelay
+        TokmeterLoader.dailyRefreshFollowUpDelay = 0.05
+        defer { TokmeterLoader.dailyRefreshFollowUpDelay = originalDelay }
+
+        let quickJSON = """
+        {
+          "ready": true,
+          "stats": {
+            "totalTokens": 12000, "totalCost": 3.25, "inputTokens": 3000, "outputTokens": 900,
+            "cacheReadTokens": 7500, "cacheWriteTokens": 400, "reasoningTokens": 200,
+            "totalRecords": 14, "projects": 1, "models": 1, "providers": 1,
+            "activeDays": 1, "longestStreak": 1, "firstUsed": 1763300000000, "lastUsed": 1764003600000
+          }
+        }
+        """
+        let dailyJSON = #"[{"date":"2026-11-24","totalTokens":12000,"inputTokens":3000,"outputTokens":900,"cacheReadTokens":7500,"cacheWriteTokens":400,"reasoningTokens":200,"cost":3.25,"records":14}]"#
+
+        var dailyCallCount = 0
+        SequenceURLProtocol.reset()
+        SequenceURLProtocol.handler = { request, _ in
+            switch request.url?.path {
+            case "/api/quick":
+                return (200, [:], Data(quickJSON.utf8), nil)
+            case "/api/bar-snapshot":
+                return (404, [:], Data("{}".utf8), nil)
+            case "/api/daily":
+                dailyCallCount += 1
+                if dailyCallCount == 1 {
+                    return (
+                        200,
+                        [
+                            "X-Tokmeter-Computed-At": "1795760000100",
+                            "X-Tokmeter-Refreshing": "true",
+                            "X-Tokmeter-Refresh-Failed": "true",
+                        ],
+                        Data(dailyJSON.utf8),
+                        nil
+                    )
+                } else {
+                    return (
+                        200,
+                        [
+                            "X-Tokmeter-Computed-At": "1795760000900",
+                            "X-Tokmeter-Refreshing": "false",
+                            "X-Tokmeter-Refresh-Failed": "false",
+                        ],
+                        Data(dailyJSON.utf8),
+                        nil
+                    )
+                }
+            default:
+                return (404, [:], Data("{}".utf8), nil)
+            }
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SequenceURLProtocol.self]
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: URLSession(configuration: cfg))
+        let loader = TokmeterLoader(client: client, startPolling: false)
+
+        await loader.loadData()
+
+        XCTAssertEqual(dailyCallCount, 1)
+        XCTAssertEqual(loader.allDaily.count, 1)
+        XCTAssertEqual(loader.recentDaily.count, 1)
+        XCTAssertEqual(loader.dailyComputedAt, 1_795_760_000_100)
+        XCTAssertTrue(loader.isRefreshingHistory)
+        XCTAssertTrue(loader.dailyRefreshFailed)
+        XCTAssertTrue(loader.partialStaleSections.contains("refresh"))
+
+        // Follow-up re-poll should fire automatically and transition refreshing -> false
+        // while keeping valid daily records intact even after a prior refresh failure.
+        for _ in 0..<20 where dailyCallCount < 2 {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+
+        XCTAssertGreaterThanOrEqual(dailyCallCount, 2)
+        XCTAssertEqual(loader.allDaily.count, 1)
+        XCTAssertEqual(loader.recentDaily.count, 1)
+        XCTAssertEqual(loader.dailyComputedAt, 1_795_760_000_900)
+        XCTAssertFalse(loader.isRefreshingHistory)
+        XCTAssertFalse(loader.dailyRefreshFailed)
     }
 }

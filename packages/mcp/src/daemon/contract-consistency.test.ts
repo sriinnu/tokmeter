@@ -65,7 +65,8 @@ describe("daemon contract — HTTP base stays in sync with protocol.ts", () => {
 
 /** Extract the field names of a flat (no nested `{`) TS interface body. */
 function tsInterfaceFields(source: string, name: string): Set<string> {
-  const match = source.match(new RegExp(`interface ${name}\\s*\\{([^}]*)\\}`, "s"));
+  const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//g, "");
+  const match = withoutBlockComments.match(new RegExp(`interface ${name}\\s*\\{([^}]*)\\}`, "s"));
   if (!match) throw new Error(`interface ${name} not found`);
   const fields = new Set<string>();
   for (const rawLine of match[1].split("\n")) {
@@ -78,7 +79,9 @@ function tsInterfaceFields(source: string, name: string): Set<string> {
 
 /** Extract the `let name: Type` / `let name: Type?` field names of a flat Swift Codable struct. */
 function swiftStructFields(source: string, name: string): string[] {
-  const match = source.match(new RegExp(`struct ${name}\\s*:\\s*Codable\\s*\\{([^}]*)\\}`, "s"));
+  const match = source.match(
+    new RegExp(`struct ${name}\\s*:\\s*Codable(?:\\s*,\\s*[\\w.]+)*\\s*\\{([^}]*)\\}`, "s")
+  );
   if (!match) throw new Error(`struct ${name} not found`);
   const fields: string[] = [];
   for (const rawLine of match[1].split("\n")) {
@@ -130,5 +133,59 @@ describe("daemon contract — Swift decode structs stay within their TS source s
     // only two QuickResponse fields Swift decodes as non-optional.
     expect(body).toMatch(/\bready\b/);
     expect(body).toMatch(/\bstats\b/);
+  });
+
+  test("AgentMissionPayload / BarSnapshotResponse.agents stay consistent with contracts/daemon-api-contract.json and HTTP routes", () => {
+    const agentsTs = read("core/src/agents.ts");
+    const snapshotsTs = read("mcp/src/daemon/snapshots.ts");
+    const httpApiTs = read("mcp/src/daemon/http-api.ts");
+    const scopedRoutesTs = read("mcp/src/daemon/scoped-routes.ts");
+    const contractPath = join(packagesDir, "..", "contracts", "daemon-api-contract.json");
+    const contract = JSON.parse(readFileSync(contractPath, "utf8")) as {
+      agents?: Record<string, unknown> & { nodes?: Array<Record<string, unknown>> };
+      barSnapshot?: Record<string, unknown> & {
+        agents?: Record<string, unknown> & { nodes?: Array<Record<string, unknown>> };
+      };
+    };
+
+    expect(contract.agents).toBeDefined();
+    expect(contract.barSnapshot?.agents).toBeDefined();
+    expect(snapshotsTs).toMatch(/agents\?:\s*AgentMissionPayload/);
+
+    const payloadFields = tsInterfaceFields(agentsTs, "AgentMissionPayload");
+    const nodeFields = tsInterfaceFields(agentsTs, "AgentAttributionNode");
+    for (const section of [contract.agents!, contract.barSnapshot!.agents!]) {
+      for (const field of payloadFields) {
+        expect(field in section, `Missing AgentMissionPayload.${field} in contract`).toBe(true);
+      }
+      const sampleNodes = section.nodes ?? [];
+      expect(sampleNodes.length).toBeGreaterThan(0);
+      for (const sampleNode of sampleNodes) {
+        for (const [key, value] of Object.entries(sampleNode)) {
+          expect(
+            nodeFields.has(key),
+            `Unexpected node key ${key} not on AgentAttributionNode`
+          ).toBe(true);
+          expect(value, `AgentAttributionNode.${key} must be omitted rather than null`).not.toBe(
+            null
+          );
+        }
+      }
+    }
+
+    expect(scopedRoutesTs).toContain('pathname === "/api/agents"');
+    expect(httpApiTs).toContain('pathname === "/api/agents"');
+    expect(httpApiTs).toContain("setDailyFreshnessHeaders");
+    expect(httpApiTs).toContain("X-Tokmeter-Computed-At");
+    expect(httpApiTs).toContain("X-Tokmeter-Refreshing");
+    expect(httpApiTs).toContain("X-Tokmeter-Refresh-Failed");
+
+    // Verify Swift structs match TS interfaces directly (including optionality parity).
+    for (const f of swiftStructFields(modelsSwift, "AgentAttributionNode")) {
+      expect(nodeFields.has(f), `AgentAttributionNode.${f} has no matching TS field`).toBe(true);
+    }
+    for (const f of swiftStructFields(modelsSwift, "AgentMissionPayload")) {
+      expect(payloadFields.has(f), `AgentMissionPayload.${f} has no matching TS field`).toBe(true);
+    }
   });
 });

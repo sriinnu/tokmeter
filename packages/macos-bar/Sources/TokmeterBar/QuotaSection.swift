@@ -14,7 +14,8 @@ import SwiftUI
 struct QuotaSection: View {
     let windows: [QuotaWindow]
     let theme: AppTheme
-    var isVisible: Bool = true
+    var isVisible: Bool = false
+    var isActive: Bool = true
     var now: Date? = nil
 
     /// An expired window says nothing until the agent reports the new one.
@@ -24,7 +25,7 @@ struct QuotaSection: View {
         if !shown.isEmpty {
             if let now {
                 rows(at: now)
-            } else if isVisible {
+            } else if isVisible && isActive {
                 TimelineView(.periodic(from: .now, by: 60)) { timeline in
                     rows(at: timeline.date)
                 }

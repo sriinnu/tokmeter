@@ -229,6 +229,33 @@ describe("DeepSeekHarnessParser", () => {
   it("returns nothing when the app was never used", async () => {
     await expect(new DeepSeekHarnessParser().scan(home)).resolves.toEqual([]);
   });
+
+  it("extracts parentSession, delegationDepth, and agentPreset on delegated sessions", async () => {
+    writeSession(
+      [
+        [
+          header({
+            id: "session-sub",
+            origin: "subagent",
+            parentSession: "session-root",
+            delegationDepth: 2,
+            agentPreset: "cordis",
+          }),
+          assistant("m_sub", { inputTokens: 25, outputTokens: 5 }, 10),
+        ],
+      ],
+      "session.v4.jsonl.zstd",
+      "session-sub"
+    );
+    const records = await new DeepSeekHarnessParser().scan(home);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      isSubagent: true,
+      agentId: "session-sub",
+      parentAgentId: "session-root",
+      agentRole: "cordis",
+    });
+  });
 });
 
 describe("zstdFrameLength", () => {

@@ -28,11 +28,11 @@ export type ProviderId =
   | "augment"
   | "copilot-cli"
   | "deepseek-harness"
-  // Agents with no native on-disk usage telemetry yet: they surface through a
+  | "ribhu"
+  // Agents with no native built-in parser yet: they surface through a
   // configured custom source (see CustomSourceParser) once they emit the
   // canonical usage-line format. `custom` is the catch-all for any other
   // registered path.
-  | "ribhu"
   | "chitragupta"
   | "grok"
   | "custom"
@@ -191,6 +191,16 @@ export interface TokenRecord {
    * subagent compaction record is `kind:"compaction"` AND `isSubagent:true`.
    */
   isSubagent?: boolean;
+  /** Provider-attested agent, thread, or cascade ID. */
+  agentId?: string;
+  /** Provider-attested parent session, thread, or cascade ID. */
+  parentAgentId?: string;
+  /** Provider-attested human-readable agent name/nickname. */
+  agentName?: string;
+  /** Provider-attested agent role or type (e.g. "Explore", "subagent"). */
+  agentRole?: string;
+  /** Provider-attested team or swarm identifier/name (only when explicitly present). */
+  agentGroup?: string;
   /**
    * The thread (or message) this record belongs to inside a source file that
    * many threads share: Zed's threads.db row id, Cursor's bubble key, the

@@ -19,6 +19,7 @@ struct SettingsPopover: View {
     @AppStorage(RestNudgeDefaults.enabled) private var restNudgeEnabled = true
     @AppStorage(RestNudgeDefaults.startHour) private var restNudgeStart = LateWindow.defaultStart
     @AppStorage(RestNudgeDefaults.endHour) private var restNudgeEnd = LateWindow.defaultEnd
+    @AppStorage("autoDayNightCelestial") private var autoDayNightCelestial = false
 
     private var paper: Bool { theme == .paper }
     private var mode: BackgroundMode { theme.backgroundMode }
@@ -52,7 +53,7 @@ struct SettingsPopover: View {
         ScrollView(.vertical, showsIndicators: true) {
             content
         }
-        .frame(width: 320, height: min(contentHeight, maxPopoverHeight))
+        .frame(width: 336, height: min(contentHeight, maxPopoverHeight))
         .tint(paper ? Broadsheet.ink : theme.colors.accent)
         .foregroundStyle(mode.primaryTextColor)
         // The sheet is its own window: without these it falls back to the
@@ -90,7 +91,7 @@ struct SettingsPopover: View {
                     Spacer()
                     Text(Fmt.interval(configStore.config.bar.refreshSeconds))
                         .font(paper ? Broadsheet.display(12, weight: .bold).monospacedDigit() : f(11))
-                        .foregroundColor(paper ? Broadsheet.ink : .secondary)
+                        .foregroundColor(paper ? Broadsheet.ink : mode.secondaryTextColor)
                 }
 
                 rule
@@ -117,17 +118,17 @@ struct SettingsPopover: View {
                     .settingsLinkStyle(paper: paper)
                 }
                 if let error = dashboard.error {
-                    Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(error).font(.system(size: 11)).foregroundStyle(theme.statusDanger).fixedSize(horizontal: false, vertical: true)
                 } else if dashboard.isRunning {
                     Text(dashboard.notice ?? "Running at \(dashboard.url.absoluteString)")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(mode.secondaryTextColor)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button(action: openConfigFile) {
-                    Label("Open Config File", systemImage: "doc.text")
+                    Label("Open config.json", systemImage: "doc.text")
                         .font(f(11))
                 }
                 .settingsLinkStyle(paper: paper)
@@ -138,7 +139,7 @@ struct SettingsPopover: View {
             }
             .tint(paper ? Broadsheet.ink : theme.colors.accent)
             .foregroundStyle(mode.primaryTextColor)
-            .frame(width: 320)
+            .frame(width: 336)
             .environment(\.colorScheme, mode.isLight ? .light : .dark)
     }
 
@@ -174,6 +175,7 @@ struct SettingsPopover: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .controlSize(.small)
                 .frame(width: 160)
             }
         }
@@ -212,7 +214,7 @@ struct SettingsPopover: View {
                         .font(f(11))
                     Text("Only when you're at the keyboard late, not when agents run alone.")
                         .font(f(9))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(mode.secondaryTextColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
@@ -225,16 +227,16 @@ struct SettingsPopover: View {
                 HStack(spacing: 4) {
                     Text("Late hours")
                         .font(f(10))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(mode.secondaryTextColor)
                     Spacer()
                     hourPicker("Late hours start", selection: $restNudgeStart)
-                    Text("to").font(f(10)).foregroundColor(.secondary)
+                    Text("to").font(f(10)).foregroundColor(mode.secondaryTextColor)
                     hourPicker("Late hours end", selection: $restNudgeEnd)
                 }
                 if restNudgeStart == restNudgeEnd {
                     Text("Start and end match, so the window is empty and the nudge never shows.")
                         .font(f(9))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(mode.secondaryTextColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -267,7 +269,7 @@ struct SettingsPopover: View {
                         .font(f(11))
                     Text(pricingFreshnessLine)
                         .font(f(9))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(mode.secondaryTextColor)
                 }
                 Spacer()
                 Button(action: { Task { await loader.refreshPricing() } }) {
@@ -287,7 +289,7 @@ struct SettingsPopover: View {
             if let err = loader.pricingRefreshError {
                 Text(err)
                     .font(f(9))
-                    .foregroundColor(.red)
+                    .foregroundColor(theme.statusDanger)
                     .lineLimit(2)
             }
 
@@ -342,7 +344,7 @@ struct SettingsPopover: View {
                     }
                     Text(cronDetailLine(cron))
                         .font(f(9))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(mode.secondaryTextColor)
                         .lineLimit(2)
                 }
                 Spacer()
@@ -371,7 +373,7 @@ struct SettingsPopover: View {
             if let err = loader.cronInstallError {
                 Text(err)
                     .font(f(9))
-                    .foregroundColor(.red)
+                    .foregroundColor(theme.statusDanger)
                     .lineLimit(2)
             }
         }
@@ -404,6 +406,37 @@ struct SettingsPopover: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionLabel("Theme")
             ThemeCatalog(host: theme) { themeCell(for: $0) }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Auto Day/Night (Surya ↔ Soma)")
+                        .font(f(10.5))
+                    Text("Pairs sunlit Surya and moonlit Soma with local sunrise/sunset.")
+                        .font(f(9))
+                        .foregroundColor(mode.secondaryTextColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Toggle("Auto Day/Night (Surya ↔ Soma)", isOn: $autoDayNightCelestial)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+            .padding(.top, 2)
+            if !theme.celestial {
+                HStack(spacing: 6) {
+                    Text("Applies to Surya & Soma")
+                        .font(f(9))
+                        .foregroundColor(mode.secondaryTextColor)
+                    Spacer()
+                    Button("Use Surya") {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.50, dampingFraction: 0.78)) {
+                            theme = .surya
+                        }
+                    }
+                    .font(f(9.5, weight: .semibold))
+                    .settingsButtonStyle(paper: paper)
+                }
+            }
         }
     }
 
@@ -417,33 +450,8 @@ struct SettingsPopover: View {
 
     // MARK: - Actions
 
-    /// Open the user's `~/.tokmeter/config.json` in the default editor. If
-    /// that path has been replaced with a symlink escaping ~/.tokmeter/
-    /// (e.g. to `~/.ssh/id_rsa`), we silently refuse rather than leak the
-    /// target file into an editor. Resolved via `realpath(3)`.
     private func openConfigFile() {
-        let tokmeterDir = NSHomeDirectory() + "/.tokmeter"
-        let configPath = tokmeterDir + "/config.json"
-        let fm = FileManager.default
-
-        // Only initialize a default file when nothing (not even a dangling
-        // symlink) exists at `configPath`.
-        if (try? fm.attributesOfItem(atPath: configPath)) == nil {
-            configStore.update { _ in }
-        }
-
-        // Canonicalize both directory and file via realpath(3). If either fails
-        // or the target escapes ~/.tokmeter/, refuse without falling back to the raw path.
-        var resolvedDirBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
-        var resolvedFileBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
-        guard realpath(tokmeterDir, &resolvedDirBuf) != nil,
-              realpath(configPath, &resolvedFileBuf) != nil else {
-            return
-        }
-        let resolvedDir = String(cString: resolvedDirBuf)
-        let resolvedFile = String(cString: resolvedFileBuf)
-        guard resolvedFile.hasPrefix(resolvedDir + "/") else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedFile))
+        configStore.openConfigFile()
     }
 }
 
@@ -473,18 +481,18 @@ struct ThemePickerCell: View {
                         .font(paper
                               ? Broadsheet.display(12, weight: .bold)
                               : .system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundColor(paper ? Broadsheet.ink : (isSelected ? .primary : .secondary))
+                        .foregroundColor(paper ? Broadsheet.ink : (isSelected ? .primary : .primary.opacity(0.88)))
                     Text(theme.tagline)
                         .font(paper
                               ? .system(size: 9, design: .serif).italic()
                               : .system(size: 10, design: .rounded))
-                        .foregroundColor(paper ? Broadsheet.muted : .secondary)
+                        .foregroundColor(paper ? Broadsheet.muted : (host?.backgroundMode.secondaryTextColor ?? .secondary))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: paper ? 0 : 6)

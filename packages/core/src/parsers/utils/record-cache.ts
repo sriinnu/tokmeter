@@ -33,6 +33,8 @@ export interface RecordCacheEntry {
   ino: number;
   ctimeMs: number;
   checkpoint: string;
+  /** Sidecar metadata mtime (0 = absent) for parsers with sibling metadata files. */
+  sidecarMtimeMs?: number;
   records: TokenRecord[];
 }
 
@@ -67,7 +69,7 @@ const CACHE_GC_INTERVAL_MS = 5 * 60 * 1000;
 const CACHE_SAVE_MIN_INTERVAL_MS = 60_000;
 const CHECKPOINT_BYTES = 4096;
 
-interface SourceStatHint {
+export interface SourceStatHint {
   mtimeMs: number;
   sizeBytes: number;
   dev?: number;
@@ -244,8 +246,19 @@ function cacheHomeKey(homeDir?: string): string {
  * 36 — Direct-cost provenance and Antigravity cascade/model normalization.
  * 37 — cache entries bind to file identity plus sampled content at the parsed
  *      boundary; incomplete Claude reads are never persisted.
+ * 38 — parsers populate attested agent attribution fields (`agentId`,
+ *      `parentAgentId`, `agentName`, `agentRole`, `agentGroup`) on TokenRecord;
+ *      rebuild once so cached records carry agent/subagent attribution.
+ * 39 — nested/flat depth>=2 Claude sub-sub-agent `parentAgentId` normalization
+ *      and append attribution refresh, OpenCode/Kilo session/session_v2/legacy
+ *      `parent_id` + `agent` attribution, DeepSeek `parentSession`/`agentPreset`,
+ *      CustomSource/Ribhu/Sabha attribution (skipping dotdirs), Cursor
+ *      `subagentInfo`, Kimi `state.agents`, and Codex `source.subagent.other`.
+ * 40 — first-class Ribhu parser (`~/.ribhu/usage` zero-config, legacy
+ *      `customSources` dedup) plus `cost_basis` (`local_no_provider_charge`,
+ *      `provider_reported`) and `input_reported`/`output_reported` provenance.
  */
-export const CACHE_VERSION = 37;
+export const CACHE_VERSION = 40;
 // Invalidate today's estimates without discarding parsed records or reopening sealed days.
 const PRICING_VERSION = 1;
 
@@ -394,24 +407,44 @@ function saveRecordCacheStore(
     /* cache is optional */
   }
 }
+const inFlightCacheSaves = new Set<Promise<void>>();
+
 export async function saveRecordCacheAsync(
   homeDir: string,
   options?: { force?: boolean; minIntervalMs?: number }
-) {
+): Promise<void> {
   const store = loadRecordCache(homeDir);
   const data = prepareCache(store, options);
   if (!data) return;
   const revision = store.revision;
+  const task = (async () => {
+    try {
+      const bytes =
+        !options?.force && data.stats.records >= 8000 && workerAvailable()
+          ? await encodeCache(data)
+          : JSON.stringify(data);
+      if (recordCachesByHome.get(cacheHomeKey(homeDir)) === store) {
+        if (store.revision === revision) {
+          commitCache(store, bytes);
+        }
+      }
+    } catch {
+      if (store.revision === revision && recordCachesByHome.get(cacheHomeKey(homeDir)) === store)
+        saveRecordCacheStore(store, options);
+    }
+  })();
+  inFlightCacheSaves.add(task);
   try {
-    const bytes =
-      data.stats.records >= 8000 && workerAvailable()
-        ? await encodeCache(data)
-        : JSON.stringify(data);
-    if (store.revision === revision && recordCachesByHome.get(cacheHomeKey(homeDir)) === store)
-      commitCache(store, bytes);
-  } catch {
-    if (store.revision === revision && recordCachesByHome.get(cacheHomeKey(homeDir)) === store)
-      saveRecordCacheStore(store, options);
+    await task;
+  } finally {
+    inFlightCacheSaves.delete(task);
+  }
+}
+
+/** Await any in-flight asynchronous scan-cache writes (and their encoder workers). */
+export async function flushRecordCacheWrites(): Promise<void> {
+  while (inFlightCacheSaves.size > 0) {
+    await Promise.allSettled([...inFlightCacheSaves]);
   }
 }
 
@@ -464,6 +497,17 @@ export function peekCachedRecords(path: string, homeDir?: string): TokenRecord[]
 }
 
 /**
+ * Like {@link peekCachedRecords}, but never loads `scan-cache.json` from disk.
+ * Returns `null` when the in-memory cache for `homeDir` is not yet loaded
+ * (e.g. during daemon warmup before worker preload completes).
+ */
+export function peekLoadedCachedRecords(path: string, homeDir?: string): TokenRecord[] | null {
+  const store = recordCachesByHome.get(cacheHomeKey(homeDir));
+  const entry = store?.entries.get(path);
+  return entry ? [...entry.records] : null;
+}
+
+/**
  * Check cache for a file. Returns one of:
  * - { hit: true, records } — exact match, skip parsing entirely
  * - { hit: false, appendOffset } — file grew, only parse from offset
@@ -480,7 +524,13 @@ export async function getCachedRecords(
   homeDir?: string,
   providerId = "unknown"
 ): Promise<
-  | { hit: true; records: TokenRecord[] }
+  | {
+      hit: true;
+      records: TokenRecord[];
+      entryMtimeMs: number;
+      entryStat: SourceStatHint;
+      sidecarMtimeMs?: number;
+    }
   | {
       hit: false;
       appendOffset: number;
@@ -517,7 +567,19 @@ export async function getCachedRecords(
     ) {
       store.stats.cacheHits++;
       recordReaderCacheOutcome(providerId, "hit");
-      return { hit: true, records: [...entry.records] };
+      return {
+        hit: true,
+        records: [...entry.records],
+        entryMtimeMs: entry.mtimeMs,
+        entryStat: {
+          mtimeMs: entry.mtimeMs,
+          sizeBytes: entry.sizeBytes,
+          dev: entry.dev,
+          ino: entry.ino,
+          ctimeMs: entry.ctimeMs,
+        },
+        ...(entry.sidecarMtimeMs !== undefined ? { sidecarMtimeMs: entry.sidecarMtimeMs } : {}),
+      };
     }
 
     const sameFile = s.dev === entry.dev && s.ino === entry.ino;
@@ -539,9 +601,17 @@ export async function getCachedRecords(
       };
     }
     if (s.size === entry.sizeBytes && sameParsedPrefix) {
+      entry.mtimeMs = s.mtimeMs;
+      entry.ctimeMs = s.ctimeMs;
       store.stats.cacheHits++;
       recordReaderCacheOutcome(providerId, "hit");
-      return { hit: true, records: [...entry.records] };
+      return {
+        hit: true,
+        records: [...entry.records],
+        entryMtimeMs: s.mtimeMs,
+        entryStat: statHint,
+        ...(entry.sidecarMtimeMs !== undefined ? { sidecarMtimeMs: entry.sidecarMtimeMs } : {}),
+      };
     }
     // File shrunk, replaced, or rewritten in place: full re-parse.
     store.stats.cacheMisses++;
@@ -569,7 +639,8 @@ export async function setCachedRecords(
   records: TokenRecord[],
   statHint?: SourceStatHint,
   homeDir?: string,
-  providerId = "unknown"
+  providerId = "unknown",
+  sidecarMtimeMs?: number
 ): Promise<void> {
   const store = loadRecordCache(homeDir);
   store.touchedPaths.add(path);
@@ -593,6 +664,7 @@ export async function setCachedRecords(
       ino: validation.ino,
       ctimeMs: validation.ctimeMs,
       checkpoint: validation.checkpoint,
+      ...(sidecarMtimeMs !== undefined ? { sidecarMtimeMs } : {}),
       records: snapshot,
     });
     store.revision++;
@@ -654,6 +726,7 @@ export function invalidateRecordCache(paths: string[], homeDir?: string): void {
 /** Clear the entire record cache, forcing a full rescan. */
 export function clearRecordCache(homeDir?: string): void {
   const store = loadRecordCache(homeDir);
+  store.revision++;
   store.entries.clear();
   store.stats = { files: 0, records: 0, cacheHits: 0, cacheMisses: 0, appends: 0 };
   store.touchedPaths.clear();

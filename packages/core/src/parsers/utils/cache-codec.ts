@@ -43,7 +43,7 @@ if (port && workerData?.codec === "tokmeter-v1") {
   }
 }
 
-function run<T>(
+async function run<T>(
   params: object,
   setup: (w: Worker, done: (value: T) => void) => Promise<void>
 ): Promise<T> {
@@ -51,13 +51,34 @@ function run<T>(
     workerData: { codec: "tokmeter-v1", ...params },
     execArgv: [],
   });
-  return new Promise<T>((resolve, reject) => {
-    w.once("error", reject);
-    w.once("exit", () => reject(Error("Cache codec stopped early")));
-    setup(w, resolve).catch(reject);
-  }).finally(() => {
-    void w.terminate();
-  });
+  let settled = false;
+  let onError: ((err: Error) => void) | undefined;
+  let onExit: ((code: number) => void) | undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const settleResolve = (value: T) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const settleReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new Error(String(err)));
+      };
+      onError = (err: Error) => settleReject(err);
+      onExit = () => settleReject(new Error("Cache codec stopped early"));
+      w.once("error", onError);
+      w.once("exit", onExit);
+      setup(w, settleResolve).catch(settleReject);
+    });
+  } finally {
+    if (onError) w.off("error", onError);
+    if (onExit) w.off("exit", onExit);
+    w.removeAllListeners("message");
+    w.removeAllListeners("messageerror");
+    await w.terminate().catch(() => {});
+  }
 }
 export function decodeCache(path: string, version: number) {
   return run<CacheFile>({ action: "read", path, version }, async (w, done) => {

@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Curated TokmeterBar down to eight flagship themes in four pairs: Pro Dark (`Terminal` default, `Carbon`), Editorial Light (`Paper`, `Index`), Instruments (`Deck`, `Rams`), and Celestial (`Surya`, `Soma`). Retired theme identifiers migrate cleanly via `AppTheme.migrateStoredPreference`.
+- Eliminated the standalone `Sky` patch fork and promoted `Surya` (warm sunlit parchment daytime sanctuary), `Soma` (moonlit indigo), local sunrise/sunset Auto Day/Night switching (with opt-in Core Location `NSLocationWhenInUseUsageDescription`), compressed aspect-fill artwork (`305 KB`), standalone vector `AlmanacSeal`, and isolated `--demo` / `#Preview` mode directly into `TokmeterBar`.
+- Added living instruments: `Deck` reels spin only while actively burning tokens (speed scaled to burn rate, 0% animation CPU when idle), and `Rams` adds a 5-hour billing-window bezel arc with local-sunset bone-white/matte-charcoal dial flips.
+- Promoted **Ribhu** to a first-class built-in coding harness (`RibhuParser`, `CACHE_VERSION` 40): zero-config auto-discovery of `~/.ribhu/usage`, deduplication across `providerPaths.ribhu` and legacy `customSources` entries, `cost_basis` (`local_no_provider_charge`, `provider_reported`) and `input_reported`/`output_reported` provenance, direct `reasoning_tokens` provenance, and Ribhu's official Tsugite vector mark (`ribhu-favicon-16.svg` geometry) in `TokmeterBar`.
+- Wired strictly attested parent/subagent attribution (`CACHE_VERSION` 40) from Core (`computeAgentMission`) through the daemon (`GET /api/agents` and `BarSnapshotResponse.agents`) into the themed Hub **Agents** Mission Control, with zero double-counting, cycle-safe trees, sorting, cache efficiency, and `$/response`. Covers Claude Code flat `spawnDepth: 2` (`agent-` prefix normalization) and nested `subagents/` depth 9, Codex (`source.subagent.other`), Antigravity cascades, OpenCode/Kilo CLI (`session`/`session_v2`/legacy `parent_id` + `agent`), DeepSeek Harness (`parentSession`/`delegationDepth`/`agentPreset`), Ribhu/Sabha/CustomSource attribution (skipping dot-directories like `.receipts/`), Cursor `subagentInfo`, and Kimi `state.agents`.
+- Added `X-Tokmeter-Refreshing`, `X-Tokmeter-Computed-At`, and `X-Tokmeter-Refresh-Failed` handling in the native `/api/daily` fallback and Web dashboard status banner.
+
 ### Fixed
 
 - During an Antigravity scan, the Node daemon reads conversation databases on a worker so the menu bar and readiness checks can respond. Daily history shows the last completed scan while it refreshes. The CLI and filtered reports still wait for current data. (#361)
+- Fixed the ~29% idle CPU burn, Hub-open 5s redraw storm (`TokmeterLoader.refreshColorSignals()` + Phase-1 equality guards + silent background polling + `YearHeatmap` static `DateFormatter` / cached grid keys), redundant 30s `/api/hub-activity` polls, and lifecycle leaks across `DoodleView`, `TimelineView`s, `HubSidebar`, `PanelVisibility`, `DayClock` observers, `AgentBoard` tree recomputation, daemon `saveState` fsync polling, WS `broadcast()`, and Node worker teardown.
+- Fixed statusline orphan `ctx-*.json` file leak when `session_id` is absent, added additive HTTP `POST /api/session-push` (with WS `404` fallback) to remove `ws` cold-import + close-handshake latency on statusline pushes, removed redundant `ws.on("close")` daemon broadcast, cached statusline signals on `_httpCore`, and fast-pathed `tokmeter bar` and `tokmeter-mcp statusline`.
+- Fixed `DailyAccumulator.fold` `subagentRecords` double-incrementing on positive delta folds and unified `computeAgentMission` with canonical `computeSubagentShare` and `deriveUsage` cache math; fixed Claude `.meta.json` cache invalidation, `clearRecordCache()` revision races, `POST /api/rescan` stale daily emission, and cold-hydration `/api/ready` timeout classification.
+- Fixed 400%-zoom visual craft defects across `Index` (ECG contrast, opaque sidebar, cobalt model bars), `Surya`/`Soma` (horizon-locked sun/moon artwork, dusk veil, narrow-Hub arch bounds, lunar day icon), `Paper`/`Index` sparkline headroom, complementary cache % rounding, `BalancedGrid`/`PulseTile` row heights, disabled footer button dimming, and `HeatmapDailyValues` themed table.
 
 ## [1.29.3] - 2026-12-18
 

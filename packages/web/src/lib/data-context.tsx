@@ -27,6 +27,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       warning: summary.warning,
       lastLoadedAt: summary.lastLoadedAt,
       source: summary.source,
+      refreshing: summary.refreshing,
       retry: summary.retry,
     }),
     [
@@ -36,6 +37,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       summary.warning,
       summary.lastLoadedAt,
       summary.source,
+      summary.refreshing,
       summary.retry,
     ]
   );

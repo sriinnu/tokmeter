@@ -612,8 +612,9 @@ export async function backfillProviderIntoRelay(
   const todayKey = localDateKey(referenceTimestamp);
   const floorKey = localDateKey(floorMs);
 
-  // scanRawRecords maps custom-eligible ids (ribhu/chitragupta/grok/custom) to
-  // CustomSourceParser and filters back to the requested providerId.
+  // scanRawRecords maps custom-eligible ids (chitragupta/grok/custom) to
+  // CustomSourceParser and filters back to the requested providerId; ribhu is
+  // now handled directly by RibhuParser.
   const warnBefore = warnings.length;
   const raw = await scanRawRecords(ctx, [providerId], "history", warnings, floorMs);
   const backfillWarnings = warnings.slice(warnBefore);

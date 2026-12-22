@@ -118,4 +118,51 @@ describe("KimiParser — Kimi Code sessions", () => {
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ model: "kimi", inputTokens: 7, outputTokens: 3 });
   });
+
+  it("reads Kimi Code state.json agents metadata and preserves same-ms turns", async () => {
+    const dir = join(home, ".kimi-code", "sessions", "ws1", "sess-k1");
+    const subDir = join(dir, "agents", "agent-sub1");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(
+      join(dir, "state.json"),
+      JSON.stringify({
+        id: "sess-k1",
+        cwd: "/Users/me/code/my-app",
+        agents: {
+          "agent-sub1": {
+            type: "sub",
+            parentAgentId: "agent-parent",
+            labels: { profileName: "explore" },
+          },
+        },
+      })
+    );
+    const t = at("2026-10-21T10:00:00");
+    writeFileSync(
+      join(subDir, "wire.jsonl"),
+      [
+        JSON.stringify({
+          type: "usage.record",
+          time: t,
+          model: "kimi-code/k3",
+          usage: { inputOther: 10, output: 2 },
+        }),
+        JSON.stringify({
+          type: "usage.record",
+          time: t,
+          model: "kimi-code/k3",
+          usage: { inputOther: 20, output: 4 },
+        }),
+      ].join("\n") + "\n"
+    );
+    const records = await new KimiParser().scan(home);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      isSubagent: true,
+      agentId: "sess-k1:agent-sub1",
+      parentAgentId: "sess-k1:agent-parent",
+      agentRole: "explore",
+    });
+    expect(records[0]?.apiCallId).not.toBe(records[1]?.apiCallId);
+  });
 });

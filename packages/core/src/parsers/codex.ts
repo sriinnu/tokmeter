@@ -40,6 +40,7 @@ import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as zlib from "node:zlib";
 
+import { sanitizeDataLabel } from "../display-safety.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type {
   ProviderId,
@@ -150,9 +151,29 @@ interface CodexEvent {
     thread_source?: string;
     parent_thread_id?: string;
     cwd?: string;
-    source?: string | Record<string, unknown>;
+    source?:
+      | string
+      | {
+          subagent?:
+            | string
+            | {
+                thread_spawn?: {
+                  parent_thread_id?: string;
+                  agent_nickname?: string;
+                  agent_role?: string;
+                  [key: string]: unknown;
+                };
+                [key: string]: unknown;
+              };
+          [key: string]: unknown;
+        };
     model_provider?: string;
     agent_nickname?: string;
+    agent_role?: string;
+    team_name?: string;
+    teamName?: string;
+    swarm_name?: string;
+    swarmName?: string;
     git?: {
       repository_url?: string;
       branch?: string;
@@ -176,6 +197,11 @@ interface CodexParseState {
   legacyRecordTurns: Map<number, string>;
   /** From this rollout's own (first) session_meta. */
   isSubagent: boolean;
+  agentId?: string;
+  parentAgentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentGroup?: string;
   /** Whether the first session_meta has been applied. */
   sawSessionMeta: boolean;
   /** Whether this rollout has started a turn of its own yet. */
@@ -201,17 +227,70 @@ function defaultState(): CodexParseState {
   };
 }
 
+function trimNonEmpty(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = sanitizeDataLabel(value, 256);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /**
  * Whether a session_meta payload describes a multi-agent subagent thread.
  * One definition for the file grouping (readSessionMeta) and the records, so
  * the two can't disagree about which rollouts are subagents.
  */
-function isSubagentMeta(p: NonNullable<CodexEvent["payload"]>): boolean {
+function isSubagentSessionMeta(p: NonNullable<CodexEvent["payload"]>): boolean {
+  const hasSubagentSource =
+    typeof p.source === "object" &&
+    p.source !== null &&
+    "subagent" in p.source &&
+    p.source.subagent !== undefined &&
+    p.source.subagent !== null;
   return (
     p.thread_source === "subagent" ||
-    (typeof p.parent_thread_id === "string" && p.parent_thread_id.length > 0) ||
-    (typeof p.source === "object" && p.source !== null && "subagent" in p.source)
+    (typeof p.parent_thread_id === "string" && p.parent_thread_id.trim().length > 0) ||
+    hasSubagentSource
   );
+}
+
+interface CodexAgentMeta {
+  isSubagent: boolean;
+  agentId?: string;
+  parentAgentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentGroup?: string;
+}
+
+function extractCodexAgentMeta(p: NonNullable<CodexEvent["payload"]>): CodexAgentMeta {
+  const isSubagent = isSubagentSessionMeta(p);
+  const agentId = trimNonEmpty(p.id);
+  const subagentSource =
+    typeof p.source === "object" && p.source !== null ? p.source.subagent : undefined;
+  const threadSpawn =
+    typeof subagentSource === "object" && subagentSource !== null
+      ? subagentSource.thread_spawn
+      : undefined;
+  const spawnParent = trimNonEmpty(threadSpawn?.parent_thread_id);
+  const parentAgentId = isSubagent ? (trimNonEmpty(p.parent_thread_id) ?? spawnParent) : undefined;
+  const agentName = trimNonEmpty(p.agent_nickname) ?? trimNonEmpty(threadSpawn?.agent_nickname);
+  const agentRole =
+    trimNonEmpty(p.agent_role) ??
+    trimNonEmpty(threadSpawn?.agent_role) ??
+    trimNonEmpty(subagentSource) ??
+    trimNonEmpty(
+      typeof subagentSource === "object" && subagentSource !== null
+        ? (subagentSource as { other?: unknown }).other
+        : undefined
+    );
+  const agentGroup = trimNonEmpty(p.team_name ?? p.teamName ?? p.swarm_name ?? p.swarmName);
+  return {
+    isSubagent,
+    agentId,
+    parentAgentId,
+    agentName,
+    agentRole,
+    agentGroup,
+  };
 }
 
 /** Extract project name from cwd path (last directory component). */
@@ -474,9 +553,10 @@ async function readSessionMeta(
             // the PARENT's session_meta right after their own, and reading
             // that one would misattribute the file to the parent thread.
             const p = evt.payload;
+            const agentMeta = extractCodexAgentMeta(p);
             sessionId = p.id ?? "";
             forkedFromId = p.forked_from_id ?? null;
-            isSubagent = isSubagentMeta(p);
+            isSubagent = agentMeta.isSubagent;
             break;
           }
         } catch {
@@ -649,8 +729,14 @@ function foldCodexEvent(
   if (evt.type === "session_meta" && evt.payload && !state.sawSessionMeta) {
     // FIRST session_meta only: a subagent rollout replays its parent's next.
     state.sawSessionMeta = true;
+    const agentMeta = extractCodexAgentMeta(evt.payload);
     if (evt.payload.id) state.sessionId = evt.payload.id;
-    state.isSubagent = isSubagentMeta(evt.payload);
+    state.isSubagent = agentMeta.isSubagent;
+    state.agentId = agentMeta.agentId;
+    state.parentAgentId = agentMeta.parentAgentId;
+    state.agentName = agentMeta.agentName;
+    state.agentRole = agentMeta.agentRole;
+    state.agentGroup = agentMeta.agentGroup;
     if (evt.payload.cwd) {
       state.project = projectFromCwd(evt.payload.cwd);
       state.cwd = evt.payload.cwd;
@@ -748,6 +834,11 @@ function foldCodexEvent(
       // Subagent cost is its own line in the signals (subagentToday); Codex
       // knew which rollouts were subagents but never said so on the records.
       ...(state.isSubagent ? { isSubagent: true } : {}),
+      ...(state.agentId ? { agentId: state.agentId } : {}),
+      ...(state.parentAgentId ? { parentAgentId: state.parentAgentId } : {}),
+      ...(state.agentName ? { agentName: state.agentName } : {}),
+      ...(state.agentRole ? { agentRole: state.agentRole } : {}),
+      ...(state.agentGroup ? { agentGroup: state.agentGroup } : {}),
     })
   );
 }

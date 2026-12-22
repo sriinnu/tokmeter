@@ -31,11 +31,13 @@ struct EcgView: View {
     /// Horizontal scroll speed in points/sec. 40 is brisk without blurring the pulse.
     var scrollSpeed: Double = 40.0
     /// Whether the popover is actually on screen — see PanelVisibility.swift.
-    /// Defaults true so any other call site keeps animating as before.
-    var isVisible: Bool = true
+    /// Defaults false so un-gated callers never spin in the background.
+    var isVisible: Bool = false
+    var isActive: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if isVisible {
+        if isVisible && isActive && !reduceMotion {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 trace(at: timeline.date)
             }

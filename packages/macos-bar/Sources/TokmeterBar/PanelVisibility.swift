@@ -22,8 +22,9 @@ final class PanelVisibility: ObservableObject {
     @Published var isVisible: Bool = false
     @Published var screenHeight: CGFloat = NSScreen.main?.visibleFrame.height ?? 812
 
-    /// The panel's own measured height. The window is sized to this, never
-    /// the other way round; see `fitWindow`.
+    /// Whether `fitWindow()` should resize the window height to match `contentHeight`.
+    /// True for the MenuBarExtra popover; false for titled Hub windows.
+    private let managesWindowFrame: Bool
     private var contentHeight: CGFloat = 0
     /// Where the window's top edge belongs: under the menu bar, as placed
     /// when the panel opens. Kept fixed whoever resizes the window.
@@ -32,46 +33,73 @@ final class PanelVisibility: ObservableObject {
     /// `.visible`; this lets them exercise the open path.
     static var treatOffscreenAsVisibleForTests = false
 
-    private var observer: NSObjectProtocol?
-    private var screenObservers: [NSObjectProtocol] = []
+    private var observers: [NSObjectProtocol] = []
     private weak var window: NSWindow?
+
+    init(managesWindowFrame: Bool = true) {
+        self.managesWindowFrame = managesWindowFrame
+    }
+
+    private static func computeIsVisible(for window: NSWindow) -> Bool {
+        if treatOffscreenAsVisibleForTests { return true }
+        return window.isVisible && (window.occlusionState.contains(.visible) || window.isKeyWindow)
+    }
 
     func attach(to window: NSWindow) {
         guard self.window !== window else { return }
         detach()
         self.window = window
-        let visible = window.occlusionState.contains(.visible) || Self.treatOffscreenAsVisibleForTests
+        let visible = Self.computeIsVisible(for: window)
         isVisible = visible
         topEdge = window.frame.maxY
         screenHeight = window.screen?.visibleFrame.height ?? screenHeight
         fitWindow()
-        observer = NotificationCenter.default.addObserver(
-            forName: NSWindow.didChangeOcclusionStateNotification,
-            object: window,
-            queue: .main
-        ) { [weak self, weak window] _ in
-            // queue: .main above guarantees this runs on the main thread at
-            // runtime, but the closure type itself isn't @MainActor —
-            // Task { @MainActor in } bridges that for the isolated mutation.
+
+        let refreshVisibility: @Sendable (Notification) -> Void = { [weak self, weak window] _ in
             Task { @MainActor in
                 guard let self, let window, self.window === window else { return }
-                self.isVisible = window.occlusionState.contains(.visible)
-                    || Self.treatOffscreenAsVisibleForTests
+                let nowVisible = Self.computeIsVisible(for: window)
+                if self.isVisible != nowVisible {
+                    self.isVisible = nowVisible
+                }
                 self.screenHeight = window.screen?.visibleFrame.height ?? self.screenHeight
-                // Opening: the system has just hung the window under the menu
-                // bar, so this is the top edge to keep. (Attach can land after
-                // AppKit's first resize, so its reading isn't trusted.) Then
-                // drop any height left over from last time.
-                if self.isVisible {
+                if nowVisible && self.managesWindowFrame {
                     self.topEdge = window.frame.maxY
                     self.fitWindow()
                 }
             }
         }
+
+        for name in [
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification,
+        ] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name,
+                object: window,
+                queue: .main,
+                using: refreshVisibility
+            ))
+        }
+
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            Task { @MainActor in
+                guard let self, let window, self.window === window else { return }
+                self.isVisible = false
+            }
+        })
+
+        guard managesWindowFrame else { return }
+
         // NSHostingView also resizes the window to its content, keeping the
         // bottom edge, which drops the top away from the menu bar. Whichever
         // resize lands last, put the top edge and the height back.
-        screenObservers.append(NotificationCenter.default.addObserver(
+        observers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification, object: window, queue: .main
         ) { [weak self, weak window] _ in
             Task { @MainActor in
@@ -80,7 +108,7 @@ final class PanelVisibility: ObservableObject {
             }
         })
         for name in [NSWindow.didChangeScreenNotification, NSApplication.didChangeScreenParametersNotification] {
-            screenObservers.append(NotificationCenter.default.addObserver(
+            observers.append(NotificationCenter.default.addObserver(
                 forName: name, object: name == NSWindow.didChangeScreenNotification ? window : nil, queue: .main
             ) { [weak self, weak window] _ in
                 Task { @MainActor in
@@ -111,7 +139,10 @@ final class PanelVisibility: ObservableObject {
     /// space: empty bands above and below. So the window is sized here, to the
     /// panel's own height, keeping the top edge under the menu bar fixed.
     func fitWindow() {
-        guard let window, contentHeight > 0 else { return }
+        guard managesWindowFrame,
+              let window,
+              !window.styleMask.contains(.titled),
+              contentHeight > 0 else { return }
         let content = window.contentRect(forFrameRect: window.frame)
         let target = window.frameRect(forContentRect: NSRect(x: content.minX, y: content.minY,
                                                              width: content.width, height: contentHeight))
@@ -124,19 +155,13 @@ final class PanelVisibility: ObservableObject {
     }
 
     func detach() {
-        if let observer {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        observer = nil
-        screenObservers.forEach(NotificationCenter.default.removeObserver)
-        screenObservers = []
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        window = nil
     }
 
     deinit {
-        if let observer {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        screenObservers.forEach(NotificationCenter.default.removeObserver)
+        observers.forEach(NotificationCenter.default.removeObserver)
     }
 }
 
@@ -145,20 +170,38 @@ final class PanelVisibility: ObservableObject {
 /// `PanelVisibility`. `updateNSView` re-attaches on every SwiftUI update
 /// too, since the very first `makeNSView` call can race the view actually
 /// being inserted into a window.
+private final class VisibilityHookView: NSView {
+    weak var visibility: PanelVisibility?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let visibility else { return }
+        Task { @MainActor in
+            if let window = self.window {
+                visibility.attach(to: window)
+            } else {
+                visibility.detach()
+            }
+        }
+    }
+}
+
 private struct WindowAccessor: NSViewRepresentable {
     let visibility: PanelVisibility
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async { [weak view] in
+    func makeNSView(context: Context) -> VisibilityHookView {
+        let view = VisibilityHookView(frame: .zero)
+        view.visibility = visibility
+        DispatchQueue.main.async { [weak view, weak visibility] in
             if let window = view?.window {
-                visibility.attach(to: window)
+                visibility?.attach(to: window)
             }
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
+    func updateNSView(_ nsView: VisibilityHookView, context: Context) {
+        nsView.visibility = visibility
         if let window = nsView.window {
             visibility.attach(to: window)
         }

@@ -25,6 +25,7 @@ import SwiftUI
 struct TokmeterBarView: View {
     @ObservedObject var loader: TokmeterLoader
     @ObservedObject var updater: UpdaterController
+    var demoOptions: DemoLaunchOptions? = nil
 
     private enum PopoverOverlay: Equatable {
         case cache, rates, anomaly
@@ -36,6 +37,8 @@ struct TokmeterBarView: View {
     /// Local UI state — never persisted.
     @State private var breathToggle = false
     @State var usageDetailsExpanded = false
+    @State private var demoSolarHour: Double = 11.5
+    @State private var demoActiveBurn: Bool = true
     /// Tracks whether this popover's window is actually on screen — see
     /// PanelVisibility.swift. Every ambient animation in the hero/footer is
     /// gated on this so they stop burning CPU while the panel is closed.
@@ -49,6 +52,7 @@ struct TokmeterBarView: View {
     @State private var themeRipple: Bool = false
     @State private var themeRippleTask: Task<Void, Never>?
     @ObservedObject private var restNudge = RestNudgeMonitor.shared
+    @AppStorage("autoDayNightCelestial") private var autoDayNightCelestial = false
 
     private var maximumPanelHeight: CGFloat {
         min(780, panelVisibility.screenHeight - 32)
@@ -72,6 +76,20 @@ struct TokmeterBarView: View {
 
     var body: some View {
         PanelStack(maxHeight: maximumPanelHeight) {
+            if let demoOptions, demoOptions.isDemo {
+                DemoInspectorBar(
+                    loader: loader,
+                    theme: $theme,
+                    solarHour: $demoSolarHour,
+                    activeBurn: $demoActiveBurn
+                )
+                .onAppear {
+                    demoSolarHour = demoOptions.hour
+                    demoActiveBurn = demoOptions.activeBurn
+                    DayClock.shared.setDemoHour(demoOptions.hour)
+                }
+            }
+
             HeroHeader(
                 loader: loader,
                 theme: theme,
@@ -88,7 +106,7 @@ struct TokmeterBarView: View {
             // at the keyboard for a while inside the late window.
             RestNudgeLine(monitor: restNudge, theme: theme)
                 .padding(.horizontal, 16)
-                .padding(.top, restNudge.isShowing ? 6 : 0)
+                .padding(.top, (restNudge.isShowing || restNudge.isShowingEveningCue) ? 6 : 0)
 
             // Natural height when it fits; PanelStack caps it and it scrolls.
             ScrollView(.vertical, showsIndicators: true) {
@@ -155,7 +173,7 @@ struct TokmeterBarView: View {
                 .transition(.opacity)
             }
         }
-        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: activeOverlay)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.82), value: activeOverlay)
         // Close the anomaly overlay if its data disappears OR ages to zero
         // (daemon restart, transient fetch failure, or all anomalies falling out
         // of the 24h window) so it never lingers showing "0 movements".
@@ -207,6 +225,8 @@ struct TokmeterBarView: View {
         .onChange(of: panelVisibility.isVisible, initial: true) { _, visible in
             if visible {
                 breathToggle = true
+                syncAutoCelestialTheme()
+                evaluateEveningNudgeIfLive()
                 Task { await loader.handlePopoverOpened() }
             } else {
                 var t = Transaction()
@@ -215,6 +235,18 @@ struct TokmeterBarView: View {
                     breathToggle = false
                 }
             }
+        }
+        .onReceive(DayClock.shared.$isDaylightNow.removeDuplicates()) { _ in
+            syncAutoCelestialTheme()
+        }
+        .onChange(of: autoDayNightCelestial) { _, _ in
+            syncAutoCelestialTheme()
+        }
+        .onReceive(DayClock.shared.$currentSolarPhase.removeDuplicates()) { _ in
+            evaluateEveningNudgeIfLive()
+        }
+        .onChange(of: loader.todayCost) { _, _ in
+            evaluateEveningNudgeIfLive()
         }
         .onChange(of: theme) { _, _ in
             // Briefly flash the ripple, then fade it out smoothly.
@@ -231,18 +263,28 @@ struct TokmeterBarView: View {
 
     // MARK: - Background
 
-    /// Solid/gradient for most themes; a translucent material stack for Glass
-    /// so the desktop wallpaper bleeds through.
+    private func syncAutoCelestialTheme() {
+        let resolved = DayClock.shared.resolvedTheme(for: theme, autoDayNight: autoDayNightCelestial)
+        if resolved != theme {
+            theme = resolved
+        }
+    }
+
+    private func evaluateEveningNudgeIfLive() {
+        guard demoOptions?.isDemo != true else { return }
+        restNudge.evaluateEveningSolarCue(
+            solarPhase: DayClock.shared.solarPhase,
+            todayCost: loader.todayCost,
+            dailyThreshold: HubConfigStore.shared.config.alerts.dailyCostThreshold
+        )
+    }
+
     @ViewBuilder
     private var popoverBackground: some View {
-        if bg.usesMaterial {
-            FrostedGlassBackground()
-        } else {
-            LinearGradient(
-                colors: bg.gradientColors(),
-                startPoint: .top, endPoint: .bottom
-            )
-        }
+        LinearGradient(
+            colors: bg.gradientColors(),
+            startPoint: .top, endPoint: .bottom
+        )
     }
 
     // MARK: - Error banner
@@ -267,8 +309,44 @@ struct TokmeterBarView: View {
                     removal: .move(edge: .top).combined(with: .opacity)
                 )
             )
-            .animation(.spring(response: 0.5, dampingFraction: 0.78), value: loader.lastError)
+            .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.78), value: loader.lastError)
         }
     }
 
+}
+
+#Preview("Menu Bar — Terminal") {
+    TokmeterBarView(
+        loader: DemoFixture.makeLoader(activeBurn: true),
+        updater: UpdaterController(startingUpdater: false),
+        demoOptions: DemoLaunchOptions(isDemo: true, theme: .terminal, hour: 11.5, activeBurn: true, captureDir: nil)
+    )
+    .defaultAppStorage(UserDefaults(suiteName: "preview-terminal") ?? .standard)
+}
+
+#Preview("Menu Bar — Surya & Soma") {
+    HStack(spacing: 16) {
+        HeroHeader(
+            loader: DemoFixture.makeLoader(activeBurn: true),
+            theme: .surya,
+            breathToggle: false,
+            isVisible: true,
+            showCachePanel: .constant(false)
+        )
+        .frame(width: 400)
+        HeroHeader(
+            loader: DemoFixture.makeLoader(activeBurn: true),
+            theme: .soma,
+            breathToggle: false,
+            isVisible: true,
+            showCachePanel: .constant(false)
+        )
+        .frame(width: 400)
+    }
+    .padding()
+}
+
+#Preview("Hub Overview — Demo") {
+    HubOverviewPanel(loader: DemoFixture.makeLoader(activeBurn: true), theme: .surya)
+        .frame(width: 820, height: 640)
 }

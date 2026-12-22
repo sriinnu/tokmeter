@@ -1,44 +1,41 @@
 import SwiftUI
 
 /// The row supplies both the relative share and its token composition.
-/// Only the track and mask change between themes.
+/// Only the track and mask change across the 8 flagship themes.
 struct ModelShareBar: View {
     let theme: AppTheme
     let fraction: Double
     let fill: AnyShapeStyle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var track: Color { theme.colors.secondary.opacity(0.18) }
+    private var track: Color {
+        theme.colors.secondary.opacity(theme.backgroundMode.isLight ? 0.22 : 0.18)
+    }
+
+    private var barHeight: CGFloat {
+        switch theme {
+        case .nocturne: return 2
+        case .index, .surya: return 6
+        default: return 7
+        }
+    }
 
     var body: some View {
-        Group {
-            if theme == .orbit {
-                Circle().stroke(track, lineWidth: 3)
-                    .overlay {
-                        Circle().trim(from: 0, to: fraction)
-                            .stroke(fill, lineWidth: 3)
-                            .rotationEffect(.degrees(-90))
-                    }
-                    .frame(width: 20, height: 20)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            } else {
-                GeometryReader { geo in
-                    let width = min(geo.size.width, safeDim(geo.size.width * fraction, floor: 4))
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(track)
-                        Rectangle().fill(fill).frame(width: width)
-                    }
-                    .mask { trackMask }
-                    .overlay(alignment: .leading) {
-                        if theme == .nocturne {
-                            Rectangle().fill(theme.costInk).frame(width: 4, height: 8)
-                                .offset(x: max(0, width - 4))
-                        }
-                    }
+        GeometryReader { geo in
+            let width = min(geo.size.width, safeDim(geo.size.width * fraction, floor: 4))
+            ZStack(alignment: .leading) {
+                Rectangle().fill(track)
+                Rectangle().fill(fill).frame(width: width)
+            }
+            .mask { trackMask }
+            .overlay(alignment: .leading) {
+                if theme == .nocturne {
+                    Rectangle().fill(theme.costInk).frame(width: 4, height: 8)
+                        .offset(x: max(0, width - 4))
                 }
-                .frame(height: theme == .nocturne ? 2 : 7)
             }
         }
+        .frame(height: barHeight)
         .animation(reduceMotion ? nil : .spring(response: 0.6, dampingFraction: 0.75), value: fraction)
     }
 
@@ -50,20 +47,12 @@ struct ModelShareBar: View {
                     context.fill(Path(CGRect(x: x, y: 0, width: 4, height: size.height)), with: .color(.white))
                 }
             }
-        case .index, .nocturne: Rectangle()
-        case .bloom: UnevenRoundedRectangle(topLeadingRadius: 7, bottomTrailingRadius: 7)
-        case .nebula:
-            GeometryReader { geo in
-                Path { p in
-                    let size = geo.size
-                    p.move(to: CGPoint(x: 0, y: size.height))
-                    p.addLine(to: CGPoint(x: 4, y: 0))
-                    p.addLine(to: CGPoint(x: size.width, y: 0))
-                    p.addLine(to: CGPoint(x: size.width - 4, y: size.height))
-                    p.closeSubpath()
-                }
-            }
-        default: Capsule()
+        case .index, .nocturne:
+            Rectangle()
+        case .surya:
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+        default:
+            Capsule()
         }
     }
 }

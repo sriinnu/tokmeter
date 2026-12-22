@@ -20,6 +20,7 @@ struct ModelsSection: View {
     let theme: AppTheme
     /// Opens the Rates panel ($ per million per model, and the price source).
     var showRates: Binding<Bool>? = nil
+    var isVisible: Bool = true
 
     @State private var showToday: Bool = true
     @State private var showAllModels: Bool = false
@@ -73,7 +74,7 @@ struct ModelsSection: View {
             if theme == .paper { InkRule().padding(.bottom, -2) }
             HStack(alignment: .center) {
                 SectionHeader(
-                    label: showToday ? "TODAY'S MODELS" : "TOP MODELS",
+                    label: showToday ? "TODAY’S MODELS" : "TOP MODELS",
                     count: availableModels.count,
                     theme: theme,
                     ruled: false
@@ -87,7 +88,7 @@ struct ModelsSection: View {
 
             if loader.daemonPhase == .warming {
                 ForEach(0..<3, id: \.self) { _ in
-                    ShimmerBar(width: 280, height: 14, breathToggle: true)
+                    ShimmerBar(width: 280, height: 14, breathToggle: isVisible)
                 }
             } else if activeModels.isEmpty {
                 Text(showToday ? "No model activity yet today." : "No model data.")
@@ -372,11 +373,12 @@ struct WeekSection: View {
             SectionHeader(label: "LAST 7 RECORDED DAYS", count: loader.recentDaily.count, theme: theme)
 
             if loader.daemonPhase == .warming {
-                ShimmerBar(width: 340, height: 60, breathToggle: true)
+                ShimmerBar(width: 340, height: 60, breathToggle: isVisible)
             } else if let custom = theme.skin?.spec.weekChart(
                 days: loader.recentDaily, style: style, theme: theme) {
                 custom
             } else {
+                let maxCost = max(loader.recentDaily.map(\.cost).max() ?? 1, 0.01)
                 Chart(loader.recentDaily) { day in
                     if style == .bars {
                         BarMark(
@@ -453,6 +455,7 @@ struct WeekSection: View {
                     }
                 }
                 .frame(height: 60)
+                .chartYScale(domain: 0...(maxCost * 1.35))
                 .chartYAxis(.hidden)
                 .chartXAxis {
                     AxisMarks { value in
@@ -512,6 +515,7 @@ struct SessionsSection: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
     @Binding var showAll: Bool
+    var isVisible: Bool = true
 
     private var c: ThemeColors { theme.colors }
 
@@ -521,7 +525,7 @@ struct SessionsSection: View {
 
             if loader.daemonPhase == .warming {
                 ForEach(0..<5, id: \.self) { _ in
-                    ShimmerBar(width: 340, height: 28, breathToggle: true)
+                    ShimmerBar(width: 340, height: 28, breathToggle: isVisible)
                 }
             } else {
                 let visible = showAll ? loader.todayProjects : Array(loader.todayProjects.prefix(8))
@@ -746,7 +750,6 @@ struct SessionsSection: View {
                         .truncationMode(.tail)
                 }
             }
-            .padding(.leading, theme == .passbook ? 52 : 0)
             .help(session.subagentTooltip ?? "")
             .accessibilityElement(children: .combine)
         }
@@ -878,19 +881,14 @@ struct SessionsSection: View {
     }
 
     /// Row background adapted per theme's card language — ruled on Paper,
-    /// black+green-border on Terminal, material on Glass, etc.
+    /// black+green-border on Terminal, etc.
     @ViewBuilder
     private var rowBackground: some View {
-        let radius: CGFloat = 8
         switch theme.cardMode {
-        case .orbitPanel, .bloomPanel, .indexPanel, .flatDark, .auroraGlass, .glossyDark:
+        case .indexPanel, .flatDark, .solarPlate, .lunarPlate:
             CardBackground(role: c.accent, cardMode: theme.cardMode, themeColors: c)
         case .skin:
             Color.clear // the skin's ProjectRow draws its own chrome
-        case .lightPaper:
-            RoundedRectangle(cornerRadius: radius)
-                .fill(Color.white)
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
         case .paperHairline:
             Rectangle().fill(Color.clear)
                 .overlay(alignment: .bottom) {
@@ -901,20 +899,6 @@ struct SessionsSection: View {
                 .fill(Color.black)
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .strokeBorder(c.secondary.opacity(0.30), lineWidth: 0.6))
-        case .hudPanel:
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color.gray.opacity(0.08))
-                .overlay(RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(c.secondary.opacity(0.22), lineWidth: 0.5))
-        case .neonOutlined:
-            RoundedRectangle(cornerRadius: radius)
-                .fill(Color.black.opacity(0.30))
-                .overlay(RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(c.primary.opacity(0.35), lineWidth: 0.8))
-        case .glassFrost:
-            FrostedGlassPanel(cornerRadius: radius)
-        default:
-            RoundedRectangle(cornerRadius: radius).fill(Color.gray.opacity(0.10))
         }
     }
 }

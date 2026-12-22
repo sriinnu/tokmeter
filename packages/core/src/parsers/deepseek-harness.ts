@@ -55,6 +55,9 @@ interface HarnessEvent {
   id?: string;
   cwd?: string;
   origin?: string;
+  parentSession?: string;
+  delegationDepth?: number;
+  agentPreset?: string;
   data?: {
     inherited?: boolean;
     usage?: {
@@ -239,6 +242,8 @@ export class DeepSeekHarnessParser implements SessionParser {
     const seen = new Set<string>();
     let cwd: string | undefined;
     let sessionId: string | undefined;
+    let parentAgentId: string | undefined;
+    let agentRole: string | undefined;
     let isSubagent = false;
     let lastSeenMs: number | undefined;
     let malformedUsageLines = 0;
@@ -262,7 +267,19 @@ export class DeepSeekHarnessParser implements SessionParser {
       if (event.type === "session") {
         cwd = event.cwd;
         sessionId = event.id;
-        isSubagent = event.origin === "subagent";
+        const candidateParent =
+          typeof event.parentSession === "string" && event.parentSession.trim()
+            ? event.parentSession.trim()
+            : undefined;
+        parentAgentId =
+          candidateParent && candidateParent !== sessionId ? candidateParent : undefined;
+        agentRole =
+          typeof event.agentPreset === "string" && event.agentPreset.trim()
+            ? event.agentPreset.trim()
+            : undefined;
+        isSubagent =
+          event.origin === "subagent" ||
+          (typeof event.delegationDepth === "number" && event.delegationDepth > 0);
       } else if (event.type === "session/end-seed") {
         if (event.data?.inherited === true) {
           records = [];
@@ -302,6 +319,9 @@ export class DeepSeekHarnessParser implements SessionParser {
             cacheWriteTokens: cacheWrite,
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
             isSubagent: isSubagent ? true : undefined,
+            ...(sessionId ? { agentId: sessionId } : {}),
+            ...(parentAgentId ? { parentAgentId } : {}),
+            ...(agentRole ? { agentRole } : {}),
           })
         );
       }

@@ -307,6 +307,19 @@ function toMap(obj: Record<string, TokenRecord[]> | undefined): Map<string, Toke
                   .slice(0, 256),
               }),
         };
+        for (const field of [
+          "agentId",
+          "parentAgentId",
+          "agentName",
+          "agentRole",
+          "agentGroup",
+        ] as const) {
+          if (field in normalized) {
+            const cleaned = sanitizeDataLabel(normalized[field], 256);
+            if (cleaned) normalized[field] = cleaned;
+            else delete normalized[field];
+          }
+        }
         return isValidRecord(normalized) ? [normalized] : [];
       });
       validRecords += safeRecords.length;

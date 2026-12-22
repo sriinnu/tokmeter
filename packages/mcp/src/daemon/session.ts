@@ -207,8 +207,11 @@ export class SessionManager {
 
   // ─── Aggregation ─────────────────────────────────────────────────────
 
-  getAggregated(excludeSession?: { provider: string; sessionId: string }): AggregatedStats {
-    const sessions = this.getLive();
+  getAggregated(
+    excludeSession?: { provider: string; sessionId: string },
+    now = Date.now()
+  ): AggregatedStats {
+    const sessions = this.getLive(now);
 
     let totalCost = 0;
     let totalInputTokens = 0;

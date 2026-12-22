@@ -547,7 +547,9 @@ describe("parser coverage, bug fixes, and fault isolation (#291)", () => {
     saveConfig(
       {
         ...DEFAULT_CONFIG,
-        customSources: [{ path: customDir, provider: "ribhu", format: "tokmeter-usage-jsonl" }],
+        customSources: [
+          { path: customDir, provider: "chitragupta", format: "tokmeter-usage-jsonl" },
+        ],
         modifiedBy: "user",
       },
       home

@@ -2,20 +2,23 @@ import SwiftUI
 
 struct IllustrationBackground: View {
     let theme: AppTheme
+
     var body: some View {
         ZStack(alignment: .bottom) {
             theme.backgroundMode.surfaceColor
             switch theme {
-            case .orbit:
-                RadialGradient(colors: [Color.indigo.opacity(0.38), .clear],
-                               center: .leading, startRadius: 0, endRadius: 215)
-            case .bloom:
-                LinearGradient(colors: [.white.opacity(0.35), .pink.opacity(0.09)],
-                               startPoint: .leading, endPoint: .trailing)
-            default: EmptyView()
+            case .surya:
+                AlmanacSky(solar: true)
+            case .soma:
+                AlmanacSky(solar: false)
+            default:
+                EmptyView()
             }
-            Rectangle().fill(theme.colors.accent.opacity(theme == .index ? 1 : 0.3)).frame(height: 1)
-        }.accessibilityHidden(true)
+            Rectangle()
+                .fill(theme.colors.accent.opacity(theme == .index ? 1 : 0.35))
+                .frame(height: 1)
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -29,72 +32,81 @@ struct IndexMark: View {
                     context.fill(Path(tile.insetBy(dx: 0.5, dy: 0.5)), with: .foreground)
                 }
             }
-        }.accessibilityHidden(true)
+        }
+        .accessibilityHidden(true)
     }
 }
 
-struct TidalLines: View {
-    let color: Color
+/// Precision geometric caliper / aperture mark for Carbon (`.nocturne`).
+struct CarbonCaliperMark: View {
+    let accent: Color
+    let ink: Color
+
     var body: some View {
         Canvas { context, size in
-            for i in 0...8 {
-                let step = CGFloat(i)
-                let y = size.height - step * 1.8
-                var line = Path()
-                line.move(to: CGPoint(x: 0, y: y))
-                line.addCurve(to: CGPoint(x: size.width, y: y - 16 + step * 2),
-                              control1: CGPoint(x: size.width * 0.45, y: y + 34),
-                              control2: CGPoint(x: size.width * 0.58, y: y - 32 + step * 2))
-                context.stroke(line, with: .color(color.opacity(0.45 - step * 0.035)), lineWidth: 0.8)
-            }
-        }.clipped().accessibilityHidden(true)
+            let d = min(size.width, size.height)
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            let outer = CGRect(x: center.x - d * 0.42, y: center.y - d * 0.42, width: d * 0.84, height: d * 0.84)
+            let inner = CGRect(x: center.x - d * 0.18, y: center.y - d * 0.18, width: d * 0.36, height: d * 0.36)
+            context.stroke(Path(ellipseIn: outer), with: .color(ink.opacity(0.45)), lineWidth: 1)
+            context.stroke(Path(ellipseIn: inner), with: .color(accent), lineWidth: 1.5)
+            var crosshair = Path()
+            crosshair.move(to: CGPoint(x: center.x - d * 0.48, y: center.y))
+            crosshair.addLine(to: CGPoint(x: center.x - d * 0.24, y: center.y))
+            crosshair.move(to: CGPoint(x: center.x + d * 0.24, y: center.y))
+            crosshair.addLine(to: CGPoint(x: center.x + d * 0.48, y: center.y))
+            crosshair.move(to: CGPoint(x: center.x, y: center.y - d * 0.48))
+            crosshair.addLine(to: CGPoint(x: center.x, y: center.y - d * 0.24))
+            crosshair.move(to: CGPoint(x: center.x, y: center.y + d * 0.24))
+            crosshair.addLine(to: CGPoint(x: center.x, y: center.y + d * 0.48))
+            context.stroke(crosshair, with: .color(ink.opacity(0.6)), lineWidth: 0.9)
+        }
+        .accessibilityHidden(true)
     }
 }
 
-struct OrbitalArt: View {
-    var body: some View {
-        Canvas { context, size in
-            let unit = min(size.width, size.height) / 82
-            context.translateBy(x: size.width / 2, y: size.height / 2)
-            context.scaleBy(x: unit, y: unit)
-            for (x, y) in [(-37.0, -17.0), (25, -31), (11, 34), (-29, 22), (40, 4), (-11, -34)] {
-                context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 1.6, height: 1.6)), with: .color(.white))
-            }
-            context.rotate(by: .degrees(-32))
-            for (radius, color) in [(39.0, Color.cyan), (29, .white), (20, .purple)] {
-                let ring = CGRect(x: -radius, y: -radius * 0.72, width: radius * 2, height: radius * 1.44)
-                context.stroke(Path(ellipseIn: ring), with: .color(color.opacity(0.75)), lineWidth: 0.9)
-            }
-            context.fill(Path(ellipseIn: CGRect(x: 35, y: -4, width: 8, height: 8)), with: .color(.cyan))
-            context.fill(Path(ellipseIn: CGRect(x: -3, y: 18, width: 6, height: 6)), with: .color(.white))
-            context.fill(Path(ellipseIn: CGRect(x: -13, y: -13, width: 26, height: 26)),
-                         with: .linearGradient(Gradient(colors: [.white, .cyan, .indigo]),
-                                               startPoint: CGPoint(x: 2, y: -14), endPoint: CGPoint(x: 0, y: 11)))
-        }.accessibilityHidden(true)
-    }
-}
+/// Static monospace terminal prompt + Braille sparkline badge for Terminal Hub header.
+struct TerminalStatusBadge: View {
+    let isLive: Bool
+    let isActiveBurn: Bool
+    let daily: [DailyUsage]
+    let theme: AppTheme
 
-struct BloomArt: View {
+    private static let brailleScale = ["⣀", "⣄", "⣤", "⣦", "⣶", "⣷", "⣿"]
+
+    private var sparkline: String {
+        let values = daily.suffix(8).map(\.cost)
+        guard let maxVal = values.max(), maxVal > 0 else { return "⣀⣀⣤⣶⣤⣀" }
+        return values.map { val in
+            let idx = min(Self.brailleScale.count - 1, max(0, Int((val / maxVal) * Double(Self.brailleScale.count - 1))))
+            return Self.brailleScale[idx]
+        }.joined()
+    }
+
     var body: some View {
-        Canvas { context, size in
-            let unit = min(size.width, size.height) / 82
-            context.translateBy(x: size.width / 2, y: size.height / 2)
-            context.scaleBy(x: unit, y: unit)
-            let rose = Color(red: 0.88, green: 0.15, blue: 0.32)
-            let berry = Color(red: 0.52, green: 0.03, blue: 0.19)
-            for i in 0..<10 {
-                let petal = Path(ellipseIn: CGRect(x: -11, y: -39, width: 22, height: 41))
-                context.fill(petal, with: .linearGradient(
-                    Gradient(colors: [i.isMultiple(of: 2) ? .orange.opacity(0.42) : .pink.opacity(0.38),
-                                      rose.opacity(0.78), berry]),
-                    startPoint: CGPoint(x: 0, y: -39), endPoint: .zero))
-                context.rotate(by: .degrees(36))
-            }
-            context.fill(Path(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18)), with: .color(berry))
-            for _ in 0..<8 {
-                context.fill(Path(ellipseIn: CGRect(x: -1, y: -7, width: 2, height: 2)), with: .color(.yellow))
-                context.rotate(by: .degrees(45))
-            }
-        }.accessibilityHidden(true)
+        HStack(spacing: 10) {
+            Text(">_")
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .foregroundColor(theme.colors.secondary)
+            Text(sparkline)
+                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                .foregroundColor(theme.colors.accent)
+            Text(isActiveBurn ? "BURN" : (isLive ? "LIVE" : "IDLE"))
+                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundColor(isActiveBurn ? theme.costInk : theme.colors.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.black)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(theme.colors.secondary.opacity(0.45), lineWidth: 0.8)
+                )
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Terminal status: \(isActiveBurn ? "active burn" : (isLive ? "live" : "idle"))")
     }
 }

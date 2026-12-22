@@ -171,6 +171,12 @@ const server = createServer(async (req, res) => {
           "X-Tokmeter-Summary-Source",
           response.headers.get("X-Tokmeter-Summary-Source") || "live"
         );
+        if (path === "/api/summary") {
+          const refreshing = response.headers.get("X-Tokmeter-Refreshing");
+          if (refreshing !== null) {
+            res.setHeader("X-Tokmeter-Refreshing", refreshing);
+          }
+        }
         reply(200, "application/json", Buffer.concat(chunks));
         return;
       } finally {

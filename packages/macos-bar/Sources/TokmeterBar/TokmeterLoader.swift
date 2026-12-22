@@ -86,6 +86,7 @@ final class TokmeterLoader: ObservableObject {
     /// recently ISSUED one — whichever request was issued last always wins,
     /// regardless of which one's network round-trip finishes last.
     private var antigravityLiveGeneration = 0
+    private var agentsGenerationByScope: [String: Int] = [:]
     /// True while `tokmeter install-cron` is running. Drives the install
     /// button's spinner.
     @Published var isInstallingCron: Bool = false
@@ -100,20 +101,39 @@ final class TokmeterLoader: ObservableObject {
     @Published var isDaemonAlive: Bool = false
     /// Section names that failed or returned partial errors in the latest refresh.
     @Published var partialStaleSections: [String] = []
+    /// True while the daemon is refreshing daily history in the background (`X-Tokmeter-Refreshing`).
+    @Published var isRefreshingHistory: Bool = false
+    /// Epoch ms when the daemon's daily payload was last computed (`X-Tokmeter-Computed-At`).
+    @Published var dailyComputedAt: Double?
+    /// True when the daemon's latest daily refresh attempt failed (`X-Tokmeter-Refresh-Failed` or `"refresh"` partial error).
+    /// Non-destructive: cached `allDaily` / `recentDaily` remain displayed.
+    @Published var dailyRefreshFailed: Bool = false
+    /// Attested agent / subagent mission payload (`BarSnapshotResponse.agents` or `/api/agents`).
+    @Published var agentMission: AgentMissionPayload?
+    /// Attested agent / subagent mission payload for the `"recent"` multi-day tail.
+    @Published var recentAgentMission: AgentMissionPayload?
 
-    private let client = DaemonClient.shared
+    private let client: DaemonClient
     private let pollingEnabled: Bool
+    var isPollingEnabled: Bool { pollingEnabled }
     private var timer: Timer?
     /// Fast, lightweight poll for JUST the menubar color signal. The full
     /// refresh can be minutes (user-configurable, e.g. 300s) which is far too
     /// slow for a "live" context-fill color, so this ticks every few seconds
     /// and updates only the cheap color inputs (a warm /api/quick read + the
-    /// local block cache). Runs only while a fast-changing source is selected.
+    /// local block cache). Runs only while a fast-changing source is selected,
+    /// the daemon is alive, and the system is awake.
     private var colorTimer: Timer?
     private static let colorPollSeconds: TimeInterval = 5
     private var fetchInFlight: Bool = false
+    private var isSystemAsleep: Bool = false
     private var cancellables: Set<AnyCancellable> = []
+    private var initialLoadTask: Task<Void, Never>?
     private var recoveryTask: Task<Void, Never>?
+    private var dailyRefreshFollowUpTask: Task<Void, Never>?
+    var dailyRefreshFollowUpCount = 0
+    static let maxDailyRefreshFollowUps = 10
+    static var dailyRefreshFollowUpDelay: TimeInterval = 2.0
     var recoveryAttempts = 0
     @Published var lastSuccessfulFetchAt: Date?
     var eventStream: DaemonEventStream?
@@ -174,6 +194,26 @@ final class TokmeterLoader: ObservableObject {
         recoveryAttempts = 0
     }
 
+    func scheduleDailyRefreshFollowUp() {
+        guard dailyRefreshFollowUpTask == nil,
+              !isSystemAsleep,
+              dailyRefreshFollowUpCount < Self.maxDailyRefreshFollowUps else { return }
+        dailyRefreshFollowUpCount += 1
+        let delay = Self.dailyRefreshFollowUpDelay
+        dailyRefreshFollowUpTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.dailyRefreshFollowUpTask = nil
+            await self.reloadAfterChange()
+        }
+    }
+
+    func cancelDailyRefreshFollowUp() {
+        dailyRefreshFollowUpTask?.cancel()
+        dailyRefreshFollowUpTask = nil
+        dailyRefreshFollowUpCount = 0
+    }
+
     /// Coarse lifecycle phase for the daemon, so the UI can be honest instead of
     /// showing a "WARMING" skeleton while the daemon is actually down. `warming`
     /// means a start is genuinely in flight; `offline` means it's unreachable and
@@ -209,7 +249,8 @@ final class TokmeterLoader: ObservableObject {
         return .offline
     }
 
-    init(startPolling: Bool = true) {
+    init(client: DaemonClient = .shared, startPolling: Bool = true) {
+        self.client = client
         self.pollingEnabled = startPolling
         guard startPolling else { return }
         let stream = DaemonEventStream { [weak self] _ in
@@ -217,7 +258,9 @@ final class TokmeterLoader: ObservableObject {
         }
         self.eventStream = stream
         stream.start()
-        Task { await loadData() }
+        initialLoadTask = Task { [weak self] in
+            await self?.loadData()
+        }
         let initial = HubConfigStore.shared.config.bar.refreshSeconds
         restartTimer(interval: TimeInterval(initial))
         HubConfigStore.shared.$config
@@ -227,7 +270,14 @@ final class TokmeterLoader: ObservableObject {
                 self?.restartTimer(interval: TimeInterval(interval))
             }
             .store(in: &cancellables)
-        startColorTimer()
+        HubConfigStore.shared.$config
+            .map(\.colorSource)
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.syncColorTimer()
+            }
+            .store(in: &cancellables)
+        syncColorTimer()
         // Today's figures roll over only when something reloads; at a
         // 5-minute-plus refresh the hero kept yesterday's numbers well past
         // midnight, and a Mac waking from sleep waited a full interval.
@@ -238,11 +288,16 @@ final class TokmeterLoader: ObservableObject {
                 Task { await self?.reloadAfterChange() }
             }
             .store(in: &cancellables)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.handleSystemSleep()
+            }
+            .store(in: &cancellables)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.eventStream?.reconnectNow()
-                Task { await self?.reloadAfterChange() }
+                self?.handleSystemWake()
             }
             .store(in: &cancellables)
     }
@@ -250,20 +305,62 @@ final class TokmeterLoader: ObservableObject {
     func applyToday(from daily: [DailyData], now: Date = Date()) {
         let todayKey = LocalDay.todayKey(now)
         let today = daily.first { $0.date == todayKey }
-        todayCost = today?.cost ?? 0
-        todayTokens = today?.totalTokens ?? 0
-        todayInputTokens = today?.inputTokens ?? 0
-        todayOutputTokens = today?.outputTokens ?? 0
-        todayCachedTokens = (today?.cacheReadTokens ?? 0) + (today?.cacheWriteTokens ?? 0)
+        let cost = today?.cost ?? 0
+        let tokens = today?.totalTokens ?? 0
+        let input = today?.inputTokens ?? 0
+        let output = today?.outputTokens ?? 0
+        let cached = (today?.cacheReadTokens ?? 0) + (today?.cacheWriteTokens ?? 0)
+        if todayCost != cost { todayCost = cost }
+        if todayTokens != tokens { todayTokens = tokens }
+        if todayInputTokens != input { todayInputTokens = input }
+        if todayOutputTokens != output { todayOutputTokens = output }
+        if todayCachedTokens != cached { todayCachedTokens = cached }
     }
 
-    private func startColorTimer() {
-        colorTimer?.invalidate()
-        colorTimer = Timer.scheduledTimer(
+    private var shouldRunColorTimer: Bool {
+        let source = HubConfigStore.shared.config.colorSource
+        return pollingEnabled && !isSystemAsleep && isDaemonAlive && (source == .context || source == .block)
+    }
+
+    func syncColorTimer() {
+        guard shouldRunColorTimer else {
+            colorTimer?.invalidate()
+            colorTimer = nil
+            return
+        }
+        guard colorTimer == nil else { return }
+        let t = Timer.scheduledTimer(
             withTimeInterval: Self.colorPollSeconds, repeats: true
         ) { [weak self] _ in
             guard let loader = self else { return }
             Task { @MainActor in await loader.refreshColorSignals() }
+        }
+        t.tolerance = 2
+        colorTimer = t
+    }
+
+    private func handleSystemSleep() {
+        isSystemAsleep = true
+        timer?.invalidate()
+        timer = nil
+        colorTimer?.invalidate()
+        colorTimer = nil
+        cancelRecoveryRetry()
+        cancelDailyRefreshFollowUp()
+        eventStream?.stop()
+    }
+
+    private func handleSystemWake() {
+        isSystemAsleep = false
+        dailyRefreshFollowUpCount = 0
+        if pollingEnabled {
+            let interval = HubConfigStore.shared.config.bar.refreshSeconds
+            restartTimer(interval: TimeInterval(interval))
+            syncColorTimer()
+            eventStream?.reconnectNow()
+            Task { [weak self] in
+                await self?.reloadAfterChange()
+            }
         }
     }
 
@@ -271,23 +368,22 @@ final class TokmeterLoader: ObservableObject {
     /// unless a fast-changing source (context/block) is selected.
     @MainActor
     func refreshColorSignals() async {
+        guard !isSystemAsleep else { return }
         switch HubConfigStore.shared.config.colorSource {
         case .context:
             // On a failed fetch, clear rather than keep a stale reading — a
             // wrong-but-confident color is worse than a brief neutral tint. A
             // successful fetch with no live session also (correctly) clears it.
-            if let quick = try? await client.fetchQuick() {
-                self.liveContextFillPct = quick.liveContextFillPct
-            } else {
-                self.liveContextFillPct = nil
+            let next: Double? = (try? await client.fetchQuick())?.liveContextFillPct
+            if self.liveContextFillPct != next {
+                self.liveContextFillPct = next
             }
         case .block:
             // Same live daemon round-trip as .context, same clear-on-failure
             // rule — a stale % surviving a daemon restart would be a "live" lie.
-            if let quick = try? await client.fetchQuick() {
-                self.blockPct = quick.blockElapsedPct
-            } else {
-                self.blockPct = nil
+            let next: Double? = (try? await client.fetchQuick())?.blockElapsedPct
+            if self.blockPct != next {
+                self.blockPct = next
             }
         case .budget, .off:
             break  // budget uses today's cost (full-refresh cadence); off = no poll
@@ -296,18 +392,32 @@ final class TokmeterLoader: ObservableObject {
 
     private func restartTimer(interval: TimeInterval) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        guard pollingEnabled, !isSystemAsleep else {
+            timer = nil
+            return
+        }
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let loader = self else { return }
             Task { @MainActor in
                 await loader.loadData()
             }
         }
+        t.tolerance = 2
+        timer = t
     }
 
     deinit {
         timer?.invalidate()
+        timer = nil
         colorTimer?.invalidate()
+        colorTimer = nil
+        initialLoadTask?.cancel()
+        initialLoadTask = nil
         recoveryTask?.cancel()
+        recoveryTask = nil
+        dailyRefreshFollowUpTask?.cancel()
+        dailyRefreshFollowUpTask = nil
+        cancellables.removeAll()
         let stream = eventStream
         Task { @MainActor in
             stream?.stop()
@@ -326,27 +436,28 @@ final class TokmeterLoader: ObservableObject {
     func userRefresh() async {
         nextDaemonStartAllowedAt = .distantPast
         daemonStartError = nil
-        await reloadAfterChange()
+        cancelDailyRefreshFollowUp()
+        await reloadAfterChange(showLoading: true)
     }
 
     /// Reload after a mutation: runs now, or right after the in-flight pass.
-    func reloadAfterChange() async {
+    func reloadAfterChange(showLoading: Bool = false) async {
         if fetchInFlight {
             reloadPending = true
             return
         }
-        await loadData()
+        await loadData(showLoading: showLoading)
     }
 
-    func loadData() async {
+    func loadData(showLoading: Bool = false) async {
         if fetchInFlight { return }
         repeat {
             reloadPending = false
-            await loadDataPass()
+            await loadDataPass(showLoading: showLoading)
         } while reloadPending
     }
 
-    private func loadDataPass() async {
+    private func loadDataPass(showLoading: Bool = false) async {
         fetchInFlight = true
         // The 30s poll re-renders the whole Hub. Apply the fetched @Published
         // values inside a non-animating transaction so the refresh is an instant
@@ -356,9 +467,14 @@ final class TokmeterLoader: ObservableObject {
         // and trips "more Update Constraints passes than there are views".
         var noAnim = Transaction()
         noAnim.disablesAnimations = true
-        isLoading = true
+        let toggledLoading = showLoading || !hasFreshData
+        if toggledLoading && !isLoading {
+            isLoading = true
+        }
         defer {
-            isLoading = false
+            if toggledLoading && isLoading {
+                isLoading = false
+            }
             fetchInFlight = false
         }
 
@@ -375,24 +491,30 @@ final class TokmeterLoader: ObservableObject {
             let quick = try await client.fetchQuick()
             withTransaction(noAnim) {
                 if quick.ready || !self.hasFreshData {
-                    self.stats = quick.stats
-                    self.totalCost = quick.stats.totalCost
-                    self.totalTokens = quick.stats.totalTokens
+                    if self.stats != quick.stats { self.stats = quick.stats }
+                    if self.totalCost != quick.stats.totalCost { self.totalCost = quick.stats.totalCost }
+                    if self.totalTokens != quick.stats.totalTokens { self.totalTokens = quick.stats.totalTokens }
                 }
-                self.liveContextFillPct = quick.liveContextFillPct
-                self.blockPct = quick.blockElapsedPct
-                self.isWarming = !quick.ready
-                self.lastError = nil
+                if self.liveContextFillPct != quick.liveContextFillPct {
+                    self.liveContextFillPct = quick.liveContextFillPct
+                }
+                if self.blockPct != quick.blockElapsedPct {
+                    self.blockPct = quick.blockElapsedPct
+                }
+                let warming = !quick.ready
+                if self.isWarming != warming { self.isWarming = warming }
+                if self.lastError != nil { self.lastError = nil }
                 // HTTP answered, so the daemon is up whatever the pidfile says.
-                self.isDaemonAlive = true
+                if !self.isDaemonAlive { self.isDaemonAlive = true }
                 self.daemonStartAttempts = 0
                 self.nextDaemonStartAllowedAt = .distantPast
-                self.daemonStartError = nil
-                self.needsNodeSetup = false
-                if quick.ready {
+                if self.daemonStartError != nil { self.daemonStartError = nil }
+                if self.needsNodeSetup { self.needsNodeSetup = false }
+                if quick.ready && !self.hasFreshData {
                     self.hasFreshData = true
                 }
             }
+            syncColorTimer()
         } catch DaemonError.daemonNotRunning {
             // Daemon is offline. We NEVER spawn a per-fetch CLI scan here —
             // each `tokmeter stats --json` cold-reads the whole history into
@@ -400,6 +522,7 @@ final class TokmeterLoader: ObservableObject {
             // Instead we start the singleton daemon once (debounced) and show
             // the warming skeleton; the next poll tick reads from HTTP.
             await handleDaemonOffline()
+            syncColorTimer()
             if needsNodeSetup {
                 cancelRecoveryRetry()
             } else {
@@ -411,6 +534,7 @@ final class TokmeterLoader: ObservableObject {
             // repaired by launching another copy. Keep the actual failure
             // visible and retry the read quickly for transient socket errors.
             recordConnectionFailure(error)
+            syncColorTimer()
             if case DaemonError.versionMismatch = error {
                 cancelRecoveryRetry()
             } else {
@@ -431,28 +555,46 @@ final class TokmeterLoader: ObservableObject {
         let antigravityLiveIssuedAsGeneration = antigravityLiveGeneration
         do {
             let snapshot = try await client.fetchBarSnapshot()
-            applySnapshot(
+            let prevComputedAt = self.dailyComputedAt
+            let changed = applySnapshot(
                 snapshot,
                 antigravityLiveIssuedAsGeneration: antigravityLiveIssuedAsGeneration,
+                dailyRefreshFailed: false,
                 noAnim: noAnim
             )
-            lastSuccessfulFetchAt = Date()
-            if snapshot.refreshing == true || !partialStaleSections.isEmpty {
-                scheduleRecoveryRetry()
-            } else {
+            if self.lastSuccessfulFetchAt == nil || changed || snapshot.computedAt != prevComputedAt {
+                lastSuccessfulFetchAt = Date()
+            }
+            if isRefreshingHistory {
                 cancelRecoveryRetry()
+                scheduleDailyRefreshFollowUp()
+            } else {
+                cancelDailyRefreshFollowUp()
+                if !partialStaleSections.isEmpty {
+                    scheduleRecoveryRetry()
+                } else {
+                    cancelRecoveryRetry()
+                }
             }
         } catch DaemonError.httpError(404) {
             // Legacy daemons predating /api/bar-snapshot fall back cleanly.
-            await loadPhase2Legacy(
+            let changed = await loadPhase2Legacy(
                 antigravityLiveIssuedAsGeneration: antigravityLiveIssuedAsGeneration,
                 noAnim: noAnim
             )
-            lastSuccessfulFetchAt = Date()
-            if !partialStaleSections.isEmpty {
-                scheduleRecoveryRetry()
-            } else {
+            if self.lastSuccessfulFetchAt == nil || changed {
+                lastSuccessfulFetchAt = Date()
+            }
+            if isRefreshingHistory {
                 cancelRecoveryRetry()
+                scheduleDailyRefreshFollowUp()
+            } else {
+                cancelDailyRefreshFollowUp()
+                if !partialStaleSections.isEmpty {
+                    scheduleRecoveryRetry()
+                } else {
+                    cancelRecoveryRetry()
+                }
             }
         } catch {
             withTransaction(noAnim) {
@@ -462,12 +604,18 @@ final class TokmeterLoader: ObservableObject {
         }
     }
 
+    @discardableResult
     private func applySnapshot(
         _ snapshot: BarSnapshotResponse,
         antigravityLiveIssuedAsGeneration: Int,
+        dailyRefreshFailed: Bool,
         noAnim: Transaction
-    ) {
+    ) -> Bool {
+        var didChange = false
         var stale = snapshot.partialErrors ?? []
+        if dailyRefreshFailed && !stale.contains("refresh") {
+            stale.append("refresh")
+        }
         func noteNil(_ name: String, _ value: Any?) {
             if value == nil && !stale.contains(name) { stale.append(name) }
         }
@@ -481,53 +629,91 @@ final class TokmeterLoader: ObservableObject {
             if let daily = snapshot.daily {
                 self.applyToday(from: daily)
                 let mapped = daily.map { DailyUsage(date: $0.date, tokens: $0.totalTokens, cost: $0.cost) }
-                self.allDaily = mapped
-                self.recentDaily = Array(mapped.suffix(7))
+                if self.allDaily != mapped { self.allDaily = mapped; didChange = true }
+                let recent = Array(mapped.suffix(7))
+                if self.recentDaily != recent { self.recentDaily = recent; didChange = true }
             }
             if let models = snapshot.models {
-                self.topModels = models.map(Self.toUsage)
+                let mapped = models.map(Self.toUsage)
+                if self.topModels != mapped { self.topModels = mapped; didChange = true }
             }
             if let todayMs = snapshot.todayModels {
-                self.todayModels = todayMs.map(Self.toUsage)
+                let mapped = todayMs.map(Self.toUsage)
+                if self.todayModels != mapped { self.todayModels = mapped; didChange = true }
             }
-            if let projects = snapshot.todayProjects { self.todayProjects = projects }
-            if let sessionsList = snapshot.sessions {
+            if let projects = snapshot.todayProjects, self.todayProjects != projects {
+                self.todayProjects = projects
+                didChange = true
+            }
+            if let sessionsList = snapshot.sessions, self.sessions != sessionsList {
                 self.sessions = sessionsList
+                didChange = true
             }
-            if let pricing = snapshot.pricingStatus {
+            if let pricing = snapshot.pricingStatus, self.pricingMtime != pricing.registryMtime {
                 self.pricingMtime = pricing.registryMtime
+                didChange = true
             }
-            if let cron = snapshot.cronStatus {
+            if let cron = snapshot.cronStatus, self.cronStatus != cron {
                 self.cronStatus = cron
+                didChange = true
             }
-            if let health = snapshot.health {
+            if let health = snapshot.health, self.healthStatus != health {
                 self.healthStatus = health
+                didChange = true
             }
-            if let anomalies = snapshot.anomalies {
+            if let anomalies = snapshot.anomalies, self.pricingAnomalies != anomalies {
                 self.pricingAnomalies = anomalies
+                didChange = true
             }
-            if let signals = snapshot.statbarSignals {
+            if let signals = snapshot.statbarSignals, self.statbarSignals != signals {
                 self.statbarSignals = signals
+                didChange = true
             }
-            if let crossTool = snapshot.crossTool {
+            if let crossTool = snapshot.crossTool, self.crossToolComparison != crossTool {
                 self.crossToolComparison = crossTool
+                didChange = true
             }
             if let quota = snapshot.quota, quota.windows != self.quotaWindows {
                 self.quotaWindows = quota.windows
+                didChange = true
             }
             if let antigravityLive = snapshot.antigravityLive,
-               antigravityLiveIssuedAsGeneration == antigravityLiveGeneration {
+               antigravityLiveIssuedAsGeneration == antigravityLiveGeneration,
+               self.antigravityLive != antigravityLive {
                 self.antigravityLive = antigravityLive
+                didChange = true
             }
-            self.partialStaleSections = stale
+            if let agents = snapshot.agents, self.agentMission != agents {
+                self.agentMission = agents
+                didChange = true
+            }
+            let refreshing = snapshot.refreshing ?? false
+            if self.isRefreshingHistory != refreshing {
+                self.isRefreshingHistory = refreshing
+                didChange = true
+            }
+            if let computedAt = snapshot.computedAt, self.dailyComputedAt != computedAt {
+                self.dailyComputedAt = computedAt
+                didChange = true
+            }
+            let refreshFailed = dailyRefreshFailed || stale.contains("refresh")
+            if self.dailyRefreshFailed != refreshFailed {
+                self.dailyRefreshFailed = refreshFailed
+                didChange = true
+            }
+            if self.partialStaleSections != stale {
+                self.partialStaleSections = stale
+                didChange = true
+            }
         }
+        return didChange
     }
 
     private func loadPhase2Legacy(
         antigravityLiveIssuedAsGeneration: Int,
         noAnim: Transaction
-    ) async {
-        async let dailyTask = fetchDailySafe()
+    ) async -> Bool {
+        async let dailyTask = fetchDailyWithMetadataSafe()
         async let modelsTask = fetchModelsSafe()
         async let todayModelsTask = fetchTodayModelsSafe()
         async let sessionsTask = fetchSessionsSafe()
@@ -540,9 +726,10 @@ final class TokmeterLoader: ObservableObject {
         async let crossToolTask = fetchCrossToolSafe()
         async let quotaTask = try? client.fetchQuota()
         async let antigravityLiveTask = fetchAntigravityLiveSafe()
+        async let agentsTask = fetchAgentsSafe()
 
         let (
-            dailyResult,
+            dailyMetaResult,
             modelsResult,
             todayModelsResult,
             sessionsResult,
@@ -554,15 +741,16 @@ final class TokmeterLoader: ObservableObject {
             signalsResult,
             crossToolResult,
             quotaResult,
-            antigravityLiveResult
+            antigravityLiveResult,
+            agentsResult
         ) = await (
             dailyTask, modelsTask, todayModelsTask, sessionsTask, todayProjectsTask, pricingStatusTask,
             cronStatusTask, healthTask, anomaliesTask, signalsTask, crossToolTask, quotaTask,
-            antigravityLiveTask
+            antigravityLiveTask, agentsTask
         )
 
         let snapshot = BarSnapshotResponse(
-            daily: dailyResult,
+            daily: dailyMetaResult?.days,
             models: modelsResult,
             todayModels: todayModelsResult,
             sessions: sessionsResult,
@@ -575,23 +763,54 @@ final class TokmeterLoader: ObservableObject {
             crossTool: crossToolResult,
             quota: quotaResult,
             antigravityLive: antigravityLiveResult,
+            agents: agentsResult,
             partialErrors: nil,
-            refreshing: false,
-            computedAt: nil
+            refreshing: dailyMetaResult?.refreshing ?? false,
+            computedAt: dailyMetaResult?.computedAt
         )
-        applySnapshot(
+        return applySnapshot(
             snapshot,
             antigravityLiveIssuedAsGeneration: antigravityLiveIssuedAsGeneration,
+            dailyRefreshFailed: dailyMetaResult?.refreshFailed ?? false,
             noAnim: noAnim
         )
+    }
+
+    func fetchAgents(scope: String) async {
+        _ = await fetchAgentsPayload(scope: scope)
+    }
+
+    func fetchAgentsPayload(scope: String) async -> AgentMissionPayload? {
+        guard pollingEnabled else {
+            return scope == "recent" ? (recentAgentMission ?? agentMission) : agentMission
+        }
+        guard isDaemonAlive else { return nil }
+        let generation = (agentsGenerationByScope[scope] ?? 0) + 1
+        agentsGenerationByScope[scope] = generation
+        guard let payload = try? await client.fetchAgents(scope: scope),
+              agentsGenerationByScope[scope] == generation else { return nil }
+        var noAnim = Transaction()
+        noAnim.disablesAnimations = true
+        withTransaction(noAnim) {
+            if scope == "recent" {
+                if self.recentAgentMission != payload { self.recentAgentMission = payload }
+            } else {
+                if self.agentMission != payload { self.agentMission = payload }
+            }
+        }
+        return payload
     }
 
     private func fetchCrossToolSafe() async -> CrossToolComparison? {
         try? await client.fetchCrossToolComparison()
     }
 
-    private func fetchDailySafe() async -> [DailyData]? {
-        try? await client.fetchDaily()
+    private func fetchDailyWithMetadataSafe() async -> DailyFetchResult? {
+        try? await client.fetchDailyWithMetadata()
+    }
+
+    private func fetchAgentsSafe() async -> AgentMissionPayload? {
+        try? await client.fetchAgents(scope: "today")
     }
 
     private func fetchPricingStatusSafe() async -> PricingStatus? {
