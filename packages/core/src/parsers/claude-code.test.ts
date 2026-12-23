@@ -17,10 +17,18 @@
  * clearRecordCache() — it unlinks the user's real ~/.cache/tokmeter cache.
  */
 
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeCodeParser, dedupAcrossFiles } from "./claude-code.js";
 import { peekCachedRecords } from "./utils.js";
 
@@ -82,6 +90,28 @@ const turnB = [assistantLine("B", "2026-09-18T10:01:00.000Z", [{ type: "text" }]
 const turnC = [assistantLine("C", "2026-09-18T10:02:00.000Z", [{ type: "text" }], usage(42))];
 
 describe("ClaudeCodeParser — one record per API response", () => {
+  it("accepts a transcript family larger than the JS argument limit", async () => {
+    const parser = new ClaudeCodeParser();
+    const row = {
+      provider: "claude-code" as const,
+      apiCallId: "repeated",
+      timestamp: Date.now(),
+      model: "m",
+      project: "p",
+      inputTokens: 1,
+      outputTokens: 2,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+    };
+    vi.spyOn(parser, "scanStreaming").mockImplementation(async (_home, _opts, onFile) => {
+      await onFile(new Array(150000).fill(row));
+    });
+    const data = await parser.scan(home);
+    expect(data.length).toBeGreaterThan(0);
+    expect(data[0]?.inputTokens).toBe(1);
+  });
   it("folds the per-content-block lines of a turn into a single record", async () => {
     writeFileSync(file, `${[...turnA, ...turnB, ...turnC].join("\n")}\n`);
     const records = await new ClaudeCodeParser().scan(home);
@@ -341,6 +371,80 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     expect(records.map((r) => r.outputTokens)).toEqual([100, 200]);
   });
 
+  it("replays a malformed usage warning on warm scans instead of caching a partial read", async () => {
+    writeFileSync(
+      file,
+      `${[
+        assistantLine("M1", "2026-10-21T10:00:00.000Z", [{ type: "text" }], usage(100)),
+        '{"type":"assistant","message":{"usage":',
+      ].join("\n")}\n`
+    );
+    const parser = new ClaudeCodeParser();
+    for (let pass = 0; pass < 2; pass++) {
+      const warnings: string[] = [];
+      expect(
+        await parser.scan(home, { onWarning: (message) => warnings.push(message) })
+      ).toHaveLength(1);
+      expect(warnings.some((message) => /malformed.*carrying usage/.test(message))).toBe(true);
+      expect(peekCachedRecords(file, home)).toBeNull();
+    }
+    vi.resetModules();
+    const { ClaudeCodeParser: RestartedClaudeCodeParser } = await import("./claude-code.js");
+    const restartedWarnings: string[] = [];
+    expect(
+      await new RestartedClaudeCodeParser().scan(home, {
+        onWarning: (message) => restartedWarnings.push(message),
+      })
+    ).toHaveLength(1);
+    expect(restartedWarnings.some((message) => /malformed.*carrying usage/.test(message))).toBe(
+      true
+    );
+  });
+
+  it("replays an unrecoverable oversized assistant warning on warm scans", async () => {
+    const padding = "x".repeat(5 * 1024 * 1024);
+    writeFileSync(
+      file,
+      `{"type":"assistant","message":{"content":"${padding}","usage":{"output_tokens":9},"padding":"${padding}"}}\n`
+    );
+    const parser = new ClaudeCodeParser();
+    for (let pass = 0; pass < 2; pass++) {
+      const warnings: string[] = [];
+      expect(await parser.scan(home, { onWarning: (message) => warnings.push(message) })).toEqual(
+        []
+      );
+      expect(
+        warnings.some((message) => /assistant line.*without recoverable usage/.test(message))
+      ).toBe(true);
+      expect(peekCachedRecords(file, home)).toBeNull();
+    }
+  }, 30_000);
+
+  it("fully reparses a larger same-inode rewrite instead of treating it as append", async () => {
+    const originalTime = new Date("2026-10-21T10:00:00.000Z");
+    writeFileSync(
+      file,
+      `${assistantLine("OLD", originalTime.toISOString(), [{ type: "text" }], usage(100))}\n`
+    );
+    utimesSync(file, originalTime, originalTime);
+    const inode = statSync(file).ino;
+    const parser = new ClaudeCodeParser();
+    expect((await parser.scan(home)).map((record) => record.apiCallId)).toEqual(["msg_OLD"]);
+    writeFileSync(
+      file,
+      `${[
+        assistantLine("NEW1", "2026-10-21T10:01:00.000Z", [{ type: "text" }], usage(200)),
+        assistantLine("NEW2", "2026-10-21T10:02:00.000Z", [{ type: "text" }], usage(300)),
+      ].join("\n")}\n`
+    );
+    utimesSync(file, originalTime, originalTime);
+    expect(statSync(file).ino).toBe(inode);
+    expect((await parser.scan(home)).map((record) => record.apiCallId)).toEqual([
+      "msg_NEW1",
+      "msg_NEW2",
+    ]);
+  });
+
   it("captures verbatim msg.cwd for hyphenated repos and leaves cwd undefined when absent", async () => {
     const hyphenDir = join(home, ".claude", "projects", "-tmp-work-my-hyphen-repo");
     mkdirSync(hyphenDir, { recursive: true });
@@ -485,5 +589,395 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     expect(deduped[0]?.cost).toBeCloseTo(0.75, 6);
     expect(deduped[0]?.usage?.cost).toBe("direct");
     expect(deduped[0]?.toolCalls).toEqual(["Read", "Bash"]);
+  });
+
+  it("attributes main sessions and subagent .meta.json metadata without fabrication", async () => {
+    writeFileSync(
+      file,
+      `${assistantLine("MAIN", "2026-10-29T08:38:49.770Z", [{ type: "text" }], usage(500))}\n`
+    );
+    const sub = join(dir, "sess-1", "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(
+      join(sub, "agent-a60a.meta.json"),
+      JSON.stringify({
+        agentName: "Researcher",
+        agentType: "Explore",
+        teamName: "mission-alpha",
+      })
+    );
+    writeFileSync(
+      join(sub, "agent-a60a.jsonl"),
+      `${assistantLine("SUB1", "2026-10-29T08:39:08.070Z", [{ type: "text" }], usage(300))}\n`
+    );
+    writeFileSync(
+      join(sub, "agent-nometa.jsonl"),
+      `${assistantLine("SUB2", "2026-10-29T08:39:18.070Z", [{ type: "text" }], usage(200))}\n`
+    );
+
+    const records = await new ClaudeCodeParser().scan(home);
+    const main = records.find((r) => r.apiCallId === "msg_MAIN");
+    const sub1 = records.find((r) => r.apiCallId === "msg_SUB1");
+    const sub2 = records.find((r) => r.apiCallId === "msg_SUB2");
+
+    expect(main).toMatchObject({
+      agentId: "sess-1",
+    });
+    expect(main?.isSubagent).toBeUndefined();
+    expect(main?.parentAgentId).toBeUndefined();
+    expect(main?.agentName).toBeUndefined();
+
+    expect(sub1).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-a60a",
+      parentAgentId: "sess-1",
+      agentName: "Researcher",
+      agentRole: "Explore",
+      agentGroup: "mission-alpha",
+    });
+
+    expect(sub2).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-nometa",
+      parentAgentId: "sess-1",
+    });
+    expect(sub2?.agentName).toBeUndefined();
+    expect(sub2?.agentRole).toBeUndefined();
+    expect(sub2?.agentGroup).toBeUndefined();
+  });
+
+  it("enforces non-subagent root precedence in dedupAcrossFiles regardless of arrival order or timestamp", () => {
+    const subRecord = {
+      timestamp: 1000,
+      provider: "claude-code" as const,
+      model: "claude-sonnet-4-5",
+      project: "app",
+      inputTokens: 10,
+      outputTokens: 120,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+      apiCallId: "msg_shared",
+      isSubagent: true,
+      agentId: "agent-sub",
+      parentAgentId: "sess-1",
+      agentName: "SubName",
+      agentRole: "Explore",
+      agentGroup: "team-a",
+    };
+    const rootRecord = {
+      timestamp: 2000,
+      provider: "claude-code" as const,
+      model: "claude-sonnet-4-5",
+      project: "app",
+      inputTokens: 10,
+      outputTokens: 50,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      reasoningTokens: 0,
+      cost: 0,
+      apiCallId: "msg_shared",
+      agentId: "sess-1",
+    };
+
+    const deduped = dedupAcrossFiles([subRecord, rootRecord]);
+    expect(deduped).toHaveLength(1);
+    expect(deduped[0]?.isSubagent).toBeUndefined();
+    expect(deduped[0]?.agentId).toBe("sess-1");
+    expect(deduped[0]?.parentAgentId).toBeUndefined();
+    expect(deduped[0]?.agentName).toBeUndefined();
+    expect(deduped[0]?.agentRole).toBeUndefined();
+    expect(deduped[0]?.agentGroup).toBeUndefined();
+    expect(deduped[0]?.outputTokens).toBe(120);
+  });
+
+  it("refreshes subagent attribution on cache hit when .meta.json arrives or updates later", async () => {
+    const sub = join(dir, "sess-meta-refresh", "subagents");
+    mkdirSync(sub, { recursive: true });
+    const subFile = join(sub, "agent-late.jsonl");
+    const metaFile = join(sub, "agent-late.meta.json");
+    writeFileSync(
+      subFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-10-29T09:00:00.000Z",
+        costUSD: 0.42,
+        message: {
+          id: "msg_LATE1",
+          model: "claude-sonnet-4-5",
+          usage: usage(321),
+          content: [{ type: "text" }],
+        },
+      })}\n`
+    );
+
+    const parser = new ClaudeCodeParser();
+    const first = await parser.scan(home);
+    const firstRec = first.find((r) => r.apiCallId === "msg_LATE1");
+    expect(firstRec).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-late",
+      parentAgentId: "sess-meta-refresh",
+      outputTokens: 321,
+      cost: 0.42,
+    });
+    expect(firstRec?.agentName).toBeUndefined();
+    expect(firstRec?.agentRole).toBeUndefined();
+    expect(firstRec?.agentGroup).toBeUndefined();
+
+    // Write .meta.json with a newer mtime than the cached .jsonl.
+    writeFileSync(
+      metaFile,
+      JSON.stringify({
+        agentName: "LateScout",
+        agentType: "Explore",
+        teamName: "team-late",
+      })
+    );
+    const future = new Date(Date.now() + 5000);
+    utimesSync(metaFile, future, future);
+
+    const second = await parser.scan(home);
+    const secondRec = second.find((r) => r.apiCallId === "msg_LATE1");
+    expect(secondRec).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-late",
+      parentAgentId: "sess-meta-refresh",
+      agentName: "LateScout",
+      agentRole: "Explore",
+      agentGroup: "team-late",
+      outputTokens: 321,
+      cost: 0.42,
+    });
+    expect(peekCachedRecords(subFile, home)?.[0]).toMatchObject({
+      agentName: "LateScout",
+      agentRole: "Explore",
+      agentGroup: "team-late",
+      outputTokens: 321,
+      cost: 0.42,
+    });
+
+    // Updating .meta.json again with a newer mtime updates attribution without altering usage.
+    writeFileSync(
+      metaFile,
+      JSON.stringify({
+        agentName: "RenamedScout",
+        agentType: "verifier",
+        teamName: "team-renamed",
+      })
+    );
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(metaFile, later, later);
+
+    const third = await parser.scan(home);
+    const thirdRec = third.find((r) => r.apiCallId === "msg_LATE1");
+    expect(thirdRec).toMatchObject({
+      agentName: "RenamedScout",
+      agentRole: "verifier",
+      agentGroup: "team-renamed",
+      outputTokens: 321,
+      cost: 0.42,
+    });
+    expect(peekCachedRecords(subFile, home)?.[0]).toMatchObject({
+      agentName: "RenamedScout",
+      agentRole: "verifier",
+      agentGroup: "team-renamed",
+      outputTokens: 321,
+      cost: 0.42,
+    });
+
+    // Clearing optional fields in .meta.json clears stale attribution cleanly.
+    writeFileSync(metaFile, JSON.stringify({ agentType: "Explore" }));
+    const cleared = new Date(Date.now() + 15_000);
+    utimesSync(metaFile, cleared, cleared);
+
+    const fourth = await parser.scan(home);
+    const fourthRec = fourth.find((r) => r.apiCallId === "msg_LATE1");
+    expect(fourthRec?.agentRole).toBe("Explore");
+    expect(fourthRec?.agentName).toBeUndefined();
+    expect(fourthRec?.agentGroup).toBeUndefined();
+    expect(peekCachedRecords(subFile, home)?.[0]?.agentName).toBeUndefined();
+    expect(peekCachedRecords(subFile, home)?.[0]?.agentGroup).toBeUndefined();
+
+    // Deleting .meta.json clears sidecar attribution while preserving stem agentId & usage.
+    rmSync(metaFile);
+    const fifth = await parser.scan(home);
+    const fifthRec = fifth.find((r) => r.apiCallId === "msg_LATE1");
+    expect(fifthRec?.agentId).toBe("agent-late");
+    expect(fifthRec?.parentAgentId).toBe("sess-meta-refresh");
+    expect(fifthRec?.agentName).toBeUndefined();
+    expect(fifthRec?.agentRole).toBeUndefined();
+    expect(fifthRec?.agentGroup).toBeUndefined();
+    expect(fifthRec?.outputTokens).toBe(321);
+  });
+
+  it("links flat spawnDepth:2 sub-sub-agents, nested subagents (depth 6), and refreshes prior turns on append", async () => {
+    const projDir = join(home, ".claude", "projects", "-tmp-nested");
+    const subDir = join(projDir, "sess-root", "subagents");
+    const nestedSubDir = join(subDir, "agent-mid", "subagents");
+    mkdirSync(nestedSubDir, { recursive: true });
+
+    const rootFile = join(projDir, "sess-root.jsonl");
+    writeFileSync(
+      rootFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:00:00.000Z",
+        message: {
+          id: "msg_ROOT",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 100, output_tokens: 10 },
+        },
+      })}\n`
+    );
+
+    // Flat spawnDepth:2 layout matching real Claude Code .meta.json (unprefixed parentAgentId)
+    const parentSubFile = join(subDir, "agent-a1111111111111111.jsonl");
+    writeFileSync(
+      parentSubFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:01:00.000Z",
+        message: {
+          id: "msg_SUB1",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 200, output_tokens: 20 },
+        },
+      })}\n`
+    );
+    writeFileSync(
+      join(subDir, "agent-a1111111111111111.meta.json"),
+      JSON.stringify({ agentType: "Explore" })
+    );
+
+    const flatGrandchildFile = join(subDir, "agent-b2222222222222222.jsonl");
+    writeFileSync(
+      flatGrandchildFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:02:00.000Z",
+        message: {
+          id: "msg_GRAND_FLAT",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 300, output_tokens: 30 },
+        },
+      })}\n`
+    );
+    writeFileSync(
+      join(subDir, "agent-b2222222222222222.meta.json"),
+      JSON.stringify({
+        spawnDepth: 2,
+        parentAgentId: "a1111111111111111",
+        agentType: "general-purpose",
+      })
+    );
+
+    // Nested directory sub-sub-agent (depth 6) carrying a fork copy of msg_ROOT
+    const midFile = join(subDir, "agent-mid.jsonl");
+    writeFileSync(
+      midFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:03:00.000Z",
+        message: {
+          id: "msg_MID",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 150, output_tokens: 15 },
+        },
+      })}\n`
+    );
+    const nestedFile = join(nestedSubDir, "agent-leaf.jsonl");
+    writeFileSync(
+      nestedFile,
+      [
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-20T10:00:00.000Z",
+          message: {
+            id: "msg_ROOT",
+            model: "claude-sonnet-4-6",
+            usage: { input_tokens: 100, output_tokens: 10 },
+          },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp: "2026-12-20T10:04:00.000Z",
+          message: {
+            id: "msg_LEAF",
+            model: "claude-sonnet-4-6",
+            usage: { input_tokens: 400, output_tokens: 40 },
+          },
+        }),
+      ].join("\n") + "\n"
+    );
+
+    const parser = new ClaudeCodeParser();
+    const first = await parser.scan(home);
+    const byCall = new Map(first.map((r) => [r.apiCallId, r]));
+    expect(byCall.get("msg_ROOT")?.isSubagent).toBeUndefined();
+    expect(byCall.get("msg_GRAND_FLAT")).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-b2222222222222222",
+      parentAgentId: "agent-a1111111111111111",
+      agentRole: "general-purpose",
+    });
+    expect(byCall.get("msg_LEAF")).toMatchObject({
+      isSubagent: true,
+      agentId: "agent-leaf",
+      parentAgentId: "agent-mid",
+    });
+    // Fork copy of msg_ROOT in nested grandchild dedups to one record
+    expect(first.filter((r) => r.apiCallId === "msg_ROOT")).toHaveLength(1);
+
+    // Append scan with concurrent .meta.json creation refreshes earlier turn attribution too
+    const appendFile = join(subDir, "agent-append.jsonl");
+    writeFileSync(
+      appendFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:05:00.000Z",
+        message: {
+          id: "msg_APP1",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 50, output_tokens: 5 },
+        },
+      })}\n`
+    );
+    await parser.scan(home);
+    writeFileSync(
+      appendFile,
+      `${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:05:00.000Z",
+        message: {
+          id: "msg_APP1",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 50, output_tokens: 5 },
+        },
+      })}\n${JSON.stringify({
+        type: "assistant",
+        timestamp: "2026-12-20T10:06:00.000Z",
+        message: {
+          id: "msg_APP2",
+          model: "claude-sonnet-4-6",
+          usage: { input_tokens: 60, output_tokens: 6 },
+        },
+      })}\n`
+    );
+    const appendMeta = join(subDir, "agent-append.meta.json");
+    writeFileSync(appendMeta, JSON.stringify({ agentName: "LateApp", agentType: "verifier" }));
+    const later = new Date(Date.now() + 5000);
+    utimesSync(appendMeta, later, later);
+
+    const afterAppend = await parser.scan(home);
+    expect(afterAppend.find((r) => r.apiCallId === "msg_APP1")).toMatchObject({
+      agentName: "LateApp",
+      agentRole: "verifier",
+    });
+    expect(afterAppend.find((r) => r.apiCallId === "msg_APP2")).toMatchObject({
+      agentName: "LateApp",
+      agentRole: "verifier",
+    });
   });
 });

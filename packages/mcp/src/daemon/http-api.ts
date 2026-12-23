@@ -10,11 +10,16 @@ import {
 } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
+  getReaderMetrics,
+  loadConfig,
   localDateKey,
   pollAntigravityLiveStatus,
   type QuotaWindow,
+  readCoverageReports,
   refreshKoshaRegistry,
+  relayIssues,
   TokmeterCore,
   type TokmeterSummary,
 } from "@sriinnu/tokmeter";
@@ -26,6 +31,8 @@ import { RefreshCoordinator } from "./refresh-coordinator.js";
 import {
   appendSummaryWarnings,
   executeScopedRoute,
+  parseAgentsScopeQuery,
+  parseBoolParam,
   parseDaemonScopeQuery,
   SUMMARY_SOURCE_HEADER,
   toErrorMessage,
@@ -42,6 +49,7 @@ import {
   readHealthPayload,
   readPricingStatusPayload,
   readSessionsPayload,
+  type StatuslineContextResponse,
   sessionLedgerForTranscript,
 } from "./snapshots.js";
 
@@ -53,8 +61,42 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader(
     "Access-Control-Expose-Headers",
-    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}`
+    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}, X-Tokmeter-Computed-At, X-Tokmeter-Refreshing, X-Tokmeter-Refresh-Failed`
   );
+}
+
+export interface DailyFreshnessHeaderOptions {
+  computedAt: number;
+  refreshing: boolean;
+  refreshFailed: boolean;
+}
+
+export function setDailyFreshnessHeaders(
+  res: ServerResponse,
+  opts: DailyFreshnessHeaderOptions
+): void {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Tokmeter-Computed-At", String(opts.computedAt));
+  res.setHeader("X-Tokmeter-Refreshing", String(opts.refreshing));
+  res.setHeader("X-Tokmeter-Refresh-Failed", String(opts.refreshFailed));
+}
+
+export interface TestDailyHeaderOptions {
+  computedAt?: number | (() => number);
+  refreshing?: boolean | (() => boolean);
+  refreshFailed?: boolean | (() => boolean);
+}
+
+function resolveTestDailyHeaders(opts?: TestDailyHeaderOptions): DailyFreshnessHeaderOptions {
+  const computedAt = typeof opts?.computedAt === "function" ? opts.computedAt() : opts?.computedAt;
+  const refreshing = typeof opts?.refreshing === "function" ? opts.refreshing() : opts?.refreshing;
+  const refreshFailed =
+    typeof opts?.refreshFailed === "function" ? opts.refreshFailed() : opts?.refreshFailed;
+  return {
+    computedAt: computedAt ?? Date.now(),
+    refreshing: refreshing ?? false,
+    refreshFailed: refreshFailed ?? false,
+  };
 }
 
 export const HTTP_PORT = DAEMON_PORT + 1;
@@ -68,6 +110,15 @@ export interface HttpCoreEntry {
   ts: number;
   lastScanDurationMs: number;
   hydratedOnly: boolean;
+  // The core mutates in place during a rescan. Publish a detached daily
+  // snapshot only after success, never half a scan or a disk-only warmup.
+  daily?: ReturnType<typeof readDailyFloored>;
+  statuslineSignals?: {
+    paceMultiple: number | null;
+    subagentToday: StatuslineContextResponse["subagentToday"];
+    unpricedModelsCount: number;
+    dailyCostThreshold: number | null;
+  };
 }
 
 export type DaemonEventListener = (
@@ -78,12 +129,25 @@ export type DaemonEventListener = (
 
 let httpServer: ReturnType<typeof createHttpServer> | null = null;
 let _httpCore: HttpCoreEntry | null = null;
+let _activeCore: TokmeterCore | null = null;
 let _httpCoreReady = false;
 let _hasCompletedLiveScan = false;
 let _rescanInFlight = false;
 let _onCoreEvent: DaemonEventListener | null = null;
 let _lastCompletedLocalDate: string | null = null;
 let _lastRefreshFailure: { at: number; message: string } | null = null;
+let _apiEpoch = 0;
+let _closing = false;
+const _activeBackgroundTasks = new Set<Promise<unknown>>();
+
+function trackBackgroundTask<T>(promise: Promise<T>): Promise<T> {
+  _activeBackgroundTasks.add(promise);
+  const cleanup = () => {
+    _activeBackgroundTasks.delete(promise);
+  };
+  promise.then(cleanup, cleanup);
+  return promise;
+}
 
 function emitCoreEvent(event: DaemonEventKind, computedAt: number): void {
   _onCoreEvent?.(event, computedAt, localDateKey(computedAt));
@@ -130,43 +194,111 @@ function isLiveScanned(): boolean {
   return Boolean(_httpCore && !_httpCore.hydratedOnly);
 }
 
-const coreRefresh = new RefreshCoordinator<TokmeterCore>(async (full) => {
-  const wasLiveScanned = _hasCompletedLiveScan;
-  const startedAt = Date.now();
-  try {
-    let core: TokmeterCore;
-    if (_httpCore) {
-      if (full) await _httpCore.core.scan();
-      else await _httpCore.core.refreshToday();
-      core = _httpCore.core;
-    } else {
-      core = new TokmeterCore();
-      await core.scan();
-    }
-    const finishedAt = Date.now();
-    const todayKey = localDateKey(finishedAt);
-    _httpCore = {
-      core,
-      ts: finishedAt,
-      lastScanDurationMs: finishedAt - startedAt,
-      hydratedOnly: false,
-    };
-    _httpCoreReady = true;
-    _hasCompletedLiveScan = true;
-    _lastRefreshFailure = null;
-    if (!wasLiveScanned) {
-      emitCoreEvent("core_warmed", finishedAt);
-    } else if (_lastCompletedLocalDate && _lastCompletedLocalDate !== todayKey) {
-      emitCoreEvent("day_rolled_over", finishedAt);
-    } else {
-      emitCoreEvent("refresh_completed", finishedAt);
-    }
-    _lastCompletedLocalDate = todayKey;
-    return core;
-  } catch (err) {
-    _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(err) };
-    throw err;
+function isRefreshing(): boolean {
+  return coreRefresh.busy || _rescanInFlight;
+}
+
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+type Readers = ReturnType<typeof getReaderMetrics>;
+let lastReaders: { kind: "full" | "today"; providers: Readers } | null = null;
+function delta(before: Readers, after: Readers) {
+  for (const [provider, values] of Object.entries(after)) {
+    for (const k of Object.keys(values) as (keyof typeof values)[])
+      values[k] -= before[provider]?.[k] ?? 0;
   }
+  return after;
+}
+function freshness() {
+  return {
+    liveScanned: isLiveScanned(),
+    snapshotAgeMs: _httpCore ? Math.max(0, Date.now() - _httpCore.ts) : null,
+    lastSuccessfulLiveScanAt: isLiveScanned() ? _httpCore?.ts : null,
+    lastRefreshFailed: !!_lastRefreshFailure,
+  };
+}
+const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
+  const epoch = _apiEpoch;
+  if (_closing) {
+    return Promise.reject(new Error("Daemon shutting down"));
+  }
+  const runPromise = (async () => {
+    const kind = full || !_httpCore ? "full" : "today";
+    const before = getReaderMetrics();
+    const wasLiveScanned = _hasCompletedLiveScan;
+    const startedAt = Date.now();
+    try {
+      let core: TokmeterCore;
+      if (_httpCore) {
+        _activeCore = _httpCore.core;
+        if (full) await _httpCore.core.scan();
+        else await _httpCore.core.refreshToday();
+        core = _httpCore.core;
+      } else {
+        core = new TokmeterCore();
+        _activeCore = core;
+        await core.scan();
+      }
+      if (_closing || epoch !== _apiEpoch) {
+        return core;
+      }
+      lastReaders = { kind, providers: delta(before, getReaderMetrics()) };
+      const finishedAt = Date.now();
+      const todayKey = localDateKey(finishedAt);
+      let cachedStatuslineSignals: HttpCoreEntry["statuslineSignals"];
+      try {
+        const sig =
+          typeof core.getStatuslineSignals === "function" ? core.getStatuslineSignals() : null;
+        const unpricedModelsCount =
+          typeof core.getScanMeta === "function" ? core.getScanMeta().unpricedModels.length : 0;
+        const dailyCostThreshold = loadConfig(core.getHomeDir?.() ?? homedir()).alerts
+          .dailyCostThreshold;
+        cachedStatuslineSignals = {
+          paceMultiple: sig?.pace?.multiple ?? null,
+          subagentToday: sig?.subagentToday
+            ? {
+                cost: sig.subagentToday.cost,
+                tokens: sig.subagentToday.tokens ?? 0,
+                share: sig.subagentToday.share,
+                ...(sig.subagentToday.shareBasis
+                  ? { shareBasis: sig.subagentToday.shareBasis }
+                  : {}),
+                records: sig.subagentToday.records,
+              }
+            : { cost: 0, tokens: 0, share: 0, records: 0 },
+          unpricedModelsCount,
+          dailyCostThreshold,
+        };
+      } catch {
+        cachedStatuslineSignals = undefined;
+      }
+      _httpCore = {
+        core,
+        ts: finishedAt,
+        lastScanDurationMs: finishedAt - startedAt,
+        hydratedOnly: false,
+        daily: readDailyFloored(core, true),
+        ...(cachedStatuslineSignals ? { statuslineSignals: cachedStatuslineSignals } : {}),
+      };
+      _httpCoreReady = true;
+      _hasCompletedLiveScan = true;
+      _lastRefreshFailure = null;
+      if (!wasLiveScanned) {
+        emitCoreEvent("core_warmed", finishedAt);
+      } else if (_lastCompletedLocalDate && _lastCompletedLocalDate !== todayKey) {
+        emitCoreEvent("day_rolled_over", finishedAt);
+      } else {
+        emitCoreEvent("refresh_completed", finishedAt);
+      }
+      _lastCompletedLocalDate = todayKey;
+      return core;
+    } catch (err) {
+      if (!_closing && epoch === _apiEpoch) {
+        _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(err) };
+      }
+      throw err;
+    }
+  })();
+  return trackBackgroundTask(runPromise);
 });
 
 async function ensureCoreFresh(forceFullRescan = false): Promise<TokmeterCore> {
@@ -181,6 +313,7 @@ async function getHttpCore(): Promise<TokmeterCore> {
 }
 
 function backgroundRefreshFailed(err: unknown): void {
+  if (_closing) return;
   console.error("Background today refresh failed:", toErrorMessage(err));
 }
 
@@ -200,7 +333,12 @@ async function getHttpCoreNoWait(maxAgeMs = TODAY_REFRESH_TTL): Promise<Tokmeter
 }
 
 export function refreshSubscribedCore(intervalMs: number): void {
-  if (_rescanInFlight || coreRefresh.busy || (!_httpCore && refreshBackoffActive(Date.now())))
+  if (
+    _closing ||
+    _rescanInFlight ||
+    coreRefresh.busy ||
+    (!_httpCore && refreshBackoffActive(Date.now()))
+  )
     return;
   // Skip a recent HTTP refresh but leave headroom for scan time at the 10s minimum.
   void getHttpCoreNoWait(Math.min(TODAY_REFRESH_TTL, intervalMs / 2)).catch(
@@ -213,6 +351,8 @@ async function rescanHttpCore(): Promise<void> {
 }
 
 export function warmHttpCore(): void {
+  const epoch = _apiEpoch;
+  if (_closing) return;
   let hydrated = false;
   if (!_httpCore && !coreRefresh.busy) {
     const core = new TokmeterCore();
@@ -224,38 +364,99 @@ export function warmHttpCore(): void {
       console.log("【♾️】 HTTP core hydrated from disk cache — warming live scan");
     }
   }
-  void (async () => {
-    try {
-      if (hydrated) {
-        await coreRefresh.run(true);
-      } else {
-        await getHttpCore();
+  void trackBackgroundTask(
+    (async () => {
+      try {
+        if (hydrated) {
+          await coreRefresh.run(true);
+        } else {
+          await getHttpCore();
+        }
+        if (_closing || epoch !== _apiEpoch) return;
+        console.log("【♾️】 HTTP core warm — ready to serve");
+      } catch (err) {
+        if (_closing || epoch !== _apiEpoch) return;
+        _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(err) };
+        console.error("HTTP core warmup failed:", err);
       }
-      console.log("【♾️】 HTTP core warm — ready to serve");
-    } catch (err) {
-      _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(err) };
-      console.error("HTTP core warmup failed:", err);
-    }
-  })();
+    })()
+  );
 }
 
 export function getWarmHttpCoreEntry(): HttpCoreEntry | null {
   return _httpCore;
 }
 
-export function flushHttpCoreRecordCache(): void {
-  _httpCore?.core?.flushRecordCache?.();
+export async function flushHttpCoreRecordCache(): Promise<void> {
+  const core = _httpCore?.core ?? _activeCore;
+  if (core && typeof core.flushRecordCacheAsync === "function") {
+    await core.flushRecordCacheAsync();
+  } else {
+    core?.flushRecordCache?.();
+  }
+  try {
+    const mod = await import("@sriinnu/tokmeter");
+    if (typeof mod.flushRecordCacheWrites === "function") {
+      await mod.flushRecordCacheWrites();
+    }
+  } catch {
+    /* ignore when mocked without flushRecordCacheWrites */
+  }
 }
 
-export function closeHttpApi(): void {
+async function drainBackgroundTasks(timeoutMs = 1500): Promise<void> {
+  if (_activeBackgroundTasks.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const drainAll = (async () => {
+      while (_activeBackgroundTasks.size > 0) {
+        await Promise.allSettled([..._activeBackgroundTasks]);
+      }
+    })();
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    });
+    await Promise.race([drainAll, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function closeHttpApi(): Promise<void> {
+  _closing = true;
+  _apiEpoch += 1;
+  loopDelay.disable();
+  loopDelay.reset();
+  lastReaders = null;
   _onCoreEvent = null;
   _lastCompletedLocalDate = null;
   _hasCompletedLiveScan = false;
   _lastRefreshFailure = null;
-  if (httpServer) {
-    httpServer.close();
-    httpServer = null;
+  _rescanInFlight = false;
+  const server = httpServer;
+  httpServer = null;
+  let serverClosePromise: Promise<void> | undefined;
+  if (server) {
+    server.closeAllConnections?.();
+    const isListening = Boolean((server as { listening?: boolean }).listening);
+    serverClosePromise = new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      server.close(finish);
+      if (!isListening) finish();
+    });
   }
+  if (serverClosePromise) await serverClosePromise;
+  await drainBackgroundTasks();
+  await flushHttpCoreRecordCache();
+  _httpCore = null;
+  _activeCore = null;
+  _httpCoreReady = false;
 }
 
 async function getHttpSummaryPayload(): Promise<{
@@ -263,10 +464,13 @@ async function getHttpSummaryPayload(): Promise<{
   source: "live" | "cache";
 }> {
   try {
-    const core = await getHttpCore();
+    const canServeStale =
+      _httpCore !== null &&
+      (_httpCore.hydratedOnly || localDateKey(_httpCore.ts) === localDateKey());
+    const core = canServeStale ? await getHttpCoreNoWait() : await getHttpCore();
     return {
       summary: core.getSummary(),
-      source: "live",
+      source: _httpCore?.hydratedOnly ? "cache" : "live",
     };
   } catch (error) {
     const { loadSummaryCache } = await import("@sriinnu/tokmeter");
@@ -302,9 +506,12 @@ export interface HttpApiHandlers {
   onListening: () => void;
   onBindError: (err: Error & { code?: string }) => void;
   onCoreEvent?: DaemonEventListener;
+  onSessionPush?: () => void;
 }
 
 export function startHttpApi(handlers: HttpApiHandlers): void {
+  _closing = false;
+  loopDelay.enable();
   _onCoreEvent = handlers.onCoreEvent ?? null;
   httpServer = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     setCorsHeaders(req, res);
@@ -343,6 +550,29 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             ready: _httpCoreReady,
             warming: coreRefresh.busy,
             apiVersion: API_VERSION,
+            ...freshness(),
+          });
+          return;
+        }
+        if (pathname === "/api/diagnostics") {
+          const home = _httpCore?.core.getHomeDir?.() ?? homedir();
+          const reports = await readCoverageReports(home, 7);
+          json(res, {
+            ready: _httpCoreReady,
+            ...freshness(),
+            refresh: coreRefresh.diagnostics(),
+            eventLoopDelayMs: loopDelay.count
+              ? { p50: loopDelay.percentile(50) / 1e6, p95: loopDelay.percentile(95) / 1e6 }
+              : null,
+            readers: { cumulative: getReaderMetrics(), lastRefresh: lastReaders },
+            relay: Object.fromEntries(
+              [...relayIssues(home)].filter(([, issue]) => issue !== "empty")
+            ),
+            coverage: reports.map(({ date, partial, unread }) => ({
+              date,
+              partial,
+              unread: unread.length,
+            })),
           });
           return;
         }
@@ -390,6 +620,9 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               if (scoped.headers) {
                 for (const [k, v] of Object.entries(scoped.headers)) res.setHeader(k, v);
               }
+              if (scoped.status === 200) {
+                res.setHeader("X-Tokmeter-Refreshing", String(isRefreshing()));
+              }
               if (scoped.status !== 200) res.writeHead(scoped.status);
               json(res, scoped.body);
               return;
@@ -397,6 +630,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           }
           const { summary, source } = await getHttpSummaryPayload();
           res.setHeader(SUMMARY_SOURCE_HEADER, source);
+          res.setHeader("X-Tokmeter-Refreshing", String(isRefreshing()));
           json(res, summary);
           return;
         }
@@ -434,8 +668,51 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               computedAt,
               homeDir: warm.getHomeDir?.(),
               todayFloored,
+              cachedSignals: _httpCore?.statuslineSignals,
             })
           );
+          return;
+        }
+
+        // Plain history is a display read. The CLI asks for fresh=true,
+        // and filtered queries always wait for an up-to-date scoped view.
+        if (pathname === "/api/daily") {
+          const fresh = parseBoolParam(new URL(url, "http://localhost").searchParams.get("fresh"));
+          if (fresh === "invalid") {
+            res.writeHead(400);
+            json(res, { error: "fresh must be true or false." });
+            return;
+          }
+          if (!parseDaemonScopeQuery(url).hasScope) {
+            if (!fresh && _httpCore?.daily && localDateKey(_httpCore.ts) === localDateKey()) {
+              await getHttpCoreNoWait();
+            } else {
+              await getHttpCore();
+            }
+            const snapshot = _httpCore;
+            if (!snapshot?.daily) throw new Error("Daily history unavailable");
+            setDailyFreshnessHeaders(res, {
+              computedAt: snapshot.ts,
+              refreshing: isRefreshing(),
+              refreshFailed: !!_lastRefreshFailure,
+            });
+            json(res, snapshot.daily);
+            return;
+          }
+        }
+
+        if (pathname === "/api/agents") {
+          const parsedAgents = parseAgentsScopeQuery(url);
+          if (parsedAgents.error) {
+            res.writeHead(400);
+            json(res, { error: parsedAgents.error });
+            return;
+          }
+          const canServeStale =
+            _httpCore !== null &&
+            (_httpCore.hydratedOnly || localDateKey(_httpCore.ts) === localDateKey());
+          const core = canServeStale ? await getHttpCoreNoWait() : await getHttpCore();
+          json(res, core.getAgentMission({ scope: parsedAgents.scope }));
           return;
         }
 
@@ -446,7 +723,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             await buildBarSnapshot(warm, {
               applyFloor: isLiveScanned(),
               homeDir: homedir(),
-              refreshing: coreRefresh.busy,
+              refreshing: isRefreshing(),
               computedAt: safeComputedAt(),
               todayDate: localDateKey(),
               extraPartialErrors: _lastRefreshFailure ? ["refresh"] : undefined,
@@ -483,6 +760,13 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
         if (scoped) {
           if (scoped.headers) {
             for (const [k, v] of Object.entries(scoped.headers)) res.setHeader(k, v);
+          }
+          if (pathname === "/api/daily" && scoped.status === 200) {
+            setDailyFreshnessHeaders(res, {
+              computedAt: safeComputedAt(),
+              refreshing: isRefreshing(),
+              refreshFailed: !!_lastRefreshFailure,
+            });
           }
           if (scoped.status !== 200) res.writeHead(scoped.status);
           json(res, scoped.body);
@@ -546,8 +830,6 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           json(res, { reports: await readCoverageReports(homedir(), 7) });
         } else if (pathname === "/api/cron-status") {
           json(res, readCronStatusPayload(homedir()));
-        } else if (pathname === "/api/daily") {
-          json(res, readDailyFloored(core, true));
         } else if (pathname === "/api/providers") {
           json(res, core.getProviderBreakdown());
         } else if (pathname === "/api/antigravity-live") {
@@ -569,6 +851,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               "/api/today",
               "/api/statusline-context",
               "/api/bar-snapshot",
+              "/api/agents",
               "/api/hub-activity",
               "/api/summary",
               "/api/live",
@@ -638,25 +921,133 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               const qi = url.indexOf("?");
               const force =
                 qi >= 0 && new URLSearchParams(url.slice(qi + 1)).get("force") === "true";
+              const epoch = _apiEpoch;
               _rescanInFlight = true;
-              void core
-                .rebuildRecentDays(DEEP_RESCAN_WINDOW_DAYS, Date.now(), force)
-                .then(() => {
-                  emitCoreEvent("refresh_completed", Date.now());
-                  void coreRefresh.run(false).catch(() => {});
-                })
-                .catch((e: unknown) => {
-                  console.error(`deep rescan failed: ${e instanceof Error ? e.message : e}`);
-                })
-                .finally(() => {
-                  _rescanInFlight = false;
-                });
+              void trackBackgroundTask(
+                core
+                  .rebuildRecentDays(DEEP_RESCAN_WINDOW_DAYS, Date.now(), force)
+                  .then(async () => {
+                    if (_closing || epoch !== _apiEpoch) return;
+                    // coreRefresh.run(false) updates _httpCore.daily before emitting refresh_completed.
+                    await coreRefresh.run(false);
+                  })
+                  .catch((e: unknown) => {
+                    if (_closing || epoch !== _apiEpoch) return;
+                    _lastRefreshFailure = { at: Date.now(), message: toErrorMessage(e) };
+                    console.error(`deep rescan failed: ${e instanceof Error ? e.message : e}`);
+                  })
+                  .finally(() => {
+                    if (epoch === _apiEpoch) _rescanInFlight = false;
+                  })
+              );
               json(res, { ok: true, started: true });
             }
           } catch (err) {
             res.writeHead(500);
             json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
           }
+        } else if (pathname === "/api/session-push") {
+          const MAX_PUSH_BYTES = 65_536;
+          const chunks: Buffer[] = [];
+          let total = 0;
+          let tooLarge = false;
+          await new Promise<void>((resolveBody, rejectBody) => {
+            req.on("data", (chunk: Buffer) => {
+              total += chunk.length;
+              if (total > MAX_PUSH_BYTES) {
+                tooLarge = true;
+                req.destroy();
+                return;
+              }
+              chunks.push(chunk);
+            });
+            req.on("end", () => resolveBody());
+            req.on("error", (err) => {
+              if (tooLarge) resolveBody();
+              else rejectBody(err);
+            });
+          });
+          if (tooLarge) {
+            res.writeHead(413);
+            json(res, { ok: false, error: "Payload too large" });
+            return;
+          }
+          let payload: {
+            session?: {
+              provider?: unknown;
+              sessionId?: unknown;
+              model?: unknown;
+              project?: unknown;
+              cwd?: unknown;
+              transcriptPath?: unknown;
+            };
+            cost?: unknown;
+            tokens?: {
+              inputTokens?: unknown;
+              outputTokens?: unknown;
+              cacheReadTokens?: unknown;
+              cacheWriteTokens?: unknown;
+            };
+            durationMs?: unknown;
+            contextWindow?: { usedTokens?: unknown; maxTokens?: unknown };
+          };
+          try {
+            payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            res.writeHead(400);
+            json(res, { ok: false, error: "Invalid JSON" });
+            return;
+          }
+          const s = payload?.session;
+          if (
+            !s ||
+            typeof s.provider !== "string" ||
+            !s.provider ||
+            typeof s.sessionId !== "string" ||
+            !s.sessionId ||
+            typeof s.model !== "string" ||
+            typeof payload.cost !== "number" ||
+            !Number.isFinite(payload.cost) ||
+            !payload.tokens
+          ) {
+            res.writeHead(400);
+            json(res, { ok: false, error: "Invalid session push payload" });
+            return;
+          }
+          const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+          const ctx =
+            payload.contextWindow &&
+            typeof payload.contextWindow.usedTokens === "number" &&
+            typeof payload.contextWindow.maxTokens === "number"
+              ? {
+                  usedTokens: payload.contextWindow.usedTokens,
+                  maxTokens: payload.contextWindow.maxTokens,
+                }
+              : undefined;
+          const updated = sessionManager?.update(
+            s.provider,
+            s.sessionId,
+            payload.cost,
+            {
+              inputTokens: num(payload.tokens.inputTokens),
+              outputTokens: num(payload.tokens.outputTokens),
+              cacheReadTokens: num(payload.tokens.cacheReadTokens),
+              cacheWriteTokens: num(payload.tokens.cacheWriteTokens),
+            },
+            typeof payload.durationMs === "number" && Number.isFinite(payload.durationMs)
+              ? payload.durationMs
+              : undefined,
+            ctx,
+            {
+              model: s.model,
+              project: typeof s.project === "string" ? s.project : undefined,
+              cwd: typeof s.cwd === "string" ? s.cwd : undefined,
+              transcriptPath: typeof s.transcriptPath === "string" ? s.transcriptPath : undefined,
+            }
+          );
+          if (updated) handlers.onSessionPush?.();
+          res.writeHead(204);
+          res.end();
         } else if (pathname === "/api/antigravity-live/fetch") {
           try {
             const snapshot = await pollAntigravityLiveStatus();
@@ -714,12 +1105,18 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
 export function createDaemonTestHttpServer(
   core: TokmeterCore,
   token: string,
-  opts?: { sessions?: Session[]; homeDir?: string; quotas?: QuotaWindow[] }
+  opts?: {
+    sessions?: Session[];
+    homeDir?: string;
+    quotas?: QuotaWindow[];
+    dailyHeaders?: TestDailyHeaderOptions;
+  }
 ) {
   return createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     setCorsHeaders(req, res);
     res.setHeader("Content-Type", "application/json");
     for (const [name, value] of apiVersionHeaders(API_VERSION)) res.setHeader(name, value);
+    res.setHeader("Cache-Control", "no-store");
     if (!isAllowedHttpHost(req.headers.host)) {
       res.writeHead(403);
       json(res, { error: "Forbidden host" });
@@ -741,10 +1138,19 @@ export function createDaemonTestHttpServer(
       json(res, { error: "Unauthorized" });
       return;
     }
+    if (pathname === "/api/agents") {
+      const agentsResult = executeScopedRoute(pathname, url, core, 1)!;
+      if (agentsResult.status !== 200) res.writeHead(agentsResult.status);
+      json(res, agentsResult.body);
+      return;
+    }
     const scoped = executeScopedRoute(pathname, url, core, 1);
     if (scoped) {
       if (scoped.headers) {
         for (const [k, v] of Object.entries(scoped.headers)) res.setHeader(k, v);
+      }
+      if (pathname === "/api/daily" && scoped.status === 200) {
+        setDailyFreshnessHeaders(res, resolveTestDailyHeaders(opts?.dailyHeaders));
       }
       if (scoped.status !== 200) res.writeHead(scoped.status);
       json(res, scoped.body);
@@ -766,6 +1172,13 @@ export function createDaemonTestHttpServer(
       return;
     }
     if (pathname === "/api/daily") {
+      const fresh = parseBoolParam(new URL(url, "http://localhost").searchParams.get("fresh"));
+      if (fresh === "invalid") {
+        res.writeHead(400);
+        json(res, { error: "fresh must be true or false." });
+        return;
+      }
+      setDailyFreshnessHeaders(res, resolveTestDailyHeaders(opts?.dailyHeaders));
       json(res, core.getDailyBreakdown());
       return;
     }

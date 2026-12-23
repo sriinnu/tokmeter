@@ -146,6 +146,13 @@ fi
 cp -R "${SPARKLE_SLICE}/Sparkle.framework" "${FRAMEWORKS_DIR}/"
 echo "==> Bundled Sparkle.framework"
 
+# Copy SwiftPM processed resource bundle (works for both host and --universal builds).
+SPM_RESOURCE_BUNDLE="$(dirname "${BINARY_PATH}")/TokmeterBar_TokmeterBar.bundle"
+if [[ -d "${SPM_RESOURCE_BUNDLE}" ]]; then
+    cp -R "${SPM_RESOURCE_BUNDLE}" "${RESOURCES_DIR}/"
+    echo "==> Bundled TokmeterBar_TokmeterBar.bundle"
+fi
+
 # Bundle code-only web assets. Never ship public/data.json from this machine.
 (cd ../web && TOKMETER_APP_BUILD=1 bunx vite build --outDir dist/dashboard --emptyOutDir)
 mkdir -p "${RESOURCES_DIR}/Dashboard"
@@ -245,6 +252,8 @@ cat > "${CONTENTS}/Info.plist" <<PLIST
     <string>NSApplication</string>
     <key>NSHumanReadableCopyright</key>
     <string>© 2026 sriinnu. All rights reserved.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Tokmeter uses your approximate location once to compute local sunrise and sunset times for Surya and Soma themes. Coordinates stay in memory only.</string>
 PLIST
 
 # Sparkle auto-update config is written ONLY when a public key is embedded.

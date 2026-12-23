@@ -41,6 +41,9 @@ test("a one-shot statusline push shows up in /api/live and /api/quick after its 
     readProcessEvidence: () => ({ startedAt: "fixture lifetime", command: "fixture daemon" }),
   }));
   vi.doMock("@sriinnu/tokmeter", () => ({
+    getReaderMetrics: () => ({}),
+    readCoverageReports: async () => [],
+    relayIssues: () => new Map(),
     loadConfig: () => ({ daemon: { antigravityLivePolling: false } }),
     localDateKey: () => "2026-09-08",
     pollAntigravityLiveStatus: vi.fn(),

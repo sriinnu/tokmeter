@@ -197,7 +197,7 @@ export function registerAdvisorAndCleanupTools(server: McpServer): void {
         category: string;
         severity: "info" | "warning" | "critical";
         tip: string;
-        estimatedSavings: number;
+        estimatedSavings: number | null;
       }
 
       const tips: Tip[] = [];
@@ -207,12 +207,11 @@ export function registerAdvisorAndCleanupTools(server: McpServer): void {
       const cacheHitRate = usage.hasCacheTelemetry ? usage.cacheHitRate * 100 : -1;
 
       if (cacheHitRate >= 0 && cacheHitRate < 80) {
-        const potentialSavings = totalCost * 0.1; // ~10% savings from better caching
         tips.push({
           category: "caching",
           severity: cacheHitRate < 50 ? "critical" : "warning",
-          tip: `Cache hit rate is only ${fmtPct(cacheHitRate)}. Try longer conversations instead of starting fresh sessions. Each new session discards cached context and re-sends the full prompt.`,
-          estimatedSavings: potentialSavings,
+          tip: `Cache hit rate is ${fmtPct(cacheHitRate)}. Check for changes to repeated input before estimating possible savings.`,
+          estimatedSavings: null,
         });
       }
 
@@ -275,15 +274,13 @@ export function registerAdvisorAndCleanupTools(server: McpServer): void {
         }
       }
 
-      // ── Tip 5: No caching at all ──
+      // ── Tip 5: Missing telemetry ──
       if (cacheHitRate === -1) {
         tips.push({
           category: "caching",
           severity: "info",
-          tip:
-            "No prompt caching activity detected. If your provider supports caching " +
-            "(Claude, GPT-4o), ensure it's enabled. Prompt caching can save 80-90% on repeated context.",
-          estimatedSavings: totalCost * 0.2,
+          tip: "No cache telemetry is available for this period. Cache usage and potential savings are unknown.",
+          estimatedSavings: null,
         });
       }
 
@@ -305,11 +302,11 @@ export function registerAdvisorAndCleanupTools(server: McpServer): void {
       tips.sort((a, b) => {
         const sevDiff = severityOrder[a.severity] - severityOrder[b.severity];
         if (sevDiff !== 0) return sevDiff;
-        return b.estimatedSavings - a.estimatedSavings;
+        return (b.estimatedSavings ?? 0) - (a.estimatedSavings ?? 0);
       });
 
       const periodLabel = view.label;
-      const totalPotentialSavings = tips.reduce((s, t) => s + t.estimatedSavings, 0);
+      const totalPotentialSavings = tips.reduce((s, t) => s + (t.estimatedSavings ?? 0), 0);
 
       const lines = [
         header("COST OPTIMIZATION TIPS"),
@@ -328,16 +325,19 @@ export function registerAdvisorAndCleanupTools(server: McpServer): void {
           lines.push(
             `  ${severityIcon[t.severity]} [${t.severity.toUpperCase()}] ${t.category}`,
             `     ${t.tip}`,
-            `     💰 Estimated savings: ~${fmtCost(t.estimatedSavings)}`,
+            ...(t.estimatedSavings === null
+              ? []
+              : [`     💰 Estimated savings: ~${fmtCost(t.estimatedSavings)}`]),
             ""
           );
         }
 
-        lines.push(
-          separator(),
-          `  📊 Total Potential Savings: ~${fmtCost(totalPotentialSavings)} (${fmtPct(totalCost > 0 ? (totalPotentialSavings / totalCost) * 100 : 0)} of spend)`,
-          ""
-        );
+        if (tips.some((t) => t.estimatedSavings !== null))
+          lines.push(
+            separator(),
+            `  📊 Total Potential Savings: ~${fmtCost(totalPotentialSavings)} (${fmtPct(totalCost > 0 ? (totalPotentialSavings / totalCost) * 100 : 0)} of spend)`,
+            ""
+          );
       }
 
       return {

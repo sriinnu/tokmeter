@@ -39,7 +39,10 @@ let package = Package(
             dependencies: [
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
-            path: "Sources/TokmeterBar"
+            path: "Sources/TokmeterBar",
+            resources: [
+                .process("Resources"),
+            ]
         ),
         .testTarget(
             name: "TokmeterBarTests",

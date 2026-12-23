@@ -40,6 +40,7 @@ import {
   filterFilesByMtime,
   getCachedRecords,
   readJsonlFile,
+  recordReaderBytes,
   setCachedRecords,
 } from "./utils.js";
 
@@ -189,7 +190,7 @@ async function discoverMuseSessionFiles(
               nowMs
             )
           );
-          for (const batch of dayBatches) sessionFiles.push(...batch);
+          for (const batch of dayBatches) for (const item of batch) sessionFiles.push(item);
           for (const extra of nonDayEntries) {
             const extraPath = join(monthPath, extra.name);
             if (extra.isDirectory()) await walkFallback(extraPath, 3);
@@ -250,7 +251,7 @@ export class MuseParser implements SessionParser {
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const out: TokenRecord[] = [];
     await this.scanStreaming(homeDir, opts, (records) => {
-      out.push(...records);
+      for (const item of records) out.push(item);
     });
     return out;
   }
@@ -273,18 +274,27 @@ export class MuseParser implements SessionParser {
 
     for (const file of files) {
       try {
-        const cached = await getCachedRecords(file, homeDir);
+        const cached = await getCachedRecords(file, homeDir, this.providerId);
         let records: TokenRecord[];
         if (cached.hit) {
           records = cached.records;
         } else {
-          let before: { mtimeMs: number; sizeBytes: number } | undefined;
+          let before:
+            | { mtimeMs: number; sizeBytes: number; dev: number; ino: number; ctimeMs: number }
+            | undefined;
           try {
             const s = await stat(file);
-            before = { mtimeMs: s.mtimeMs, sizeBytes: s.size };
+            before = {
+              mtimeMs: s.mtimeMs,
+              sizeBytes: s.size,
+              dev: s.dev,
+              ino: s.ino,
+              ctimeMs: s.ctimeMs,
+            };
           } catch {}
           records = await this.parseFile(file, opts);
-          if (before) await setCachedRecords(file, records, before, homeDir);
+          if (before) recordReaderBytes(this.providerId, before.sizeBytes);
+          if (before) await setCachedRecords(file, records, before, homeDir, this.providerId);
         }
         if (records.length > 0) await onFile(records);
       } catch (error) {

@@ -8,10 +8,11 @@
  * (single folder, saved *.code-workspace, and untitled/internal multi-root).
  */
 
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getReaderMetrics, resetReaderMetrics } from "./utils.js";
 import { VSCodeCopilotParser } from "./vscode-copilot.js";
 
 let tmpDir: string;
@@ -224,12 +225,28 @@ describe("VSCodeCopilotParser: no re-reading old sessions (the daemon's 3 GB bur
     });
     utimesSync(file, april, april);
     const parser = new VSCodeCopilotParser();
+    resetReaderMetrics();
     expect(await parser.scan(tmpDir)).toHaveLength(1);
-    // Same size and mtime, unreadable content: only a re-read would notice.
-    const size = statSync(file).size;
-    writeFileSync(file, "x".repeat(size));
+    expect(await parser.scan(tmpDir)).toHaveLength(1);
+    const metrics = getReaderMetrics()["vscode-copilot"];
+    expect(metrics?.cacheHits).toBe(1);
+    expect(metrics?.sourceBytesRead).toBeGreaterThan(0);
+    expect(metrics?.validationBytesRead).toBeGreaterThan(0);
+  });
+
+  it("re-reads a same-size, same-mtime rewrite instead of trusting stale records", async () => {
+    const file = writeWorkspaceSession("rewritten", [fakeRequest({ modelId: "copilot/gpt-4o" })], {
+      folder: "file:///Users/me/proj",
+    });
     utimesSync(file, april, april);
-    expect(await parser.scan(tmpDir)).toHaveLength(1);
+    const parser = new VSCodeCopilotParser();
+    expect((await parser.scan(tmpDir))[0]?.model).toBe("gpt-4o");
+    const original = readFileSync(file, "utf8");
+    const replacement = original.replace("gpt-4o", "gpt-4x");
+    expect(replacement).toHaveLength(original.length);
+    writeFileSync(file, replacement);
+    utimesSync(file, april, april);
+    expect((await parser.scan(tmpDir))[0]?.model).toBe("gpt-4x");
   });
 
   it("reads a session again once it changes", async () => {

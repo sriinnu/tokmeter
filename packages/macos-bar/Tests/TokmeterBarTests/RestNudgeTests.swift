@@ -164,4 +164,20 @@ final class RestNudgeTests: XCTestCase {
         let idle = SystemIdle.secondsSinceLastInput()
         XCTAssertTrue(idle.isFinite && idle >= 0, "\(idle)")
     }
+
+    @MainActor
+    func testMonitorDeallocatesCleanlyAfterStart() async {
+        let suite = "RestNudgeTests.Deinit.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        weak var weakMonitor: RestNudgeMonitor?
+        do {
+            let monitor = RestNudgeMonitor(defaults: defaults, idleReader: { 600 }, calendar: { self.cal })
+            weakMonitor = monitor
+            monitor.start()
+        }
+        await Task.yield()
+        XCTAssertNil(weakMonitor, "RestNudgeMonitor must invalidate its timer in deinit and deallocate cleanly")
+    }
 }

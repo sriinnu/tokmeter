@@ -138,11 +138,6 @@ export function registerInsightTools(server: McpServer): void {
       if (cacheRate > 0) {
         lines.push(
           `  Cache utilization: ${fmtPct(cacheRate)} of input tokens are served from cache.`,
-          cacheRate > 50
-            ? "  Great cache efficiency — this is saving you significant money."
-            : cacheRate > 20
-              ? "  Moderate cache usage — longer sessions could improve this."
-              : "  Low cache hit rate — consider maintaining longer sessions for better caching.",
           ""
         );
       }
@@ -366,10 +361,7 @@ export function registerInsightTools(server: McpServer): void {
   server.tool(
     "tokmeter_cache_efficiency",
     "Prompt-caching payoff for today, the last 7 days or this month, optionally for one provider or project: " +
-      "cache hit rate, cache read and write volumes, and a per-model breakdown, plus ESTIMATED dollars — savings " +
-      "(cached reads assumed ~90% cheaper than input), the write premium (assumed ~25% over input) and the net. " +
-      "The estimates use the scope's average input price, not each model's card. Use it to judge whether caching " +
-      "pays off; for general token ratios across models, use tokmeter_efficiency.",
+      "cache reads, writes and hit rate by model. Estimates net savings including write premiums from available daily prices and reports price coverage.",
     {
       period: z
         .enum(["today", "week", "month"])
@@ -397,19 +389,10 @@ export function registerInsightTools(server: McpServer): void {
       const usage = deriveUsage(stats);
       const totalCacheRead = usage.cacheReadTokens;
       const totalCacheWrite = usage.cacheWriteTokens;
-      const totalInputTokens = usage.totalInputTokens;
-
-      // Cache hit rate: reads / (input + reads + writes). If no input activity, 0%.
-      const totalCacheTokens = totalCacheRead + totalCacheWrite;
+      const measured =
+        (view.hasCacheTelemetry ?? usage.hasCacheTelemetry) && usage.totalInputTokens > 0;
       const hitRate = usage.cacheHitRate * 100;
-
-      // Estimate savings: cache reads cost ~10% of input price, so you save ~90% per cached token.
-      // We approximate by looking at average input cost per token across the dataset.
-      const totalCost = stats.totalCost;
-      const avgCostPerInputToken = totalInputTokens > 0 ? (totalCost * 0.4) / totalInputTokens : 0; // ~40% of cost is input
-      const cacheSavings = totalCacheRead * avgCostPerInputToken * 0.9; // saved 90% of input price
-      const cacheWaste = totalCacheWrite * avgCostPerInputToken * 0.25; // cache write premium ~25%
-
+      const econ = view.cacheEconomics;
       const periodLabel = view.label;
 
       const lines = [
@@ -417,15 +400,13 @@ export function registerInsightTools(server: McpServer): void {
         `  Period: ${periodLabel}${params.provider ? ` │ Provider: ${params.provider}` : ""}${params.project ? ` │ Project: ${params.project}` : ""}`,
         separator(),
         "",
-        `  📊 Overall Cache Hit Rate:  ${fmtPct(hitRate)}`,
+        `  📊 Overall Cache Hit Rate:  ${measured ? fmtPct(hitRate) : "Unavailable"}`,
         `     ├─ Cache Reads:   ${fmtNum(totalCacheRead)} tokens`,
         `     ├─ Cache Writes:  ${fmtNum(totalCacheWrite)} tokens`,
-        `     ├─ Fresh Input:   ${fmtNum(usage.freshInputTokens)} tokens`,
+        `     ├─ Uncached Input:   ${fmtNum(usage.uncachedInputTokens)} tokens`,
         `     └─ Total Input:   ${fmtNum(usage.totalInputTokens)} tokens`,
         "",
-        `  💰 Cache Savings:   ~${fmtCost(cacheSavings)}  (what you saved vs full input price)`,
-        `  🗑️  Cache Waste:     ~${fmtCost(cacheWaste)}  (premium paid on writes never amortized)`,
-        `  📈 Net Benefit:     ~${fmtCost(cacheSavings - cacheWaste)}`,
+        `  Net cache savings at API rates: ${econ?.netUsd == null ? "Unavailable" : fmtCost(econ.netUsd) + " (" + fmtNum(econ.pricedTokens) + " of " + fmtNum(econ.cacheTokens) + " cache tokens priced)"}`,
         "",
       ];
 
@@ -452,38 +433,14 @@ export function registerInsightTools(server: McpServer): void {
         lines.push("");
       }
 
-      // Recommendation
-      lines.push(separator(), "");
-      if (hitRate >= 90) {
-        lines.push(
-          `  ✅ Excellent! Your cache hit rate is ${fmtPct(hitRate)} — caching saves you ~${fmtCost(cacheSavings)}/period.`,
-          "     Keep conversations going to maintain high cache utilization."
-        );
-      } else if (hitRate >= 70) {
-        lines.push(
-          `  💡 Good cache usage at ${fmtPct(hitRate)}. Consider longer conversations to improve hit rates.`,
-          `     Potential additional savings if you reach 90%+: ~${fmtCost(cacheSavings * 0.3)}/period.`
-        );
-      } else if (totalCacheTokens > 0) {
-        if (totalCacheWrite > totalCacheRead) {
-          lines.push(
-            `  ⚠️  Low cache hit rate: ${fmtPct(hitRate)}. You're paying for cache writes but not reusing them.`,
-            "     Try: longer conversations, fewer new sessions, and keeping context warm."
-          );
-        } else {
-          lines.push(
-            `  ⚠️  Low total-input cache hit rate: ${fmtPct(hitRate)}. Fresh input is dominating this period.`,
-            "     Try keeping stable context warm and avoiding large one-off prompt reloads."
-          );
-        }
-      } else {
-        lines.push(
-          "  ℹ️  No cache activity detected. Your providers may not support prompt caching,",
-          "     or caching stats aren't being reported."
-        );
-      }
+      if (!measured) lines.push("  Cache telemetry unavailable.");
+      else if (!totalCacheRead && totalCacheWrite)
+        lines.push("  Writes only. Reuse may happen later.");
+      else if (totalCacheWrite > totalCacheRead)
+        lines.push("  More writes than reads in this period. Reuse may happen later.");
+      else if (hitRate < 70)
+        lines.push("  Low total-input cache hit rate. Check whether stable prefixes changed.");
       lines.push("");
-
       return {
         content: [{ type: "text", text: lines.join("\n") + viewFooter(view) }],
       };

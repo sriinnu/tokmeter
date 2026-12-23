@@ -49,7 +49,7 @@ final class ModelNamePillTests: XCTestCase {
     @MainActor
     func testLongBedrockPillStaysWithinConstrainedWidth() {
         let longModelID = "anthropic.claude-3-7-sonnet-20250219-v1:0@openrouter/bedrock"
-        for theme in [AppTheme.nebula, .terminal, .meter, .passbook] {
+        for theme in [AppTheme.nocturne, .terminal, .rams, .index, .surya, .soma] {
             let host = NSHostingView(
                 rootView: ModelNamePillLabel(fullName: longModelID, provider: "openrouter", theme: theme)
                     .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)

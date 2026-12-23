@@ -1,6 +1,6 @@
 # Core API
 
-The engine behind tokmeter. Scans local session files, parses token records from 24 AI agents and editors, enriches them with model pricing via [`@sriinnu/kosha-discovery`](https://www.npmjs.com/package/@sriinnu/kosha-discovery), and exposes an API for aggregation.
+The engine behind tokmeter. Scans local session files, parses token records from 25 AI agents and editors, enriches them with model pricing via [`@sriinnu/kosha-discovery`](https://www.npmjs.com/package/@sriinnu/kosha-discovery), and exposes an API for aggregation.
 
 ## Install
 
@@ -41,7 +41,7 @@ For a scoped report, call `core.getSummary({ week: true, project: "my-app", prov
 
 ## Supported Providers
 
-Claude Code, OpenCode, Codex CLI, Codex Desktop, Gemini CLI, Cursor, Amp, Droid, OpenClaw, Pi, Kimi, Qwen, Roo Code, Kilo, Kilo CLI, Mux, VS Code Copilot, Antigravity, Zed, Muse, Cline, Augment, Copilot CLI, DeepSeek Harness, plus custom sources registered under `customSources` in `~/.tokmeter/config.json`.
+Claude Code, OpenCode, Codex CLI, Codex Desktop, Gemini CLI, Cursor, Amp, Droid, OpenClaw, Pi, Kimi, Qwen, Roo Code, Kilo, Kilo CLI, Mux, VS Code Copilot, Antigravity, Zed, Muse, Cline, Augment, Copilot CLI, DeepSeek Harness, Ribhu, plus custom sources registered under `customSources` in `~/.tokmeter/config.json`.
 
 Cursor's local database gives one record per counted message, with the model named by its request's user message (`cursor-auto` for Auto mode). The record's `apiCallId` is the request's `requestId`. Cursor's input count is the context size, not billed input, so `usage.inputTokens` is `"estimated"`, and cache and reasoning are `"not_exposed"`. Requests with no count are reported through `onNotice`.
 

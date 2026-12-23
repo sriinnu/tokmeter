@@ -537,4 +537,50 @@ describe("CursorParser — shadow mode (hook numbers not verified yet)", () => {
     const { records } = await scanWithNotices();
     expect(records.map((r) => r.inputTokens)).toEqual([1000]);
   });
+
+  it("extracts composerData.subagentInfo attribution onto local SQLite records", async () => {
+    const dbDir = join(tmpDir, "Library", "Application Support", "Cursor", "User", "globalStorage");
+    mkdirSync(dbDir, { recursive: true });
+    const dbPath = join(dbDir, "state.vscdb");
+    const subComposer = JSON.stringify({
+      fullConversationHeadersOnly: [
+        { bubbleId: "u1", type: 1 },
+        { bubbleId: "t1", type: 2 },
+      ],
+      subagentInfo: {
+        parentComposerId: "parent-comp-1",
+        subagentTypeName: "explore",
+      },
+    }).replace(/'/g, "''");
+    const uVal = JSON.stringify({
+      type: 1,
+      createdAt: at(0),
+      requestId: "req-sub-1",
+      modelInfo: { modelName: "gpt-5" },
+    }).replace(/'/g, "''");
+    const cVal = JSON.stringify({
+      type: 2,
+      createdAt: at(1),
+      requestId: "count-sub-1",
+      usageUuid: "u-sub-1",
+      tokenCount: { inputTokens: 500, outputTokens: 25 },
+    }).replace(/'/g, "''");
+    execSql(
+      dbPath,
+      [
+        "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+        `INSERT INTO cursorDiskKV (key, value) VALUES ('composerData:sub-comp-1', '${subComposer}');`,
+        `INSERT INTO cursorDiskKV (key, value) VALUES ('bubbleId:sub-comp-1:u1', '${uVal}');`,
+        `INSERT INTO cursorDiskKV (key, value) VALUES ('bubbleId:sub-comp-1:t1', '${cVal}');`,
+      ].join("\n")
+    );
+    const { records } = await scanWithNotices();
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      isSubagent: true,
+      agentId: "sub-comp-1",
+      parentAgentId: "parent-comp-1",
+      agentRole: "explore",
+    });
+  });
 });

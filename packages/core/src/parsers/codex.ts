@@ -1,3 +1,4 @@
+import { recordReaderSkips } from "./utils/reader-metrics.js";
 /**
  * @sriinnu/tokmeter-core — Codex CLI session parser.
  *
@@ -39,6 +40,7 @@ import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import * as zlib from "node:zlib";
 
+import { sanitizeDataLabel } from "../display-safety.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type {
   ProviderId,
@@ -54,6 +56,8 @@ import {
   findFiles,
   getConfiguredProviderPaths,
   mapWithConcurrency,
+  recordReaderBytes,
+  recordReaderCacheOutcome,
   visitJsonlLines,
 } from "./utils.js";
 
@@ -147,9 +151,29 @@ interface CodexEvent {
     thread_source?: string;
     parent_thread_id?: string;
     cwd?: string;
-    source?: string | Record<string, unknown>;
+    source?:
+      | string
+      | {
+          subagent?:
+            | string
+            | {
+                thread_spawn?: {
+                  parent_thread_id?: string;
+                  agent_nickname?: string;
+                  agent_role?: string;
+                  [key: string]: unknown;
+                };
+                [key: string]: unknown;
+              };
+          [key: string]: unknown;
+        };
     model_provider?: string;
     agent_nickname?: string;
+    agent_role?: string;
+    team_name?: string;
+    teamName?: string;
+    swarm_name?: string;
+    swarmName?: string;
     git?: {
       repository_url?: string;
       branch?: string;
@@ -173,6 +197,11 @@ interface CodexParseState {
   legacyRecordTurns: Map<number, string>;
   /** From this rollout's own (first) session_meta. */
   isSubagent: boolean;
+  agentId?: string;
+  parentAgentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentGroup?: string;
   /** Whether the first session_meta has been applied. */
   sawSessionMeta: boolean;
   /** Whether this rollout has started a turn of its own yet. */
@@ -198,17 +227,70 @@ function defaultState(): CodexParseState {
   };
 }
 
+function trimNonEmpty(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = sanitizeDataLabel(value, 256);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 /**
  * Whether a session_meta payload describes a multi-agent subagent thread.
  * One definition for the file grouping (readSessionMeta) and the records, so
  * the two can't disagree about which rollouts are subagents.
  */
-function isSubagentMeta(p: NonNullable<CodexEvent["payload"]>): boolean {
+function isSubagentSessionMeta(p: NonNullable<CodexEvent["payload"]>): boolean {
+  const hasSubagentSource =
+    typeof p.source === "object" &&
+    p.source !== null &&
+    "subagent" in p.source &&
+    p.source.subagent !== undefined &&
+    p.source.subagent !== null;
   return (
     p.thread_source === "subagent" ||
-    (typeof p.parent_thread_id === "string" && p.parent_thread_id.length > 0) ||
-    (typeof p.source === "object" && p.source !== null && "subagent" in p.source)
+    (typeof p.parent_thread_id === "string" && p.parent_thread_id.trim().length > 0) ||
+    hasSubagentSource
   );
+}
+
+interface CodexAgentMeta {
+  isSubagent: boolean;
+  agentId?: string;
+  parentAgentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentGroup?: string;
+}
+
+function extractCodexAgentMeta(p: NonNullable<CodexEvent["payload"]>): CodexAgentMeta {
+  const isSubagent = isSubagentSessionMeta(p);
+  const agentId = trimNonEmpty(p.id);
+  const subagentSource =
+    typeof p.source === "object" && p.source !== null ? p.source.subagent : undefined;
+  const threadSpawn =
+    typeof subagentSource === "object" && subagentSource !== null
+      ? subagentSource.thread_spawn
+      : undefined;
+  const spawnParent = trimNonEmpty(threadSpawn?.parent_thread_id);
+  const parentAgentId = isSubagent ? (trimNonEmpty(p.parent_thread_id) ?? spawnParent) : undefined;
+  const agentName = trimNonEmpty(p.agent_nickname) ?? trimNonEmpty(threadSpawn?.agent_nickname);
+  const agentRole =
+    trimNonEmpty(p.agent_role) ??
+    trimNonEmpty(threadSpawn?.agent_role) ??
+    trimNonEmpty(subagentSource) ??
+    trimNonEmpty(
+      typeof subagentSource === "object" && subagentSource !== null
+        ? (subagentSource as { other?: unknown }).other
+        : undefined
+    );
+  const agentGroup = trimNonEmpty(p.team_name ?? p.teamName ?? p.swarm_name ?? p.swarmName);
+  return {
+    isSubagent,
+    agentId,
+    parentAgentId,
+    agentName,
+    agentRole,
+    agentGroup,
+  };
 }
 
 /** Extract project name from cwd path (last directory component). */
@@ -471,9 +553,10 @@ async function readSessionMeta(
             // the PARENT's session_meta right after their own, and reading
             // that one would misattribute the file to the parent thread.
             const p = evt.payload;
+            const agentMeta = extractCodexAgentMeta(p);
             sessionId = p.id ?? "";
             forkedFromId = p.forked_from_id ?? null;
-            isSubagent = isSubagentMeta(p);
+            isSubagent = agentMeta.isSubagent;
             break;
           }
         } catch {
@@ -646,8 +729,14 @@ function foldCodexEvent(
   if (evt.type === "session_meta" && evt.payload && !state.sawSessionMeta) {
     // FIRST session_meta only: a subagent rollout replays its parent's next.
     state.sawSessionMeta = true;
+    const agentMeta = extractCodexAgentMeta(evt.payload);
     if (evt.payload.id) state.sessionId = evt.payload.id;
-    state.isSubagent = isSubagentMeta(evt.payload);
+    state.isSubagent = agentMeta.isSubagent;
+    state.agentId = agentMeta.agentId;
+    state.parentAgentId = agentMeta.parentAgentId;
+    state.agentName = agentMeta.agentName;
+    state.agentRole = agentMeta.agentRole;
+    state.agentGroup = agentMeta.agentGroup;
     if (evt.payload.cwd) {
       state.project = projectFromCwd(evt.payload.cwd);
       state.cwd = evt.payload.cwd;
@@ -745,6 +834,11 @@ function foldCodexEvent(
       // Subagent cost is its own line in the signals (subagentToday); Codex
       // knew which rollouts were subagents but never said so on the records.
       ...(state.isSubagent ? { isSubagent: true } : {}),
+      ...(state.agentId ? { agentId: state.agentId } : {}),
+      ...(state.parentAgentId ? { parentAgentId: state.parentAgentId } : {}),
+      ...(state.agentName ? { agentName: state.agentName } : {}),
+      ...(state.agentRole ? { agentRole: state.agentRole } : {}),
+      ...(state.agentGroup ? { agentGroup: state.agentGroup } : {}),
     })
   );
 }
@@ -843,6 +937,60 @@ export async function parseCodexFile(
   });
 }
 
+// Cache only clean, unchanged bounded scans. Any edit requires parsing the
+// whole winning rollout again: structured usage can supersede earlier legacy
+// events. Never persist these transient records or cache calculated costs.
+const warmRollouts = new Map<string, { key: string; records: TokenRecord[] }>();
+let warmCount = 0;
+function copyRollout(records: TokenRecord[]) {
+  return records.map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
+}
+async function rolloutRevision(file: string) {
+  try {
+    const st = await stat(file, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":");
+  } catch {
+    return undefined;
+  }
+}
+async function readRollout(file: string, size: number, opts?: ScanFilterOptions) {
+  const key = opts?.modifiedSinceMs !== undefined ? await rolloutRevision(file) : undefined;
+  const hit = warmRollouts.get(file);
+  if (key && hit?.key === key) {
+    warmRollouts.delete(file);
+    warmRollouts.set(file, hit);
+    recordReaderCacheOutcome("codex", "hit");
+    return copyRollout(hit.records);
+  }
+  let clean = true;
+  const records = await parseCodexFile(
+    file,
+    size,
+    (msg, detail) => {
+      clean = false;
+      opts?.onWarning?.(msg, detail);
+    },
+    (msg) => {
+      clean = false;
+      opts?.onNotice?.(msg);
+    }
+  );
+  recordReaderCacheOutcome("codex", hit && key ? "replacement" : "miss");
+  recordReaderBytes("codex", size);
+  if (clean && key && records.length <= 12000 && (await rolloutRevision(file)) === key) {
+    warmCount -= warmRollouts.get(file)?.records.length ?? 0;
+    warmRollouts.delete(file);
+    warmRollouts.set(file, { key, records: copyRollout(records) });
+    warmCount += records.length;
+    while (warmRollouts.size > 256 || warmCount > 24000) {
+      const first = warmRollouts.keys().next().value!;
+      warmCount -= warmRollouts.get(first)!.records.length;
+      warmRollouts.delete(first);
+    }
+  }
+  return records;
+}
+
 export class CodexParser implements SessionParser {
   readonly providerId = "codex" as const;
 
@@ -898,7 +1046,7 @@ export class CodexParser implements SessionParser {
       }
     }
     // Today-only scans skip files untouched since the watermark BEFORE the
-    // (expensive) fork-dedup + full re-parse. Codex keeps no record cache, so
+    // (expensive) fork-dedup and validation. Cold scans have no rollout cache, so
     // this is the single biggest win: a today refresh stops cold-reading
     // months of rollout-*.jsonl and reads only today's couple of files.
     if (opts?.modifiedSinceMs !== undefined) {
@@ -920,6 +1068,7 @@ export class CodexParser implements SessionParser {
       // the watermark: mtime can never drop a file that has real recent data. It
       // over-keeps rewritten-but-stale files (a blanked/backed-up old rollout) —
       // that's fine, (2) prunes those precisely and cheaply.
+      const candidates = allFiles.length;
       allFiles = await filterFilesByMtime(allFiles, watermark);
       // (2) newest-EVENT-time — the real drop authority. A 64 KB tail read gives
       // the file's newest event timestamp (append-only ⇒ newest is last). Drop
@@ -939,8 +1088,10 @@ export class CodexParser implements SessionParser {
         const t = newest[i];
         return t === null || t >= watermark;
       });
+      recordReaderSkips("codex", candidates - allFiles.length);
     }
     const files = await dedupForkedFiles(allFiles, opts?.onWarning);
+    recordReaderSkips("codex", allFiles.length - files.length);
 
     // Stat the winners once, then split by size. Large files are parsed ALONE
     // and streamed line-by-line (a 200 MB fork-replay rollout never overlaps
@@ -963,12 +1114,12 @@ export class CodexParser implements SessionParser {
 
     // Big ones: strictly one at a time.
     for (const f of large) {
-      await onFile(await parseCodexFile(f.file, f.size, opts?.onWarning, opts?.onNotice));
+      await onFile(await readRollout(f.file, f.size, opts));
     }
     // Small ones: a bounded concurrent batch. onFile's fold is synchronous, so
     // interleaved awaits here can't corrupt the caller's accumulators.
     await mapWithConcurrency(small, CODEX_SCAN_CONCURRENCY, async (f) => {
-      await onFile(await parseCodexFile(f.file, f.size, opts?.onWarning, opts?.onNotice));
+      await onFile(await readRollout(f.file, f.size, opts));
     });
   }
 }

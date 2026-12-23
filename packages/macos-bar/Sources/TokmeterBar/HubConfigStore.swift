@@ -14,6 +14,7 @@
 // The struct and field validation intentionally mirror config-service.ts's
 // `UserConfig` so both sides agree on schema, including min/max clamping.
 
+import AppKit
 import Combine
 import Foundation
 
@@ -204,6 +205,33 @@ final class HubConfigStore: ObservableObject {
         fresh.modifiedBy = .user
         fresh.modifiedAt = ISO8601DateFormatter().string(from: Date())
         persist(fresh)
+    }
+
+    /// Open the user's `~/.tokmeter/config.json` in the default editor. If
+    /// that path has been replaced with a symlink escaping its parent directory
+    /// (e.g. to `~/.ssh/id_rsa`), silently refuse rather than leak the target.
+    func openConfigFile() {
+        let configDir = URL(fileURLWithPath: storagePath).deletingLastPathComponent().path
+        let fm = FileManager.default
+
+        // Only initialize a default file when nothing (not even a dangling
+        // symlink) exists at `storagePath`.
+        if (try? fm.attributesOfItem(atPath: storagePath)) == nil {
+            update { _ in }
+        }
+
+        // Canonicalize both directory and file via realpath(3). If either fails
+        // or the target escapes its directory, refuse without falling back.
+        var resolvedDirBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        var resolvedFileBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(configDir, &resolvedDirBuf) != nil,
+              realpath(storagePath, &resolvedFileBuf) != nil else {
+            return
+        }
+        let resolvedDir = String(cString: resolvedDirBuf)
+        let resolvedFile = String(cString: resolvedFileBuf)
+        guard resolvedFile.hasPrefix(resolvedDir + "/") else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: resolvedFile))
     }
 
     // MARK: - Disk IO

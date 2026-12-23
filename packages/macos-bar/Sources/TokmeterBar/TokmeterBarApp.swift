@@ -1,33 +1,60 @@
 // TokmeterBarApp.swift — App entry point.
 //
 // Uses SwiftUI's MenuBarExtra to put a small icon + cost indicator in the
-// system menu bar. Clicking it opens the popover defined in TokmeterBarView.
+// system menu bar. Supports `--demo` for offline UI inspection without touching
+// live ~/.tokmeter, daemon sockets, Sparkle, or UserDefaults.standard.
 
 import SwiftUI
 
 @main
 struct TokmeterBarApp: App {
-    @StateObject private var loader = TokmeterLoader()
-    @StateObject private var updater = UpdaterController()
+    @StateObject private var loader: TokmeterLoader
+    @StateObject private var updater: UpdaterController
     @ObservedObject private var config = HubConfigStore.shared
+    private let demoOptions: DemoLaunchOptions
+    private let appStorageDefaults: UserDefaults
 
     init() {
-        AppTheme.migrateStoredPreference()
-        // Once-a-minute idle sampling for the late-night rest nudge.
-        RestNudgeMonitor.shared.start()
+        let options = DemoLaunchOptions.current
+        self.demoOptions = options
+
+        if options.isDemo {
+            let suiteName = "com.sriinnu.tokmeterbar.demo.\(UUID().uuidString)"
+            let isolatedDefaults = UserDefaults(suiteName: suiteName) ?? .standard
+            if let requestedTheme = options.theme {
+                isolatedDefaults.set(requestedTheme.rawValue, forKey: "appTheme")
+            }
+            self.appStorageDefaults = isolatedDefaults
+            _loader = StateObject(wrappedValue: DemoFixture.makeLoader(activeBurn: options.activeBurn))
+            _updater = StateObject(wrappedValue: UpdaterController(startingUpdater: false))
+
+            if let captureDir = options.captureDir {
+                Task { @MainActor in
+                    try? DemoFixture.exportCaptures(to: captureDir, activeBurn: options.activeBurn)
+                    NSApp.terminate(nil)
+                }
+            }
+        } else {
+            // Migrate any retired theme identifier before @AppStorage("appTheme") binds.
+            AppTheme.migrateStoredPreference(.standard)
+            self.appStorageDefaults = .standard
+            _loader = StateObject(wrappedValue: TokmeterLoader())
+            _updater = StateObject(wrappedValue: UpdaterController())
+            // Once-a-minute idle sampling for the late-night rest nudge.
+            RestNudgeMonitor.shared.start()
+        }
     }
 
     var body: some Scene {
         MenuBarExtra {
-            TokmeterBarView(loader: loader, updater: updater)
+            TokmeterBarView(loader: loader, updater: updater, demoOptions: demoOptions.isDemo ? demoOptions : nil)
+                .defaultAppStorage(appStorageDefaults)
         } label: {
             Label {
                 Text(costLabel)
             } icon: {
                 Image(systemName: "infinity")
             }
-            // Tint by the live health band when a source is active; the number
-            // stays visible so color is never the only signal (accessibility).
             .foregroundStyle(menubarTint)
             .accessibilityLabel(accessibilityLabel)
         }
@@ -36,18 +63,12 @@ struct TokmeterBarApp: App {
         Window("Tokmeter Hub", id: "tokmeter-hub") {
             HubView(loader: loader)
                 .frame(minWidth: 860, minHeight: 560)
+                .defaultAppStorage(appStorageDefaults)
         }
         .defaultSize(width: 980, height: 660)
         .windowResizability(.contentMinSize)
     }
 
-    /// Text shown next to the SF Symbol. For live context/block sources it
-    /// shows the % (the "how close to the cliff" signal); otherwise today's token count.
-    /// "?" when the daemon is unreachable and "…" while it starts or runs its
-    /// first scan. Only a live daemon gets a number: the loader keeps the last
-    /// fetched todayTokens through an outage, and before this the label kept
-    /// showing them (yesterday's count after midnight, "0 tok" on a cold
-    /// launch) because handleDaemonOffline clears lastError.
     private var costLabel: String {
         switch labelState {
         case .unavailable: return "?"
@@ -71,7 +92,6 @@ struct TokmeterBarApp: App {
         }
     }
 
-    /// The percentage for the selected live source, if it has data right now.
     private var activePct: Double? {
         switch config.config.colorSource {
         case .context: return loader.liveContextFillPct
@@ -80,8 +100,6 @@ struct TokmeterBarApp: App {
         }
     }
 
-    /// The health band for the selected source, or nil when there's nothing to
-    /// color (source off, or no data for the selected signal).
     private var menubarBand: HealthBand? {
         if labelState != .live { return nil }
         switch config.config.colorSource {
@@ -97,13 +115,10 @@ struct TokmeterBarApp: App {
         }
     }
 
-    /// Menubar tint: the band color when a source is live, else the normal
-    /// template appearance so the item looks native when coloring is off/idle.
     private var menubarTint: Color {
         menubarBand?.color ?? .primary
     }
 
-    /// VoiceOver-friendly description of the menu bar label.
     private var accessibilityLabel: String {
         switch labelState {
         case .unavailable: return "Tokmeter: daemon offline"

@@ -39,14 +39,86 @@ function seedLines(relDir: string, name: string, lines: unknown[]): string {
 }
 
 describe("CustomSourceParser", () => {
+  it("deduplicates a proven upstream receipt across routed writers and preserves retries", async () => {
+    const first = seedLines(".grok/usage", "a.jsonl", [
+      {
+        ts: 1_790_000_000_000,
+        id: "writer-a",
+        model: "gpt-5.4",
+        input_tokens: 40,
+        upstream_issuer: "OpenAI",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+      },
+    ]);
+    const second = seedLines(".chitragupta/usage", "b.jsonl", [
+      {
+        ts: 1_790_000_000_000,
+        id: "writer-b",
+        model: "gpt-5.4",
+        input_tokens: 40,
+        output_tokens: 7,
+        upstream_issuer: "openai",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+      },
+      {
+        ts: 1_790_000_000_001,
+        id: "writer-retry",
+        model: "gpt-5.4",
+        input_tokens: 10,
+        upstream_issuer: "openai",
+        upstream_account: "private-account",
+        upstream_response_id: "private-response",
+        upstream_attempt_id: "retry-2",
+      },
+    ]);
+    saveConfig(
+      {
+        ...DEFAULT_CONFIG,
+        modifiedBy: "user",
+        customSources: [
+          { path: first, format: "tokmeter-usage-jsonl", provider: "grok" },
+          { path: second, format: "tokmeter-usage-jsonl", provider: "chitragupta" },
+        ],
+      },
+      tmpDir
+    );
+
+    const records = await new CustomSourceParser().scan(tmpDir);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ provider: "grok", inputTokens: 40, outputTokens: 7 });
+    expect(records[0].upstreamReceiptKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(records)).not.toContain("private-account");
+    expect(JSON.stringify(records)).not.toContain("private-response");
+  });
+  it("keeps local responses distinct when upstream account scope is missing or malformed", async () => {
+    const path = seedLines(
+      ".routed/usage",
+      "usage.jsonl",
+      [undefined, "", "   ", 99].map((upstream_account, i) => ({
+        ts: 1_790_000_000_000,
+        id: "local-" + i,
+        model: "test",
+        input_tokens: 40,
+        upstream_issuer: "openai",
+        upstream_response_id: "shared",
+        upstream_account,
+      }))
+    );
+    registerSource({ path, format: "tokmeter-usage-jsonl", provider: "chitragupta" });
+    const records = await new CustomSourceParser().scan(tmpDir);
+    expect(records).toHaveLength(4);
+    expect(records.every((r) => !r.upstreamReceiptKey)).toBe(true);
+  });
   it("reads canonical lines, honours both key styles, dedups on id, and tags the provider", async () => {
-    seedLines(".ribhu/sessions", "s1.jsonl", [
+    seedLines(".grok/sessions", "s1.jsonl", [
       { role: "user", content: "hi" }, // not a usage line — ignored
       {
         ts: 1_790_000_000_000,
         id: "resp-1",
-        model: "ribhu-1",
-        project: "/Users/me/Personal/ribhu",
+        model: "grok-code",
+        project: "/Users/me/Personal/grok-app",
         input_tokens: 1000,
         output_tokens: 200,
         cache_read_tokens: 300,
@@ -54,35 +126,35 @@ describe("CustomSourceParser", () => {
       {
         ts: "2026-09-25T16:45:00.000Z",
         id: "resp-2",
-        model: "ribhu-1",
-        cwd: "/Users/me/Personal/ribhu",
+        model: "grok-code",
+        cwd: "/Users/me/Personal/grok-app",
         inputTokens: 50,
         outputTokens: 10,
       },
       {
         ts: 1_790_000_000_000,
         id: "resp-1", // duplicate response — must collapse
-        model: "ribhu-1",
+        model: "grok-code",
         input_tokens: 1000,
         output_tokens: 200,
       },
     ]);
 
     registerSource({
-      path: join(tmpDir, ".ribhu", "sessions"),
+      path: join(tmpDir, ".grok", "sessions"),
       format: "tokmeter-usage-jsonl",
-      provider: "ribhu",
-      label: "Ribhu",
+      provider: "grok",
+      label: "Grok",
     });
 
     const records = await new CustomSourceParser().scan(tmpDir);
     expect(records).toHaveLength(2);
-    expect(records.every((r) => r.provider === "ribhu")).toBe(true);
+    expect(records.every((r) => r.provider === "grok")).toBe(true);
 
     const r1 = records.find((r) => r.apiCallId === "resp-1")!;
     expect(r1.inputTokens).toBe(1000);
     expect(r1.cacheReadTokens).toBe(300);
-    expect(r1.project).toContain("ribhu");
+    expect(r1.project).toContain("grok-app");
 
     const r2 = records.find((r) => r.apiCallId === "resp-2")!;
     expect(r2.inputTokens).toBe(50);
@@ -90,9 +162,7 @@ describe("CustomSourceParser", () => {
   });
 
   it("reads nested usage objects and keeps per-response (router-varied) models under one provider", async () => {
-    // Ribhu routes through Chitragupta: provider stays "ribhu", model varies
-    // per line, and usage is nested under `usage`.
-    seedLines(".ribhu/sessions", "routed.jsonl", [
+    seedLines(".chitragupta/sessions", "routed.jsonl", [
       { role: "user", content: "hi", ts: 1_790_000_000_000 }, // content line — ignored
       {
         ts: 1_790_000_001_000,
@@ -111,14 +181,14 @@ describe("CustomSourceParser", () => {
     ]);
 
     registerSource({
-      path: join(tmpDir, ".ribhu", "sessions"),
+      path: join(tmpDir, ".chitragupta", "sessions"),
       format: "tokmeter-usage-jsonl",
-      provider: "ribhu",
+      provider: "chitragupta",
     });
 
     const records = await new CustomSourceParser().scan(tmpDir);
     expect(records).toHaveLength(2);
-    expect(records.every((r) => r.provider === "ribhu")).toBe(true);
+    expect(records.every((r) => r.provider === "chitragupta")).toBe(true);
     expect(new Set(records.map((r) => r.model))).toEqual(new Set(["claude-sonnet-4.6", "gpt-5.4"]));
     const r1 = records.find((r) => r.apiCallId === "r-1")!;
     expect(r1.inputTokens).toBe(1000);
@@ -172,17 +242,17 @@ describe("CustomSourceParser", () => {
       input_tokens: 100,
       output_tokens: 10,
     });
-    const dir = seedLines(".ribhu/usage", "u.jsonl", [
+    const dir = seedLines(".custom/usage", "u.jsonl", [
       line("local", "llama3.2:3b", "ollama"),
       line("cloud", "gpt-oss:120b-cloud", "ollama"),
       line("hosted", "deepseek-v4-pro", "deepseek"),
     ]);
-    registerSource({ path: dir, format: "tokmeter-usage-jsonl", provider: "ribhu" });
+    registerSource({ path: dir, format: "tokmeter-usage-jsonl", provider: "custom" });
 
     const records = await new CustomSourceParser().scan(tmpDir);
     const costOf = (id: string) => records.find((r) => r.apiCallId === id)?.usage?.cost;
 
-    expect(records.every((r) => r.provider === "ribhu")).toBe(true); // vendor never replaces the agent
+    expect(records.every((r) => r.provider === "custom")).toBe(true); // vendor never replaces the agent
     expect(costOf("local")).toBe("direct");
     expect(costOf("cloud")).not.toBe("direct");
     expect(costOf("hosted")).not.toBe("direct");
@@ -254,5 +324,135 @@ describe("CustomSourceParser", () => {
     await enrichCosts(records, pricing, "today", []);
     expect(records[0].cost).toBe(0.42);
     expect(records[0].usage?.cost).toBe("direct");
+  });
+
+  it("skips dot-directories like .receipts and extracts Sabha/sub-sub-agent/Ribhu attribution without fabricating main as subagent", async () => {
+    const dir = seedLines(".chitragupta/usage", "2026-12-21.jsonl", [
+      {
+        ts: 1_790_000_000_000,
+        id: "sabha-1",
+        model: "claude-sonnet-4-6",
+        input_tokens: 100,
+        output_tokens: 20,
+        agent_id: "chair",
+        agent_role: "chair",
+        sabha_id: "sabha-42",
+      },
+      {
+        ts: 1_790_000_001_000,
+        id: "sabha-2",
+        model: "claude-sonnet-4-6",
+        input_tokens: 50,
+        output_tokens: 10,
+        agent_id: "critic",
+        parent_agent_id: "chair",
+        agent_role: "critic",
+        agent_group: "sabha-42",
+      },
+      {
+        ts: 1_790_000_002_000,
+        id: "sabha-3",
+        model: "claude-sonnet-4-6",
+        input_tokens: 25,
+        output_tokens: 5,
+        agent_id: "sub-critic",
+        parent_agent_id: "critic",
+        sabhaId: "sabha-42",
+      },
+    ]);
+    // Duplicate receipt inside dot-directory must be skipped.
+    seedLines(".chitragupta/usage/.receipts/abc", "record.json", [
+      {
+        ts: 1_790_000_000_000,
+        id: "sabha-1-dup",
+        model: "claude-sonnet-4-6",
+        input_tokens: 999,
+        output_tokens: 999,
+      },
+    ]);
+    const laneDir = seedLines(".custom/usage", "s1.jsonl", [
+      {
+        ts: 1_790_000_003_000,
+        id: "lane-main",
+        model: "gpt-5",
+        input_tokens: 10,
+        output_tokens: 5,
+        agent: "main",
+        session: "session-r1",
+      },
+      {
+        ts: 1_790_000_004_000,
+        id: "lane-huddle",
+        model: "gpt-5",
+        input_tokens: 12,
+        output_tokens: 6,
+        agent: "huddle",
+        session: "session-r1",
+      },
+      {
+        ts: 1_790_000_005_000,
+        id: "lane-sub",
+        model: "gpt-5",
+        input_tokens: 14,
+        output_tokens: 7,
+        agent: "subagent",
+        session: "session-r1",
+      },
+    ]);
+    const legacyRibhuDir = seedLines(".ribhu/legacy", "skip.jsonl", [
+      {
+        ts: 1_790_000_006_000,
+        id: "should-skip",
+        model: "gpt-5",
+        input_tokens: 99,
+        output_tokens: 9,
+      },
+    ]);
+    saveConfig(
+      {
+        ...DEFAULT_CONFIG,
+        modifiedBy: "user",
+        customSources: [
+          { path: dir, format: "tokmeter-usage-jsonl", provider: "chitragupta" },
+          { path: laneDir, format: "tokmeter-usage-jsonl", provider: "custom" },
+          { path: legacyRibhuDir, format: "tokmeter-usage-jsonl", provider: "ribhu" },
+        ],
+      },
+      tmpDir
+    );
+
+    const records = await new CustomSourceParser().scan(tmpDir);
+    const byId = new Map(records.map((r) => [r.apiCallId, r]));
+    expect(byId.has("sabha-1-dup")).toBe(false);
+    expect(byId.has("should-skip")).toBe(false);
+    expect(byId.get("sabha-1")).toMatchObject({
+      agentId: "chair",
+      agentRole: "chair",
+      agentGroup: "sabha-42",
+    });
+    expect(byId.get("sabha-1")?.isSubagent).toBeUndefined();
+    expect(byId.get("sabha-2")).toMatchObject({
+      isSubagent: true,
+      agentId: "critic",
+      parentAgentId: "chair",
+      agentRole: "critic",
+      agentGroup: "sabha-42",
+    });
+    expect(byId.get("sabha-3")).toMatchObject({
+      isSubagent: true,
+      agentId: "sub-critic",
+      parentAgentId: "critic",
+      agentGroup: "sabha-42",
+    });
+    expect(byId.get("lane-main")?.isSubagent).toBeUndefined();
+    expect(byId.get("lane-main")?.agentId).toBe("session-r1");
+    expect(byId.get("lane-huddle")?.isSubagent).toBeUndefined();
+    expect(byId.get("lane-huddle")?.agentRole).toBe("huddle");
+    expect(byId.get("lane-sub")).toMatchObject({
+      isSubagent: true,
+      agentId: "session-r1:subagent",
+      parentAgentId: "session-r1",
+      agentRole: "subagent",
+    });
   });
 });

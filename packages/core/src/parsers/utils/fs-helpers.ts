@@ -140,7 +140,8 @@ export async function findFiles(
   dir: string,
   predicate: (name: string) => boolean,
   maxDepth = 5,
-  maxFiles = DEFAULT_MAX_FILES
+  maxFiles = DEFAULT_MAX_FILES,
+  opts?: { skipDotEntries?: boolean }
 ): Promise<string[]> {
   const results: string[] = [];
 
@@ -159,6 +160,7 @@ export async function findFiles(
     }
 
     for (const entry of entries) {
+      if (opts?.skipDotEntries && entry.name.startsWith(".")) continue;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         await walk(join(current, entry.name), depth - 1);
       } else if (entry.isFile() && !entry.isSymbolicLink() && predicate(entry.name)) {

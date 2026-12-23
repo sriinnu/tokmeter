@@ -39,6 +39,7 @@ import {
   filterFilesByMtime,
   findFiles,
   getCachedRecords,
+  recordReaderBytes,
   setCachedRecords,
 } from "./utils.js";
 
@@ -54,6 +55,9 @@ interface HarnessEvent {
   id?: string;
   cwd?: string;
   origin?: string;
+  parentSession?: string;
+  delegationDepth?: number;
+  agentPreset?: string;
   data?: {
     inherited?: boolean;
     usage?: {
@@ -195,7 +199,7 @@ export class DeepSeekHarnessParser implements SessionParser {
 
     const records: TokenRecord[] = [];
     for (const file of files) {
-      const cached = await getCachedRecords(file, homeDir);
+      const cached = await getCachedRecords(file, homeDir, this.providerId);
       if (cached.hit) {
         records.push(...cached.records);
         continue;
@@ -203,7 +207,7 @@ export class DeepSeekHarnessParser implements SessionParser {
       // Compressed bytes can't resume from an offset, so a changed file is
       // re-read whole.
       const parsed = await this.parseFile(file, opts, homeDir);
-      records.push(...parsed);
+      for (const item of parsed) records.push(item);
     }
     return dedupAcrossFiles(records);
   }
@@ -216,7 +220,7 @@ export class DeepSeekHarnessParser implements SessionParser {
     // Stat before reading: an append during the read then fails the next
     // exact-match cache check instead of being skipped.
     let bytes: Buffer;
-    let snapshot: { mtimeMs: number; size: number };
+    let snapshot: { mtimeMs: number; size: number; dev: number; ino: number; ctimeMs: number };
     try {
       snapshot = await stat(file);
       if (snapshot.size > MAX_SESSION_BYTES) {
@@ -238,6 +242,8 @@ export class DeepSeekHarnessParser implements SessionParser {
     const seen = new Set<string>();
     let cwd: string | undefined;
     let sessionId: string | undefined;
+    let parentAgentId: string | undefined;
+    let agentRole: string | undefined;
     let isSubagent = false;
     let lastSeenMs: number | undefined;
     let malformedUsageLines = 0;
@@ -261,7 +267,19 @@ export class DeepSeekHarnessParser implements SessionParser {
       if (event.type === "session") {
         cwd = event.cwd;
         sessionId = event.id;
-        isSubagent = event.origin === "subagent";
+        const candidateParent =
+          typeof event.parentSession === "string" && event.parentSession.trim()
+            ? event.parentSession.trim()
+            : undefined;
+        parentAgentId =
+          candidateParent && candidateParent !== sessionId ? candidateParent : undefined;
+        agentRole =
+          typeof event.agentPreset === "string" && event.agentPreset.trim()
+            ? event.agentPreset.trim()
+            : undefined;
+        isSubagent =
+          event.origin === "subagent" ||
+          (typeof event.delegationDepth === "number" && event.delegationDepth > 0);
       } else if (event.type === "session/end-seed") {
         if (event.data?.inherited === true) {
           records = [];
@@ -301,6 +319,9 @@ export class DeepSeekHarnessParser implements SessionParser {
             cacheWriteTokens: cacheWrite,
             toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
             isSubagent: isSubagent ? true : undefined,
+            ...(sessionId ? { agentId: sessionId } : {}),
+            ...(parentAgentId ? { parentAgentId } : {}),
+            ...(agentRole ? { agentRole } : {}),
           })
         );
       }
@@ -336,9 +357,17 @@ export class DeepSeekHarnessParser implements SessionParser {
     await setCachedRecords(
       file,
       records,
-      { mtimeMs: snapshot.mtimeMs, sizeBytes: snapshot.size },
-      homeDir
+      {
+        mtimeMs: snapshot.mtimeMs,
+        sizeBytes: snapshot.size,
+        dev: snapshot.dev,
+        ino: snapshot.ino,
+        ctimeMs: snapshot.ctimeMs,
+      },
+      homeDir,
+      this.providerId
     );
+    recordReaderBytes(this.providerId, snapshot.size);
     return records;
   }
 }

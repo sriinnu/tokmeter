@@ -28,11 +28,11 @@ export type ProviderId =
   | "augment"
   | "copilot-cli"
   | "deepseek-harness"
-  // Agents with no native on-disk usage telemetry yet: they surface through a
+  | "ribhu"
+  // Agents with no native built-in parser yet: they surface through a
   // configured custom source (see CustomSourceParser) once they emit the
   // canonical usage-line format. `custom` is the catch-all for any other
   // registered path.
-  | "ribhu"
   | "chitragupta"
   | "grok"
   | "custom"
@@ -176,6 +176,12 @@ export interface TokenRecord {
    */
   apiCallId?: string;
   /**
+   * Opaque digest of an upstream receipt's issuer, account, response and
+   * optional attempt. This proves cross-writer identity without retaining
+   * account or receipt identifiers in snapshots or dashboard payloads.
+   */
+  upstreamReceiptKey?: string;
+  /**
    * Whether this record came from a subagent JSONL (path contains
    * `/subagents/`). Claude Code's Task tool spawns subagents that write to a
    * separate file; previously the parser's depth-3 cap missed them entirely
@@ -185,6 +191,16 @@ export interface TokenRecord {
    * subagent compaction record is `kind:"compaction"` AND `isSubagent:true`.
    */
   isSubagent?: boolean;
+  /** Provider-attested agent, thread, or cascade ID. */
+  agentId?: string;
+  /** Provider-attested parent session, thread, or cascade ID. */
+  parentAgentId?: string;
+  /** Provider-attested human-readable agent name/nickname. */
+  agentName?: string;
+  /** Provider-attested agent role or type (e.g. "Explore", "subagent"). */
+  agentRole?: string;
+  /** Provider-attested team or swarm identifier/name (only when explicitly present). */
+  agentGroup?: string;
   /**
    * The thread (or message) this record belongs to inside a source file that
    * many threads share: Zed's threads.db row id, Cursor's bubble key, the
@@ -197,6 +213,8 @@ export interface TokenRecord {
 
 /** Summary of token usage for a single model within a context. */
 export interface ModelSummary {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   model: string;
   provider: ProviderId;
   inputTokens: number;
@@ -224,6 +242,8 @@ export interface ProviderSummary {
 
 /** A single day's aggregated usage. */
 export interface DailyEntry {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   date: string; // YYYY-MM-DD
   totalTokens: number;
   inputTokens: number;
@@ -237,6 +257,8 @@ export interface DailyEntry {
 
 /** Full summary for a project. */
 export interface ProjectSummary {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   project: string;
   totalTokens: number;
   totalCost: number;
@@ -337,6 +359,8 @@ export interface ScanMeta {
 
 /** Overall usage stats returned by TokmeterCore. */
 export interface TokmeterStats {
+  /** Total-only telemetry, included in totalTokens but excluded from output. */
+  unclassifiedTokens?: number;
   totalTokens: number;
   totalCost: number;
   inputTokens: number;
@@ -396,6 +420,7 @@ export interface StatbarSignals {
     /** 0..1 — legacy read share: cacheRead / (input + cacheRead). */
     rate: number;
     /** 0..1 — cache reads divided by total canonical input, including writes. */
+    hasCacheTelemetry?: boolean;
     canonicalRate?: number;
     /** Alias of rate, kept explicit for consumers comparing both denominators. */
     readShare?: number;
@@ -432,7 +457,7 @@ export interface StatbarSignals {
     /** Minutes between the first and latest record in the active session group. */
     sessionAgeMinutes: number;
     /** How Tokmeter grouped the records to infer the active session. */
-    source: "sourceFile" | "project_provider_model" | "none";
+    source: "sourceFile" | "threadKey" | "project_provider_model" | "none";
     provider?: ProviderId;
     model?: string;
     project?: string;

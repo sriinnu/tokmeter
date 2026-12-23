@@ -95,7 +95,7 @@ Project future AI token costs based on historical burn rates. Calculates daily/w
 
 ### tokmeter_efficiency
 
-Token-efficiency ratios for a scope, project or set of providers: cache hit rate, reasoning and output shares of all tokens, input:output ratio, cost per 1M tokens and average cost per request — overall and per model, plus an estimated caching saving. Use it to compare how models spend tokens. For what caching actually saved in dollars and how many cache writes were never read back, use tokmeter_cache_efficiency; to rank models on one metric, use tokmeter_leaderboard.
+Token-efficiency ratios for a scope, project or set of providers: cache hit rate, reasoning and output shares of classified tokens, input:output ratio, cost per 1M tokens and average cost per request — overall and per model, plus an estimated caching saving. Use tokmeter_cache_efficiency for read and write counts and net API-rate estimates.
 
 ### tokmeter_leaderboard
 
@@ -107,7 +107,7 @@ Detect unusual spending patterns and anomalies in token usage. Identifies days o
 
 ### tokmeter_cache_efficiency
 
-Prompt-caching payoff for today, the last 7 days or this month, optionally for one provider or project: cache hit rate, cache read and write volumes, and a per-model breakdown, plus ESTIMATED dollars — savings (cached reads assumed ~90% cheaper than input), the write premium (assumed ~25% over input) and the net. The estimates use the scope's average input price, not each model's card. Use it to judge whether caching pays off; for general token ratios across models, use tokmeter_efficiency.
+Prompt-caching payoff for today, the last 7 days or this month, optionally for one provider or project: cache reads, writes and hit rate by model. Estimates net savings including write premiums from available daily prices and reports price coverage.
 
 ### tokmeter_git_cost
 

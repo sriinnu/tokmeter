@@ -24,46 +24,51 @@ struct ContextTelemetryPanel: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 // Three ORTHOGONAL buckets partition 100% of input → count is 3.
-                SectionHeader(label: "CACHE & CONTEXT", count: totalInput > 0 ? 3 : 0, theme: theme)
+                SectionHeader(label: "CACHE & CONTEXT", count: cache.measured ? 3 : 0, theme: theme)
             }
 
-            // HIT + MISS + WRITE are mutually exclusive and sum to ~100% of
-            // total input — no duplication. FRESH (= MISS + WRITE) is shown
-            // as a derived roll-up line below, not as a 4th equal card.
-            HStack(spacing: 8) {
-                TelemetryMini(
-                    label: "HIT",
-                    value: "\(pct(hit))%",
-                    tokens: cache.cacheReadTokens,
-                    fill: hit,
-                    color: cacheColor(hit),
-                    icon: "tray.full.fill",
-                    theme: theme
-                )
-                TelemetryMini(
-                    label: "MISS",
-                    value: "\(pct(miss))%",
-                    tokens: cache.inputTokens,
-                    fill: miss,
-                    color: miss >= 0.35 ? theme.statusWarning : bg.secondaryTextColor,
-                    icon: "tray",
-                    theme: theme
-                )
-                TelemetryMini(
-                    label: "WRITE",
-                    value: "\(pct(write))%",
-                    tokens: cache.cacheWriteTokens ?? 0,
-                    fill: write,
-                    color: c.accent,
-                    icon: "square.and.arrow.down.fill",
-                    theme: theme
-                )
+            if cache.measured {
+                // HIT + MISS + WRITE are mutually exclusive and sum to ~100% of
+                // total input — no duplication. FRESH (= MISS + WRITE) is shown
+                // as a derived roll-up line below, not as a 4th equal card.
+                HStack(spacing: 8) {
+                    TelemetryMini(
+                        label: "HIT",
+                        value: "\(pct(hit))%",
+                        tokens: cache.cacheReadTokens,
+                        fill: hit,
+                        color: cacheColor(hit),
+                        icon: "tray.full.fill",
+                        theme: theme
+                    )
+                    TelemetryMini(
+                        label: "MISS",
+                        value: "\(pct(miss))%",
+                        tokens: cache.inputTokens,
+                        fill: miss,
+                        color: miss >= 0.35 ? theme.statusWarning : bg.secondaryTextColor,
+                        icon: "tray",
+                        theme: theme
+                    )
+                    TelemetryMini(
+                        label: "WRITE",
+                        value: "\(pct(write))%",
+                        tokens: cache.cacheWriteTokens ?? 0,
+                        fill: write,
+                        color: c.accent,
+                        icon: "square.and.arrow.down.fill",
+                        theme: theme
+                    )
+                }
+
+                // Derived roll-up: fresh input is everything not served from cache
+                // (MISS + WRITE). Thin labeled line, warning-tinted when it climbs.
+                freshSummary
+
+            } else {
+                Text("Cache telemetry unavailable")
+                    .foregroundColor(bg.secondaryTextColor)
             }
-
-            // Derived roll-up: fresh input is everything not served from cache
-            // (MISS + WRITE). Thin labeled line, warning-tinted when it climbs.
-            freshSummary
-
             if let pressure = signals.contextPressure, pressure.status != "none" {
                 ContextDragRow(pressure: pressure, theme: theme)
             } else {

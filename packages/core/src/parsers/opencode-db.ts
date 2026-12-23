@@ -25,6 +25,7 @@
  * reported, so it maps straight onto inputTokens without adjustment.
  */
 
+import { sanitizeDataLabel } from "../display-safety.js";
 import { withServedBy } from "../pricing.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ProviderId, TokenRecord } from "../types.js";
@@ -40,7 +41,9 @@ import {
 /** The JSON message shape, shared by the `message.data` blob and legacy storage files. */
 export interface OpenCodeMessageData {
   id?: string;
+  sessionID?: string;
   role?: string;
+  agent?: string;
   modelID?: string;
   providerID?: string;
   cost?: number;
@@ -58,6 +61,9 @@ interface MessageRow {
   id: string;
   time_created: number;
   data: string;
+  session_id?: string | null;
+  parent_id?: string | null;
+  agent?: string | null;
   directory?: string | null;
   worktree?: string | null;
 }
@@ -78,6 +84,9 @@ interface SessionMessageRow {
   id: string;
   time_created: number;
   data: string;
+  session_id?: string | null;
+  parent_id?: string | null;
+  agent?: string | null;
   directory?: string | null;
 }
 
@@ -99,6 +108,14 @@ interface FlatSessionRow {
   title?: string;
   path?: string;
   cwd?: string;
+  parent_id?: string | null;
+  agent?: string | null;
+}
+
+function cleanLabel(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = sanitizeDataLabel(value, 256);
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 function hasTable(db: ReadonlySqlite, name: string): boolean {
@@ -119,7 +136,15 @@ export function openCodeMessageToRecord(
   msg: OpenCodeMessageData | null | undefined,
   provider: ProviderId,
   sourceFile: string,
-  fallback: { id?: string; timestamp?: number; cwd?: string | null; legacyJson?: boolean } = {}
+  fallback: {
+    id?: string;
+    timestamp?: number;
+    cwd?: string | null;
+    legacyJson?: boolean;
+    sessionId?: string | null;
+    parentSessionId?: string | null;
+    agentRole?: string | null;
+  } = {}
 ): TokenRecord | null {
   // A row whose JSON is not an object (e.g. "null") must skip, not throw —
   // a throw here would drop every other record in the database.
@@ -127,6 +152,13 @@ export function openCodeMessageToRecord(
   if (msg.role !== "assistant" || !msg.tokens || typeof msg.tokens !== "object") return null;
 
   const cwd = msg.path?.cwd || fallback.cwd || undefined;
+  const agentId = cleanLabel(fallback.sessionId ?? msg.sessionID);
+  // Note: NEVER read msg.parentID — in OpenCode messages that is a message ID (msg_...).
+  // Only session.parent_id / session_v2.parent_id / storage/session parentID denote subagents.
+  const rawParent = cleanLabel(fallback.parentSessionId);
+  const parentAgentId = rawParent && rawParent !== agentId ? rawParent : undefined;
+  const isSubagent = Boolean(parentAgentId);
+  const agentRole = cleanLabel(msg.agent ?? fallback.agentRole);
   const t = msg.tokens;
   const rec = createRecord({
     timestamp: msg.time?.created ?? fallback.timestamp,
@@ -139,6 +171,10 @@ export function openCodeMessageToRecord(
     cwd,
     sourceFile,
     apiCallId: msg.id || fallback.id,
+    ...(agentId ? { agentId } : {}),
+    ...(parentAgentId ? { parentAgentId } : {}),
+    ...(isSubagent ? { isSubagent: true } : {}),
+    ...(agentRole ? { agentRole } : {}),
     // In the database, one file holds every session: name the message so a
     // deleted session's usage can be kept (today-journal.ts). The JSON store
     // has a file per message, which is carried as a file.
@@ -250,7 +286,9 @@ async function readSessionMessages(
   add: (record: TokenRecord) => void
 ): Promise<void> {
   const joinSession = hasTable(db, "session_v2");
-  const sql = `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}
+  const hasParentId = joinSession && hasColumn(db, "session_v2", "parent_id");
+  const hasAgent = joinSession && hasColumn(db, "session_v2", "agent");
+  const sql = `SELECT m.id, m.time_created, m.data, m.session_id${joinSession ? ", s.directory" : ""}${hasParentId ? ", s.parent_id" : ""}${hasAgent ? ", s.agent" : ""}
        FROM session_message m
        ${joinSession ? "LEFT JOIN session_v2 s ON s.id = m.session_id" : ""}
       WHERE m.type = 'assistant'`;
@@ -261,6 +299,7 @@ async function readSessionMessages(
       {
         id: row.id,
         role: "assistant",
+        agent: msg.agent,
         modelID: msg.model?.id ?? msg.modelID,
         providerID: msg.model?.providerID ?? msg.providerID,
         path: msg.path,
@@ -270,7 +309,14 @@ async function readSessionMessages(
       },
       provider,
       dbPath,
-      { id: row.id, timestamp: row.time_created, cwd: row.directory }
+      {
+        id: row.id,
+        timestamp: row.time_created,
+        cwd: row.directory,
+        sessionId: row.session_id,
+        parentSessionId: row.parent_id,
+        agentRole: row.agent,
+      }
     );
     if (rec) add(rec);
   });
@@ -284,16 +330,22 @@ async function readJsonMessages(
 ): Promise<void> {
   const joinSession = hasTable(db, "session");
   const joinProject = joinSession && hasTable(db, "project");
-  const sql = `SELECT m.id, m.time_created, m.data${joinSession ? ", s.directory" : ""}${joinProject ? ", p.worktree" : ""}
+  const hasSessionId = hasColumn(db, "message", "session_id");
+  const hasParentId = joinSession && hasColumn(db, "session", "parent_id");
+  const hasAgent = joinSession && hasColumn(db, "session", "agent");
+  const sql = `SELECT m.id, m.time_created, m.data${hasSessionId ? ", m.session_id" : ""}${joinSession ? ", s.directory" : ""}${hasParentId ? ", s.parent_id" : ""}${hasAgent ? ", s.agent" : ""}${joinProject ? ", p.worktree" : ""}
        FROM message m
-       ${joinSession ? "LEFT JOIN session s ON s.id = m.session_id" : ""}
-       ${joinProject ? "LEFT JOIN project p ON p.id = s.project_id" : ""}`;
+       ${joinSession && hasSessionId ? "LEFT JOIN session s ON s.id = m.session_id" : ""}
+       ${joinProject && hasSessionId ? "LEFT JOIN project p ON p.id = s.project_id" : ""}`;
   await visitRows<MessageRow>(db, sql, (row) => {
     const msg = parseBlob<OpenCodeMessageData>(provider, row.id, row.data);
     const rec = openCodeMessageToRecord(msg, provider, dbPath, {
       id: row.id,
       timestamp: row.time_created,
       cwd: row.directory || row.worktree,
+      sessionId: row.session_id,
+      parentSessionId: row.parent_id,
+      agentRole: row.agent,
     });
     if (rec) add(rec);
   });
@@ -305,11 +357,23 @@ async function readFlatMessages(
   provider: ProviderId
 ): Promise<TokenRecord[]> {
   const sessionProjects = new Map<string, string>();
+  const sessionParents = new Map<string, string>();
+  const sessionAgents = new Map<string, string>();
   if (hasTable(db, "sessions")) {
-    await visitRows<FlatSessionRow>(db, "SELECT id, title, path, cwd FROM sessions", (s) => {
-      const project = s.path || s.cwd || s.title;
-      if (project) sessionProjects.set(s.id, canonicalizeProjectName(project, provider));
-    });
+    const hasParentId = hasColumn(db, "sessions", "parent_id");
+    const hasAgent = hasColumn(db, "sessions", "agent");
+    await visitRows<FlatSessionRow>(
+      db,
+      `SELECT id, title, path, cwd${hasParentId ? ", parent_id" : ""}${hasAgent ? ", agent" : ""} FROM sessions`,
+      (s) => {
+        const project = s.path || s.cwd || s.title;
+        if (project) sessionProjects.set(s.id, canonicalizeProjectName(project, provider));
+        const parent = cleanLabel(s.parent_id);
+        if (parent && parent !== s.id) sessionParents.set(s.id, parent);
+        const agent = cleanLabel(s.agent);
+        if (agent) sessionAgents.set(s.id, agent);
+      }
+    );
   }
 
   const idColumn = hasColumn(db, "messages", "id") ? "id, " : "";
@@ -318,6 +382,9 @@ async function readFlatMessages(
        FROM messages WHERE role = 'assistant'`;
   const records: TokenRecord[] = [];
   await visitRows<FlatMessageRow>(db, sql, (row) => {
+    const agentId = cleanLabel(row.session_id);
+    const parentAgentId = row.session_id ? sessionParents.get(row.session_id) : undefined;
+    const agentRole = row.session_id ? sessionAgents.get(row.session_id) : undefined;
     records.push(
       createRecord({
         timestamp: row.created_at ?? undefined,
@@ -326,6 +393,9 @@ async function readFlatMessages(
         project: (row.session_id && sessionProjects.get(row.session_id)) || provider,
         sourceFile: dbPath,
         apiCallId: row.id,
+        ...(agentId ? { agentId } : {}),
+        ...(parentAgentId ? { parentAgentId, isSubagent: true } : {}),
+        ...(agentRole ? { agentRole } : {}),
         ...(row.id ? { threadKey: row.id } : {}),
         inputTokens: row.input_tokens ?? 0,
         outputTokens: row.output_tokens ?? 0,

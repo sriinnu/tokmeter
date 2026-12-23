@@ -35,7 +35,7 @@ final class HeatmapDailyValuesTests: XCTestCase {
 
     @MainActor
     func testDailyValuesDisclosureFitsNarrowHubAndOffersNativeRowNavigation() throws {
-        for theme in [AppTheme.terminal, .glass] {
+        for theme in [AppTheme.terminal, .surya] {
             let model = ExpansionModel()
             let host = NSHostingView(rootView: DailyValuesFixture(model: model, theme: theme))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),

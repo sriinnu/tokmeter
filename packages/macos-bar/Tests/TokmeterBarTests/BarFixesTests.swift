@@ -123,7 +123,8 @@ final class BarFixesTests: XCTestCase {
             XCTAssertEqual(image?.isTemplate, true, provider)
         }
         XCTAssertNotNil(ProviderLogos.image(for: "antigravity"))
-        XCTAssertNil(ProviderLogos.image(for: "ribhu"))
+        XCTAssertNotNil(ProviderLogos.image(for: "ribhu"))
+        XCTAssertNil(ProviderLogos.image(for: "custom"))
         XCTAssertEqual(ProviderLogos.displayName("ribhu"), "Ribhu")
         XCTAssertEqual(ProviderLogos.displayName("brand-new-agent"), "brand-new-agent")
     }
@@ -221,15 +222,117 @@ final class BarFixesTests: XCTestCase {
         XCTAssertEqual(Fmt.interval(90), "1m 30s")
     }
 
+    func testCacheSplitPercentsNeverExceedHundred() {
+        let a = Fmt.cacheSplitPercents(hit: 0.865, miss: 0.105, write: 0.030)
+        XCTAssertEqual(a.hit + a.miss + a.write, 100)
+        XCTAssertLessThanOrEqual(a.hit + a.miss, 100)
+        XCTAssertEqual(a.hit, 87)
+        XCTAssertEqual(a.miss, 10)
+        XCTAssertEqual(a.write, 3)
+
+        let b = Fmt.cacheSplitPercents(hit: 0.865, miss: 0.135, write: 0.0)
+        XCTAssertEqual(b.hit + b.miss + b.write, 100)
+        XCTAssertLessThanOrEqual(b.hit + b.miss, 100)
+        XCTAssertEqual(b.hit, 87)
+        XCTAssertEqual(b.miss, 13)
+        XCTAssertEqual(b.write, 0)
+
+        let c = Fmt.cacheSplitPercents(hit: 0.87, miss: 0.10, write: 0.03)
+        XCTAssertEqual(c.hit, 87)
+        XCTAssertEqual(c.miss, 10)
+        XCTAssertEqual(c.write, 3)
+
+        let over = Fmt.cacheSplitPercents(hit: 0.865, miss: 0.135, write: 0.031)
+        XCTAssertLessThanOrEqual(over.hit + over.miss, 100)
+        XCTAssertEqual(over.write, 3)
+
+        let nonFinite = Fmt.cacheSplitPercents(hit: .nan, miss: -0.2, write: 0)
+        XCTAssertEqual(nonFinite.hit, 0)
+        XCTAssertEqual(nonFinite.miss, 0)
+        XCTAssertEqual(nonFinite.write, 0)
+    }
+
+    func testAspectFillRectLocksAnchorYAndCoversBounds() {
+        let bounds = CGRect(x: 200, y: 0, width: 400, height: 180)
+        let image = CGSize(width: 1448, height: 483) // tall overflow when scaled to 400px width? Actually 1448/483=3.0 -> 400x133 -> scaled to h=180 -> 540x180
+        let centered = aspectFillRect(imageSize: image, in: bounds)
+        XCTAssertLessThanOrEqual(centered.minX, bounds.minX)
+        XCTAssertGreaterThanOrEqual(centered.maxX, bounds.maxX)
+        XCTAssertLessThanOrEqual(centered.minY, bounds.minY)
+        XCTAssertGreaterThanOrEqual(centered.maxY, bounds.maxY)
+
+        // Wide container forces vertical overflow so anchorY=0.75 locks the 75% horizon line.
+        let wideBounds = CGRect(x: 275, y: 0, width: 642, height: 180)
+        let horizonLocked = aspectFillRect(imageSize: image, in: wideBounds, anchorY: 0.75)
+        XCTAssertGreaterThan(horizonLocked.height, wideBounds.height)
+        XCTAssertEqual(horizonLocked.minY + horizonLocked.height * 0.75, wideBounds.minY + wideBounds.height * 0.75, accuracy: 0.01)
+        XCTAssertLessThanOrEqual(horizonLocked.minY, wideBounds.minY)
+        XCTAssertGreaterThanOrEqual(horizonLocked.maxY, wideBounds.maxY)
+
+        let clampedLow = aspectFillRect(imageSize: image, in: wideBounds, anchorY: -0.5)
+        XCTAssertEqual(clampedLow.minY, wideBounds.minY, accuracy: 0.01)
+        let clampedHigh = aspectFillRect(imageSize: image, in: wideBounds, anchorY: 1.5)
+        XCTAssertEqual(clampedHigh.maxY, wideBounds.maxY, accuracy: 0.01)
+    }
+
+    func testTerminalDefaultAndVisibleThemePreferences() throws {
+        let suite = "ThemeCatalogTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        AppTheme.migrateStoredPreference(defaults)
+        XCTAssertNil(defaults.string(forKey: "appTheme"))
+        XCTAssertEqual(AppTheme.defaultTheme, .terminal)
+        XCTAssertEqual(AppTheme.allCases.count, 8)
+        XCTAssertEqual(AppTheme.allCases.first, .terminal)
+        let visible = AppTheme.families.flatMap(\.themes)
+        XCTAssertEqual(visible.count, 8)
+        XCTAssertEqual(visible.count, Set(visible).count)
+        XCTAssertEqual(Set(visible), [.terminal, .nocturne, .paper, .index,
+                                      .deck, .rams, .surya, .soma])
+        for theme in visible {
+            defaults.set(theme.rawValue, forKey: "appTheme")
+            AppTheme.migrateStoredPreference(defaults)
+            XCTAssertEqual(defaults.string(forKey: "appTheme"), theme.rawValue)
+            XCTAssertEqual(theme.pickerCase, theme)
+        }
+    }
+
     func testRetiredThemesMigrateToAVisibleOne() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "BarFixesTests-\(UUID().uuidString)"))
-        for (stored, expected) in [("synthwave", "terminal"), ("daylight", "paper"), ("noise", "nebula"),
-                                   ("paper", "paper")] {
+        let suite = "BarFixesTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let retiredExpectations: [(String, AppTheme)] = [
+            ("bloom", .index),
+            ("orbit", .index),
+            ("pump", .deck),
+            ("glass", .index),
+            ("aurora", .nocturne),
+            ("nebula", .nocturne),
+            ("meter", .rams),
+            ("passbook", .index),
+            ("daylight", .paper),
+            ("synthwave", .soma),
+            ("hud", .terminal),
+            ("blueprint", .terminal),
+            ("noise", .paper),
+            ("mint", .paper),
+        ]
+        XCTAssertEqual(retiredExpectations.count, 14)
+
+        for (stored, expected) in retiredExpectations {
+            XCTAssertEqual(AppTheme.resolve(rawValue: stored), expected, "resolve(\(stored))")
+            XCTAssertEqual(AppTheme.resolve(rawValue: "  \(stored.uppercased()) "), expected, "normalized resolve(\(stored))")
+            XCTAssertEqual(AppTheme(rawValue: stored), expected, "init(rawValue: \(stored))")
             defaults.set(stored, forKey: "appTheme")
             AppTheme.migrateStoredPreference(defaults)
-            XCTAssertEqual(defaults.string(forKey: "appTheme"), expected, stored)
-            XCTAssertTrue(AppTheme.allCases.contains(AppTheme(rawValue: expected)!))
+            XCTAssertEqual(defaults.string(forKey: "appTheme"), expected.rawValue, stored)
+            XCTAssertTrue(AppTheme.allCases.contains(expected))
         }
+
+        // Unknown raw strings fall back to default `.terminal`.
+        XCTAssertEqual(AppTheme.resolve(rawValue: "nonexistent-theme"), .terminal)
+        XCTAssertNil(AppTheme(rawValue: "nonexistent-theme"))
     }
 
     /// Ink on the selected fill must clear 4.5:1 against every stop, for
@@ -304,7 +407,7 @@ final class BarFixesTests: XCTestCase {
         XCTAssertEqual(loader.daemonPhase, .offline)
 
         let updater = UpdaterController(startingUpdater: false)
-        for theme in [AppTheme.deck, .meter, .rams, .pump, .passbook] {
+        for theme in [AppTheme.deck, .rams, .surya, .soma, .terminal, .paper, .index, .nocturne] {
             let host = NSHostingView(
                 rootView: FooterBar(
                     loader: loader,
@@ -373,7 +476,7 @@ final class BarFixesTests: XCTestCase {
                 current: 0.000250,
                 deltaPct: 100
             ),
-            theme: .nebula
+            theme: .nocturne
         )
         let rowHost = NSHostingView(rootView: anomalyRow.frame(width: 312).environment(\.colorScheme, .dark))
         rowHost.frame = NSRect(x: 0, y: 0, width: 312, height: 120)
@@ -398,7 +501,7 @@ final class BarFixesTests: XCTestCase {
         let sheetHost = NSHostingView(
             rootView: AnomalyDetailSheet(
                 response: anomalies,
-                theme: .nebula,
+                theme: .nocturne,
                 isPresented: .constant(true)
             )
             .frame(width: 400)
@@ -417,7 +520,7 @@ final class BarFixesTests: XCTestCase {
         """
         let card = try JSONDecoder().decode(ModelRateCard.self, from: Data(cardJSON.utf8))
         let ratesHost = NSHostingView(
-            rootView: RatesCardView(card: card, theme: .nebula, allTime: true)
+            rootView: RatesCardView(card: card, theme: .nocturne, allTime: true)
                 .frame(width: 360)
                 .environment(\.colorScheme, .dark)
         )
@@ -427,7 +530,7 @@ final class BarFixesTests: XCTestCase {
 
         let signals = try JSONDecoder().decode(StatbarSignals.self, from: Data(TimeOfDayTests.fixture.utf8))
         let cacheHost = NSHostingView(
-            rootView: CacheWalletDrawer(signals: signals, theme: .nebula, isPresented: .constant(true))
+            rootView: CacheWalletDrawer(signals: signals, theme: .nocturne, isPresented: .constant(true))
                 .frame(width: 400)
                 .environment(\.colorScheme, .dark)
         )
@@ -435,5 +538,28 @@ final class BarFixesTests: XCTestCase {
         cacheHost.layoutSubtreeIfNeeded()
         XCTAssertLessThanOrEqual(cacheHost.fittingSize.width, 401)
         XCTAssertGreaterThan(cacheHost.fittingSize.height, 0)
+    }
+
+    @MainActor
+    func testRefreshColorSignalsSkipsPublishingWhenUnchanged() async {
+        let loader = TokmeterLoader(startPolling: false)
+        var changes = 0
+        let sub = loader.objectWillChange.sink { _ in changes += 1 }
+        defer { sub.cancel() }
+        // Default test config has colorSource = .context or .off; calling refresh with
+        // unchanged nil value (daemon offline) must emit zero objectWillChange events.
+        loader.liveContextFillPct = nil
+        loader.blockPct = nil
+        changes = 0
+        await loader.refreshColorSignals()
+        await loader.refreshColorSignals()
+        XCTAssertEqual(changes, 0)
+
+        let h = try? JSONDecoder().decode(
+            HealthStatus.self,
+            from: Data(#"{"unpricedModels":["m1"],"unpricedRecords":3,"unpricedModelsTotal":142,"unpricedModelsTruncated":true}"#.utf8)
+        )
+        XCTAssertEqual(h?.unpricedModelsTotal, 142)
+        XCTAssertEqual(h?.unpricedModelsTruncated, true)
     }
 }

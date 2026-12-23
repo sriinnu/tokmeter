@@ -86,7 +86,10 @@ export async function enrichCosts(
   const costPromises = records.map(async (r) => {
     // An explicit tool-reported $0 is still a fact. Do not replace it with
     // an API-rate estimate or relabel it as missing pricing.
-    if (r.cost > 0 || r.usage?.cost === "direct") return;
+    if (r.usage?.cost === "direct") return;
+    // Cached calculated costs can belong to a newer price list than the seal.
+    const card = cardFor?.(r);
+    if (r.cost > 0 && !card) return;
     if (r.costEligible === false) {
       // Not a missing-pricing-data case (kosha may well have real rates for
       // this model) — an explicit per-record decision not to guess a cost
@@ -99,7 +102,6 @@ export async function enrichCosts(
       }
       return;
     }
-    const card = cardFor?.(r);
     if (card) {
       const prevCost = r.cost;
       const prevUsageCost = r.usage?.cost;

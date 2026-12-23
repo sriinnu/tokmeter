@@ -13,8 +13,9 @@
  *   refused connect fails in about a millisecond.
  */
 
+import { request as httpRequest } from "node:http";
 import type { ContextWindowInfo, SessionInfo, TokenUsage } from "./protocol.js";
-import { DAEMON_URL, daemonAuthHeader } from "./protocol.js";
+import { DAEMON_PORT, DAEMON_URL, daemonAuthHeader } from "./protocol.js";
 
 /** Wall-clock cap for one push, connect to close. */
 export const PUSH_BUDGET_MS = 150;
@@ -31,13 +32,65 @@ export interface PushOptions {
   timeoutMs?: number;
   /** WebSocket URL; defaults to the daemon's (honours TOKMETER_DAEMON_PORT). */
   url?: string;
+  /** Optional explicit HTTP push URL override. */
+  httpUrl?: string;
   /** `Bearer …` header; undefined reads the token file, null means no daemon. */
   authorization?: string | null;
 }
 
+function resolveHttpPushUrl(options: PushOptions): string | null {
+  if (options.httpUrl) return options.httpUrl;
+  // Explicit WS-only override (e.g. standalone WS servers) skips HTTP guessing.
+  if (options.url) return null;
+  return `http://127.0.0.1:${DAEMON_PORT + 1}/api/session-push`;
+}
+
+function pushViaHttp(
+  url: string,
+  authorization: string,
+  body: string,
+  timeoutMs: number
+): Promise<"ok" | "fallback-ws" | "failed"> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: "ok" | "fallback-ws" | "failed") => {
+      if (settled) return;
+      settled = true;
+      resolve(outcome);
+    };
+    const req = httpRequest(
+      url,
+      {
+        method: "POST",
+        timeout: timeoutMs,
+        headers: {
+          Authorization: authorization,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          Connection: "close",
+        },
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        res.resume();
+        if (status >= 200 && status < 300) finish("ok");
+        else if (status === 404) finish("fallback-ws");
+        else finish("failed");
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      finish("failed");
+    });
+    req.on("error", () => finish("failed"));
+    req.end(body);
+  });
+}
+
 /**
- * Connect, send one `update`, close. Resolves `true` once the message was
- * handed to the socket, `false` when it never got that far.
+ * Push one live session update. Prefers the lightweight `POST /api/session-push`
+ * HTTP route (`node:http`, ~2-3ms, zero `ws` import); falls back to the legacy
+ * WebSocket `update` frame only when talking to an older daemon that returns 404.
  */
 export async function pushSessionUpdate(
   push: SessionPush,
@@ -49,6 +102,13 @@ export async function pushSessionUpdate(
     const authorization =
       options.authorization === undefined ? daemonAuthHeader() : options.authorization;
     if (!authorization) return false;
+
+    const httpUrl = resolveHttpPushUrl(options);
+    if (httpUrl) {
+      const outcome = await pushViaHttp(httpUrl, authorization, JSON.stringify(push), timeoutMs);
+      if (outcome === "ok") return true;
+      if (outcome === "failed") return false;
+    }
 
     const { default: WebSocket } = await import("ws");
     const remaining = timeoutMs - (Date.now() - started);

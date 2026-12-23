@@ -105,6 +105,11 @@ async function main() {
     process.exit(0);
   }
 
+  if (args.command === "bar") {
+    await runBar(args);
+    return;
+  }
+
   const core = new TokmeterCore({ skipPricing: args.light });
 
   if (args.command === "live") {
@@ -316,11 +321,6 @@ async function main() {
 
   if (args.command === "git") {
     await runGit(args);
-    return;
-  }
-
-  if (args.command === "bar") {
-    await runBar(args);
     return;
   }
 

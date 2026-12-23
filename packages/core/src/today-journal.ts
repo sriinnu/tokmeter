@@ -55,6 +55,11 @@ import { isValidRecord, recordFingerprint } from "./aggregates.js";
 import { endOfLocalDay, localDateKey, startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
+import {
+  mergeResponseMaxima,
+  reconcileResponseRecords,
+  stableResponseKey,
+} from "./response-identity.js";
 import type { ProviderId, TokenRecord } from "./types.js";
 
 const JOURNAL_DIR_NAME = ".cache/tokmeter/today";
@@ -97,21 +102,6 @@ const NEVER_CARRIED_WITHOUT_THREAD = new Set<ProviderId>([
   "cursor",
   "vscode-copilot",
   "codex-desktop",
-]);
-
-/**
- * Providers whose `apiCallId` is the provider's own id for one response
- * (message.id, response_id, a message uuid), unchanged when the file around
- * it is rewritten. Only these carry single records that vanish from a file
- * that still exists.
- */
-const STABLE_RECORD_IDS = new Set<ProviderId>([
-  "claude-code",
-  "codex",
-  "kimi",
-  "copilot-cli",
-  "deepseek-harness",
-  "muse",
 ]);
 
 /** Carried-unit key for one record gone from a file that still exists. */
@@ -317,6 +307,19 @@ function toMap(obj: Record<string, TokenRecord[]> | undefined): Map<string, Toke
                   .slice(0, 256),
               }),
         };
+        for (const field of [
+          "agentId",
+          "parentAgentId",
+          "agentName",
+          "agentRole",
+          "agentGroup",
+        ] as const) {
+          if (field in normalized) {
+            const cleaned = sanitizeDataLabel(normalized[field], 256);
+            if (cleaned) normalized[field] = cleaned;
+            else delete normalized[field];
+          }
+        }
         return isValidRecord(normalized) ? [normalized] : [];
       });
       validRecords += safeRecords.length;
@@ -336,20 +339,33 @@ function toMap(obj: Record<string, TokenRecord[]> | undefined): Map<string, Toke
  * response id, the same thread, or the same fingerprint.
  */
 export function withCarried(live: TokenRecord[], carried: Iterable<TokenRecord>): TokenRecord[] {
-  const ids = new Set<string>();
+  const out = reconcileResponseRecords(live);
+  const responsePositions = new Map<string, number>();
+  const threads = new Set<string>();
   const fingerprints = new Set<string>();
-  const remember = (r: TokenRecord) => {
-    if (r.apiCallId) ids.add(`${r.provider}|${r.apiCallId}`);
-    if (r.threadKey) ids.add(`${r.provider}|thread:${r.threadKey}`);
+  for (let i = 0; i < out.length; i++) {
+    const r = out[i]!;
+    const response = stableResponseKey(r);
+    if (response) responsePositions.set(response, i);
+    else if (r.threadKey) threads.add(`${r.provider}\u0000${r.threadKey}`);
     fingerprints.add(recordFingerprint(r));
-  };
-  for (const r of live) remember(r);
-  const out = [...live];
+  }
   for (const r of carried) {
-    if (r.apiCallId && ids.has(`${r.provider}|${r.apiCallId}`)) continue;
-    if (r.threadKey && ids.has(`${r.provider}|thread:${r.threadKey}`)) continue;
+    const response = stableResponseKey(r);
+    if (response) {
+      const position = responsePositions.get(response);
+      if (position === undefined) {
+        responsePositions.set(response, out.length);
+        out.push(r);
+      } else {
+        out[position] = mergeResponseMaxima(out[position]!, r);
+      }
+      continue;
+    }
+    if (r.threadKey && threads.has(`${r.provider}\u0000${r.threadKey}`)) continue;
     if (fingerprints.has(recordFingerprint(r))) continue;
-    remember(r);
+    if (r.threadKey) threads.add(`${r.provider}\u0000${r.threadKey}`);
+    fingerprints.add(recordFingerprint(r));
     out.push(r);
   }
   return out;
@@ -444,19 +460,12 @@ export class TodayJournal {
     const start = startOfLocalDay(now);
     const nextDay = endOfLocalDay(now) + 1;
     const liveByUnit = new Map<string, TokenRecord[]>();
-    // Keep provider namespaces distinct without allocating a composite string per record.
-    const liveIds = new Map<ProviderId, Set<string>>();
+    const liveIds = new Set<string>();
     const sharedFilesRead = new Set<string>();
     for (const r of live) {
       if (r.threadKey && r.sourceFile) sharedFilesRead.add(sharedFileOf(r));
-      if (r.apiCallId) {
-        let ids = liveIds.get(r.provider);
-        if (!ids) {
-          ids = new Set();
-          liveIds.set(r.provider, ids);
-        }
-        ids.add(r.apiCallId);
-      }
+      const response = stableResponseKey(r);
+      if (response) liveIds.add(response);
       if (!(r.timestamp >= start && r.timestamp < nextDay)) continue;
       const unit = unitOf(r);
       if (unit === null) continue;
@@ -497,9 +506,9 @@ export class TodayJournal {
     for (const [unit, records] of this.lastSeen) {
       if (!liveByUnit.has(unit)) continue;
       for (const r of records) {
-        if (!r.apiCallId || !STABLE_RECORD_IDS.has(r.provider)) continue;
-        if (liveIds.get(r.provider)?.has(r.apiCallId)) continue;
-        const key = `${unit}${GONE}${r.apiCallId}`;
+        const response = stableResponseKey(r);
+        if (!response || liveIds.has(response)) continue;
+        const key = `${unit}${GONE}${response}`;
         if (this.carried.has(key)) continue;
         this.carried.set(key, [r]);
         dirty = true;
@@ -516,7 +525,8 @@ export class TodayJournal {
       if (this.carried.delete(unit)) returned.push(unit);
     }
     for (const [key, [r]] of this.carried) {
-      if (key.includes(GONE) && r!.apiCallId && liveIds.get(r!.provider)?.has(r!.apiCallId)) {
+      const response = stableResponseKey(r!);
+      if (key.includes(GONE) && response && liveIds.has(response)) {
         this.carried.delete(key);
         returned.push(key);
       }

@@ -20,6 +20,7 @@ struct ModelsSection: View {
     let theme: AppTheme
     /// Opens the Rates panel ($ per million per model, and the price source).
     var showRates: Binding<Bool>? = nil
+    var isVisible: Bool = true
 
     @State private var showToday: Bool = true
     @State private var showAllModels: Bool = false
@@ -73,7 +74,7 @@ struct ModelsSection: View {
             if theme == .paper { InkRule().padding(.bottom, -2) }
             HStack(alignment: .center) {
                 SectionHeader(
-                    label: showToday ? "TODAY'S MODELS" : "TOP MODELS",
+                    label: showToday ? "TODAY’S MODELS" : "TOP MODELS",
                     count: availableModels.count,
                     theme: theme,
                     ruled: false
@@ -87,7 +88,7 @@ struct ModelsSection: View {
 
             if loader.daemonPhase == .warming {
                 ForEach(0..<3, id: \.self) { _ in
-                    ShimmerBar(width: 280, height: 14, breathToggle: true)
+                    ShimmerBar(width: 280, height: 14, breathToggle: isVisible)
                 }
             } else if activeModels.isEmpty {
                 Text(showToday ? "No model activity yet today." : "No model data.")
@@ -213,10 +214,10 @@ struct ModelsSection: View {
         return HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(Fmt.rowModelName(model.model))
-                    .font(Broadsheet.display(12.5, weight: .semibold))
+                    .font(Broadsheet.display(13, weight: .semibold))
                     .foregroundColor(Broadsheet.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 9, design: .serif).italic())
@@ -224,7 +225,7 @@ struct ModelsSection: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 132, alignment: .leading)
+            .frame(width: 158, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Broadsheet.ink.opacity(0.18)).frame(height: 0.5)
@@ -291,66 +292,52 @@ struct ModelsSection: View {
                 ProviderMark(provider: model.provider, size: 12, color: c.accent)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(Fmt.rowModelName(model.model))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .font(.system(size: 12, weight: .medium, design: theme.fonts.bodyDesign))
                         .foregroundColor(theme.backgroundMode.primaryTextColor)
-                        .lineLimit(1)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                         .truncationMode(.middle)
                     if let subtitle {
                         Text(subtitle)
-                            .font(.system(size: 8, design: theme.fonts.bodyDesign))
+                            .font(.system(size: 10, design: theme.fonts.bodyDesign))
                             .foregroundColor(theme.backgroundMode.secondaryTextColor)
-                            .lineLimit(1)
+                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .frame(width: 136, alignment: .leading)
-            GeometryReader { geo in
-                Capsule()
-                    .fill(Color.gray.opacity(0.15))
-                    .overlay(
-                        HStack {
-                            Capsule()
-                                .fill(
-                                    activityOnly
-                                        ? AnyShapeStyle(Color.gray.opacity(0.35))
-                                        : AnyShapeStyle(compositionFill(
-                                            output: model.outputTokens,
-                                            cacheRead: model.cacheReadTokens,
-                                            cacheWrite: model.cacheWriteTokens,
-                                            input: model.inputTokens,
-                                            reasoning: model.reasoningTokens,
-                                            theme: theme,
-                                            fallback: LinearGradient(
-                                                colors: [c.secondary, c.warm],
-                                                startPoint: .leading, endPoint: .trailing
-                                            )
-                                        ))
-                                )
-                                .frame(width: safeDim(geo.size.width * CGFloat(pct), floor: 4))
-                            Spacer(minLength: 0)
-                        }
-                    )
-                    .frame(height: 6)
-                    .animation(.spring(response: 0.6, dampingFraction: 0.75), value: pct)
-            }
-            .frame(height: 6)
+            .frame(width: 158, alignment: .leading)
+            ModelShareBar(theme: theme, fraction: pct, fill:
+                activityOnly
+                    ? AnyShapeStyle(Color.gray.opacity(0.35))
+                    : AnyShapeStyle(compositionFill(
+                        output: model.outputTokens,
+                        cacheRead: model.cacheReadTokens,
+                        cacheWrite: model.cacheWriteTokens,
+                        input: model.inputTokens,
+                        reasoning: model.reasoningTokens,
+                        theme: theme,
+                        fallback: LinearGradient(
+                            colors: [c.secondary, c.warm],
+                            startPoint: .leading, endPoint: .trailing
+                        )
+                    ))
+            )
             .help(modelHelp(model, activityOnly: activityOnly))
             if activityOnly {
                 let isFree = Fmt.isFreeModel(model.model)
                 Text(isFree ? "free" : "—")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(isFree ? c.accent : theme.backgroundMode.secondaryTextColor)
                     .lineLimit(1)
-                    .frame(width: 56, alignment: .trailing)
+                    .frame(width: 62, alignment: .trailing)
                     .help(isFree ? "Free model: \(model.tokens.formatted()) tokens" : (model.tokens > 0 ? "Price unavailable: \(model.tokens.formatted()) tokens" : "Price unavailable"))
                     .accessibilityLabel(isFree ? "Free" : (model.tokens > 0 ? "Price unavailable, \(Fmt.number(model.tokens)) tokens" : "Price unavailable"))
             } else {
                 Text(Fmt.money(model.cost))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(theme.costInk)
-                    .frame(width: 56, alignment: .trailing)
+                    .frame(width: 62, alignment: .trailing)
             }
         }
     }
@@ -369,6 +356,9 @@ struct WeekSection: View {
     @ObservedObject var loader: TokmeterLoader
     @ObservedObject private var configStore = HubConfigStore.shared
     let theme: AppTheme
+    var isVisible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var animate: Bool { isVisible && !reduceMotion }
 
     /// 0→1 over ~0.9s on first appear. Drives a leading-edge mask so the
     /// chart reveals left-to-right like an ink pen drawing the line.
@@ -383,11 +373,12 @@ struct WeekSection: View {
             SectionHeader(label: "LAST 7 RECORDED DAYS", count: loader.recentDaily.count, theme: theme)
 
             if loader.daemonPhase == .warming {
-                ShimmerBar(width: 340, height: 60, breathToggle: true)
+                ShimmerBar(width: 340, height: 60, breathToggle: isVisible)
             } else if let custom = theme.skin?.spec.weekChart(
                 days: loader.recentDaily, style: style, theme: theme) {
                 custom
             } else {
+                let maxCost = max(loader.recentDaily.map(\.cost).max() ?? 1, 0.01)
                 Chart(loader.recentDaily) { day in
                     if style == .bars {
                         BarMark(
@@ -464,6 +455,7 @@ struct WeekSection: View {
                     }
                 }
                 .frame(height: 60)
+                .chartYScale(domain: 0...(maxCost * 1.35))
                 .chartYAxis(.hidden)
                 .chartXAxis {
                     AxisMarks { value in
@@ -482,13 +474,13 @@ struct WeekSection: View {
                 .mask(
                     GeometryReader { geo in
                         Rectangle()
-                            .frame(width: safeDim(geo.size.width * drawProgress))
+                            .frame(width: safeDim(geo.size.width * (animate ? drawProgress : 1)))
                     }
                 )
-                .animation(.spring(response: 0.7, dampingFraction: 0.80), value: loader.recentDaily.map(\.cost))
-                .animation(.spring(response: 0.5, dampingFraction: 0.80), value: style)
+                .animation(animate ? .spring(response: 0.7, dampingFraction: 0.80) : nil, value: loader.recentDaily.map(\.cost))
+                .animation(animate ? .spring(response: 0.5, dampingFraction: 0.80) : nil, value: style)
                 .onAppear {
-                    withAnimation(.easeOut(duration: 0.9)) { drawProgress = 1.0 }
+                    withAnimation(animate ? .easeOut(duration: 0.9) : nil) { drawProgress = 1.0 }
                 }
                 .chartOverlay { proxy in
                     GeometryReader { geometry in
@@ -523,6 +515,7 @@ struct SessionsSection: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
     @Binding var showAll: Bool
+    var isVisible: Bool = true
 
     private var c: ThemeColors { theme.colors }
 
@@ -532,7 +525,7 @@ struct SessionsSection: View {
 
             if loader.daemonPhase == .warming {
                 ForEach(0..<5, id: \.self) { _ in
-                    ShimmerBar(width: 340, height: 28, breathToggle: true)
+                    ShimmerBar(width: 340, height: 28, breathToggle: isVisible)
                 }
             } else {
                 let visible = showAll ? loader.todayProjects : Array(loader.todayProjects.prefix(8))
@@ -757,7 +750,6 @@ struct SessionsSection: View {
                         .truncationMode(.tail)
                 }
             }
-            .padding(.leading, theme == .passbook ? 52 : 0)
             .help(session.subagentTooltip ?? "")
             .accessibilityElement(children: .combine)
         }
@@ -889,17 +881,14 @@ struct SessionsSection: View {
     }
 
     /// Row background adapted per theme's card language — ruled on Paper,
-    /// black+green-border on Terminal, material on Glass, etc.
+    /// black+green-border on Terminal, etc.
     @ViewBuilder
     private var rowBackground: some View {
-        let radius: CGFloat = 8
         switch theme.cardMode {
+        case .indexPanel, .flatDark, .solarPlate, .lunarPlate:
+            CardBackground(role: c.accent, cardMode: theme.cardMode, themeColors: c)
         case .skin:
             Color.clear // the skin's ProjectRow draws its own chrome
-        case .lightPaper:
-            RoundedRectangle(cornerRadius: radius)
-                .fill(Color.white)
-                .shadow(color: Color.black.opacity(0.04), radius: 3, x: 0, y: 1)
         case .paperHairline:
             Rectangle().fill(Color.clear)
                 .overlay(alignment: .bottom) {
@@ -910,20 +899,6 @@ struct SessionsSection: View {
                 .fill(Color.black)
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .strokeBorder(c.secondary.opacity(0.30), lineWidth: 0.6))
-        case .hudPanel:
-            RoundedRectangle(cornerRadius: 4)
-                .fill(Color.gray.opacity(0.08))
-                .overlay(RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(c.secondary.opacity(0.22), lineWidth: 0.5))
-        case .neonOutlined:
-            RoundedRectangle(cornerRadius: radius)
-                .fill(Color.black.opacity(0.30))
-                .overlay(RoundedRectangle(cornerRadius: radius)
-                    .strokeBorder(c.primary.opacity(0.35), lineWidth: 0.8))
-        case .glassFrost:
-            FrostedGlassPanel(cornerRadius: radius)
-        default:
-            RoundedRectangle(cornerRadius: radius).fill(Color.gray.opacity(0.10))
         }
     }
 }

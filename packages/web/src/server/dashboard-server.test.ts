@@ -93,6 +93,9 @@ beforeEach(async () => {
       return;
     }
     res.setHeader("X-Tokmeter-Summary-Source", "cache");
+    if (req.url === "/api/summary") {
+      res.setHeader("X-Tokmeter-Refreshing", "true");
+    }
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify(
@@ -149,9 +152,11 @@ describe("app-owned dashboard server", () => {
     expect(summary.status).toBe(200);
     expect(JSON.parse(summary.body).stats.totalTokens).toBe(12345);
     expect(summary.headers["x-tokmeter-summary-source"]).toBe("cache");
+    expect(summary.headers["x-tokmeter-refreshing"]).toBe("true");
     expect(sawBearer).toBe(true);
     const live = await get(url, "/api/live", headers);
     expect(JSON.parse(live.body).aggregated.sessions).toBe(2);
+    expect(live.headers["x-tokmeter-refreshing"]).toBeUndefined();
     failUpstream = true;
     expect((await get(url, "/api/summary", headers)).status).toBe(503);
   });

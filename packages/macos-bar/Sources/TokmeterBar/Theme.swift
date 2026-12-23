@@ -1,31 +1,19 @@
-// Theme.swift — complete theme system for the menubar popover.
+// Theme.swift — curated 8-theme flagship system for TokmeterBar.
 //
-// Each theme is a full visual language, not just a palette. It defines:
-//   - six semantic color roles (primary/secondary/accent/highlight/warm/tertiary)
-//   - a background surface mode (dark, light cream, deep indigo, etc)
-//   - a hero header mode (gradient, calm, horizon, scanlines)
-//   - a card rendering mode (glossy, flat, paper, neon-outlined, HUD panel)
-//   - a typography hint (monospaced hero for HUD, rounded for the rest)
+// Four curated pairs:
+//   - Pro Dark:        Terminal (default), Carbon (rawValue: "nocturne")
+//   - Editorial Light: Paper, Index
+//   - Instruments:     Deck, Rams
+//   - Celestial:       Surya, Soma
 //
-// Switching a theme re-dresses every surface without changing any view logic.
-// The user picks a theme in Settings; persisted via @AppStorage("appTheme").
-//
-// Themes:
-//   • Prism     — dark glass, spectrum edges, gold monetary figures (default)
-//   • Carbon    — graphite panels, copper values, monospaced figures
-//   • Daylight  — cream/ivory light theme for light-mode Mac users
-//   • Synthwave — retrofuture horizon sun + grid + neon-outlined cards
-//   • HUD       — tactical sci-fi with mono typography and status overlays
-//   • Terminal  — pure CRT: black phosphor-green mono, scanlines, cursor
-//   • Paper     — editorial: warm cream, serif display numbers, hairlines
-//   • Glass     — translucent material panels + cool-neutral accents
+// Retired theme identifiers stored in UserDefaults migrate automatically via
+// `legacyRawThemeMap` and `AppTheme.migrateStoredPreference(_:)`.
 
 import SwiftUI
 
 // MARK: - Color roles
 
-/// Six semantic color roles used everywhere in the UI. Each theme provides
-/// its own values so changing themes re-tints the entire popover.
+/// Six semantic color roles used everywhere in the UI.
 struct ThemeColors {
     let primary: Color      // Hero gradient start, dominant tone
     let secondary: Color    // Hero gradient middle, primary data emphasis
@@ -37,8 +25,6 @@ struct ThemeColors {
 
 // MARK: - Semantic status colors
 
-/// Resolve from the selected theme, independently of the menu window's native
-/// appearance. MenuBarExtra can retain Dark Aqua while displaying light Glass.
 extension AppTheme {
     /// Shared burn-rate status for the popup, Hub tile, and sidebar badge.
     func burnRateColor(_ costPerHour: Double) -> Color {
@@ -68,203 +54,206 @@ extension AppTheme {
 
 // MARK: - Theme enum
 
-enum AppTheme: String, CaseIterable, Identifiable {
-    case nebula // Prism; retain the stored identifier for existing preferences.
-    case nocturne // Carbon; keep the stored identifier for existing preferences.
-    case daylight
-    case synthwave
-    case hud
+enum AppTheme: RawRepresentable, CaseIterable, Identifiable, Equatable, Hashable {
+    typealias RawValue = String
+
+    // Pro Dark
     case terminal
+    case nocturne   // Carbon
+    // Editorial Light
     case paper
-    case glass
-    case aurora // Lagoon; keep the stored identifier for existing preferences.
-    case blueprint
-    case noise
-    case mint
-    // Skins (Skins.swift): metaphor themes, one file each.
-    case meter
-    case pump
-    case rams
+    case index
+    // Instruments (Skins)
     case deck
-    case passbook
+    case rams
+    // Celestial
+    case surya
+    case soma
 
-    /// Order the picker shows. Hidden cases stay in the enum so persisted
-    /// settings don't crash on decode.
-    /// - Daylight: Paper covers light better.
-    /// - Blueprint: only the hero got the grid; rest was naked cream.
-    /// - Mint: warmer-Paper-cousin — concept didn't differentiate enough.
-    /// - HUD: even amber-rework couldn't carry it. Terminal owns the
-    ///   instrument-panel space already.
-    /// - Synthwave: costume that scrolling-grid couldn't save.
-    /// - Noise: yellow surfaces and white cards compete with usage colors.
-    static let allCases: [AppTheme] = [
-        .terminal, .paper, .meter, .pump, .rams, .deck, .passbook,
-        .nebula, .aurora, .nocturne, .glass,
-    ]
+    static let defaultTheme: AppTheme = .terminal
 
-    /// The visible theme a retired one maps to. A stored hidden theme kept
-    /// rendering (its code paths still exist) while the picker showed nothing
-    /// selected, so users were stuck on a look they couldn't see or leave.
-    var pickerCase: AppTheme {
+    var rawValue: String {
         switch self {
-        case .daylight, .mint, .blueprint: return .paper
-        case .hud, .synthwave: return .terminal
-        case .noise: return .nebula
-        default: return self
+        case .terminal: return "terminal"
+        case .nocturne: return "nocturne"
+        case .paper:    return "paper"
+        case .index:    return "index"
+        case .deck:     return "deck"
+        case .rams:     return "rams"
+        case .surya:    return "surya"
+        case .soma:     return "soma"
         }
     }
 
-    /// Rewrite a stored hidden theme to its visible replacement. Run once at
-    /// launch, before any @AppStorage("appTheme") reader renders.
+    /// Migration table mapping both active flagship raw values and all retired
+    /// theme identifiers to one of the 8 flagship themes.
+    static let legacyRawThemeMap: [String: AppTheme] = [
+        "terminal": .terminal,
+        "hud": .terminal,
+        "blueprint": .terminal,
+        "nocturne": .nocturne,
+        "nebula": .nocturne,
+        "aurora": .nocturne,
+        "paper": .paper,
+        "daylight": .paper,
+        "noise": .paper,
+        "mint": .paper,
+        "index": .index,
+        "bloom": .index,
+        "orbit": .index,
+        "glass": .index,
+        "passbook": .index,
+        "deck": .deck,
+        "pump": .deck,
+        "rams": .rams,
+        "meter": .rams,
+        "surya": .surya,
+        "soma": .soma,
+        "synthwave": .soma,
+    ]
+
+    static func resolveIfKnown(rawValue: String) -> AppTheme? {
+        let normalized = rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return legacyRawThemeMap[normalized]
+    }
+
+    static func resolve(rawValue: String) -> AppTheme {
+        resolveIfKnown(rawValue: rawValue) ?? .defaultTheme
+    }
+
+    init?(rawValue: String) {
+        guard let resolved = Self.resolveIfKnown(rawValue: rawValue) else { return nil }
+        self = resolved
+    }
+
+    struct Family: Identifiable {
+        let id: String
+        let themes: [AppTheme]
+    }
+
+    static let families = [
+        Family(id: "Pro Dark", themes: [.terminal, .nocturne]),
+        Family(id: "Editorial Light", themes: [.paper, .index]),
+        Family(id: "Instruments", themes: [.deck, .rams]),
+        Family(id: "Celestial", themes: [.surya, .soma]),
+    ]
+    static let allCases = families.flatMap(\.themes)
+
+    /// Flagship identity for compatibility with existing callers/tests.
+    var pickerCase: AppTheme { self }
+
+    /// Rewrite a stored legacy/retired theme string to its flagship replacement.
+    /// Run once at launch before `@AppStorage("appTheme")` binds.
     static func migrateStoredPreference(_ defaults: UserDefaults = .standard) {
         guard let raw = defaults.string(forKey: "appTheme"),
-              let stored = AppTheme(rawValue: raw),
-              stored.pickerCase != stored else { return }
-        defaults.set(stored.pickerCase.rawValue, forKey: "appTheme")
+              let resolved = resolveIfKnown(rawValue: raw),
+              resolved.rawValue != raw else { return }
+        defaults.set(resolved.rawValue, forKey: "appTheme")
     }
 
     var id: String { rawValue }
 
+    var celestial: Bool { self == .surya || self == .soma }
+
     var displayName: String {
         if let skin { return skin.spec.displayName }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.displayName
-        case .nebula:    return "Prism"
-        case .nocturne:  return "Carbon"
-        case .daylight:  return "Daylight"
-        case .synthwave: return "Synthwave"
-        case .hud:       return "HUD"
-        case .terminal:  return "Terminal"
-        case .paper:     return "Paper"
-        case .glass:     return "Glass"
-        case .aurora:    return "Lagoon"
-        case .blueprint: return "Blueprint"
-        case .noise:     return "Noise"
-        case .mint:      return "Mint"
+        case .terminal: return "Terminal"
+        case .nocturne: return "Carbon"
+        case .paper:    return "Paper"
+        case .index:    return "Index"
+        case .deck, .rams: return skin!.spec.displayName
+        case .surya:    return "Surya"
+        case .soma:     return "Soma"
         }
     }
 
     var tagline: String {
         if let skin { return skin.spec.tagline }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.tagline
-        case .nebula:    return "Iridescent edges, dark glass"
-        case .nocturne:  return "Graphite, copper, precise type"
-        case .daylight:  return "Cream daytime view"
-        case .synthwave: return "Retrofuture neon"
-        case .hud:       return "Tactical panel"
-        case .terminal:  return "CRT phosphor retro"
-        case .paper:     return "Editorial serif"
-        case .glass:     return "Frosted glass"
-        case .aurora:    return "Deep teal and clear mint"
-        case .blueprint: return "Drafting paper, cyan grid"
-        case .noise:     return "Neobrutalist canary yellow"
-        case .mint:      return "Warm peach + lime accent"
+        case .terminal: return "Phosphor console"
+        case .nocturne: return "Obsidian precision"
+        case .paper:    return "Daily broadsheet"
+        case .index:    return "Archival folio"
+        case .deck, .rams: return skin!.spec.tagline
+        case .surya:    return "Sunlit sanctuary"
+        case .soma:     return "Moonlit indigo"
         }
     }
 
     var icon: String {
         if let skin { return skin.spec.icon }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.icon
-        case .nebula:    return "diamond.fill"
-        case .nocturne:  return "square.stack.3d.up.fill"
-        case .daylight:  return "sun.max.fill"
-        case .synthwave: return "sunrise.fill"
-        case .hud:       return "scope"
-        case .terminal:  return "terminal.fill"
-        case .paper:     return "doc.text.fill"
-        case .glass:     return "circle.lefthalf.filled"
-        case .aurora:    return "water.waves"
-        case .blueprint: return "ruler.fill"
-        case .noise:     return "exclamationmark.octagon.fill"
-        case .mint:      return "leaf.fill"
+        case .terminal: return "terminal.fill"
+        case .nocturne: return "square.stack.3d.up.fill"
+        case .paper:    return "doc.text.fill"
+        case .index:    return "square.grid.3x3.fill"
+        case .deck, .rams: return skin!.spec.icon
+        case .surya:    return "sun.max.fill"
+        case .soma:     return "moon.stars.fill"
         }
     }
 
-    /// Convenience: whether the hero uses monospaced digits (HUD + Terminal +
-    /// Blueprint). Kept so the view has a quick readability signal.
+    /// Whether the hero uses monospaced digits.
     var monoHero: Bool {
-        switch self {
-        case .hud, .terminal, .blueprint: return true
-        default: return false
-        }
+        self == .terminal
     }
 
     var backgroundMode: BackgroundMode {
         if let skin { return .skin(skin) }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
-        case .nebula:    return .darkGradient
-        case .nocturne:  return .deepIndigo
-        case .daylight:  return .lightCream
-        case .synthwave: return .deepMagenta
-        case .hud:       return .tactical
-        case .terminal:  return .terminalBlack
-        case .paper:     return .paperWarm
-        case .glass:     return .glassBlur
-        case .aurora:    return .auroraDrift
-        case .blueprint: return .blueprintGrid
-        case .noise:     return .noiseYellow
-        case .mint:      return .mintPeach
+        case .terminal: return .terminalBlack
+        case .nocturne: return .deepIndigo
+        case .paper:    return .paperWarm
+        case .index:    return .indexWhite
+        case .deck, .rams: return .skin(skin!)
+        case .surya:    return .sunlitParchment
+        case .soma:     return .moonlitIndigo
         }
     }
 
     var heroMode: HeroMode {
         if let skin { return .skin(skin) }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
-        case .nebula:    return .nebulaGradient
-        case .nocturne:  return .nocturneCalm
-        case .daylight:  return .daylightSoft
-        case .synthwave: return .synthwaveHorizon
-        case .hud:       return .hudScanlines
-        case .terminal:  return .terminalCRT
-        case .paper:     return .paperEditorial
-        case .glass:     return .glassMaterial
-        case .aurora:    return .auroraDrift
-        case .blueprint: return .blueprintTechnical
-        case .noise:     return .noiseBrutal
-        case .mint:      return .mintEditorial
+        case .terminal: return .terminalCRT
+        case .nocturne: return .nocturneCalm
+        case .paper:    return .paperEditorial
+        case .index:    return .illustrated
+        case .deck, .rams: return .skin(skin!)
+        case .surya, .soma: return .celestial
         }
     }
 
     var cardMode: CardMode {
         if let skin { return .skin(skin) }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return .skin(skin!)
-        case .nebula:    return .glossyDark
-        case .nocturne:  return .flatDark
-        case .daylight:  return .lightPaper
-        case .synthwave: return .neonOutlined
-        case .hud:       return .hudPanel
-        case .terminal:  return .terminalPanel
-        case .paper:     return .paperHairline
-        case .glass:     return .glassFrost
-        case .aurora:    return .auroraGlass
-        case .blueprint: return .blueprintFrame
-        case .noise:     return .noiseStuck
-        case .mint:      return .mintHairline
+        case .terminal: return .terminalPanel
+        case .nocturne: return .flatDark
+        case .paper:    return .paperHairline
+        case .index:    return .indexPanel
+        case .deck, .rams: return .skin(skin!)
+        case .surya:    return .solarPlate
+        case .soma:     return .lunarPlate
         }
     }
 
-    /// Opaque monetary ink with contrast on each theme's light or dark surface.
+    /// Opaque monetary ink with >= 4.5:1 contrast on each theme's surface.
     var costInk: Color {
         if let skin { return skin.spec.costInk }
-        if self == .paper { return Broadsheet.ink }
-        if self == .nocturne { return Color(.sRGB, red: 1.0, green: 0.72, blue: 0.51) }
-        if self == .aurora { return Color(.sRGB, red: 1.0, green: 0.75, blue: 0.64) }
-        return backgroundMode.isLight
-            ? Color(.sRGB, red: 0.29, green: 0.13, blue: 0.005)
-            : Color(.sRGB, red: 1.0, green: 0.82, blue: 0.42)
+        switch self {
+        case .paper:    return Broadsheet.ink
+        case .index:    return colors.highlight
+        case .nocturne: return Color(.sRGB, red: 1.0, green: 0.72, blue: 0.51)
+        case .surya:    return Color(.sRGB, red: 0.280, green: 0.120, blue: 0.005) // #471F01 deep espresso saffron
+        case .soma:     return Color(.sRGB, red: 0.960, green: 0.914, blue: 0.784) // #F5E9C8 lunar ivory
+        default:
+            return backgroundMode.isLight
+                ? Color(.sRGB, red: 0.29, green: 0.13, blue: 0.005)
+                : Color(.sRGB, red: 1.0, green: 0.82, blue: 0.42)
+        }
     }
 
     /// Fill for selected chips and icon tiles that carry text or a glyph.
-    /// Dark themes used to fade primary (dark) into secondary (their light
-    /// data colour) under white ink, so the light end failed contrast: about
-    /// 1.3:1 on Terminal's phosphor. Dark themes now select in their light
-    /// data colours under dark ink (inverse video, which suits Terminal);
-    /// light themes keep the dark ink fill under white.
     var selectedFill: [Color] {
         backgroundMode.isLight ? [colors.primary, colors.secondary] : [colors.secondary, colors.accent]
     }
@@ -275,80 +264,45 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
 
     /// Bar/chart gradient stops that stay legible on both light and dark surfaces.
-    /// Avoids `colors.primary` on dark themes because it often holds the dark backdrop hue.
     var barGradientColors: [Color] {
         backgroundMode.isLight
             ? [colors.primary, colors.secondary, colors.warm]
             : [colors.secondary, colors.accent, colors.warm]
     }
 
-    /// Type personality for each role. The view reads this to pick fonts.
+    /// Type personality for each role.
     var fonts: ThemeFonts {
         if let skin { return skin.spec.fonts }
         switch self {
-        case .meter, .pump, .rams, .deck, .passbook: return skin!.spec.fonts
-        case .nebula:
-            return ThemeFonts(heroDesign: .default, heroWeight: .bold,
-                              valueDesign: .default, valueWeight: .bold,
-                              labelDesign: .default, bodyDesign: .default)
+        case .terminal:
+            return ThemeFonts(heroDesign: .monospaced, heroWeight: .regular,
+                              valueDesign: .monospaced, valueWeight: .regular,
+                              labelDesign: .monospaced, bodyDesign: .monospaced)
         case .nocturne:
             return ThemeFonts(heroDesign: .monospaced, heroWeight: .semibold,
                               valueDesign: .monospaced, valueWeight: .semibold,
                               labelDesign: .default, bodyDesign: .default)
-        case .daylight:
-            return ThemeFonts(heroDesign: .default,    heroWeight: .bold,
-                              valueDesign: .default,   valueWeight: .bold,
-                              labelDesign: .default,   bodyDesign: .default)
-        case .synthwave:
-            // SF default with heavy weight reads "digital display" better than rounded
-            return ThemeFonts(heroDesign: .default,    heroWeight: .heavy,
-                              valueDesign: .default,   valueWeight: .heavy,
-                              labelDesign: .rounded,   bodyDesign: .rounded)
-        case .hud:
-            return ThemeFonts(heroDesign: .monospaced, heroWeight: .bold,
-                              valueDesign: .monospaced, valueWeight: .bold,
-                              labelDesign: .monospaced, bodyDesign: .monospaced)
-        case .terminal:
-            // Terminal uses regular weight mono everywhere — CRT readability, not bold
-            return ThemeFonts(heroDesign: .monospaced, heroWeight: .regular,
-                              valueDesign: .monospaced, valueWeight: .regular,
-                              labelDesign: .monospaced, bodyDesign: .monospaced)
         case .paper:
-            // Serif display numbers; clean sans for labels and body (editorial dual-font)
-            return ThemeFonts(heroDesign: .serif,      heroWeight: .bold,
-                              valueDesign: .serif,     valueWeight: .bold,
-                              labelDesign: .default,   bodyDesign: .default)
-        case .glass:
-            return ThemeFonts(heroDesign: .default,    heroWeight: .medium,
-                              valueDesign: .default,   valueWeight: .semibold,
-                              labelDesign: .default,   bodyDesign: .default)
-        case .aurora:
-            // Lagoon: rounded values and clear body labels.
-            return ThemeFonts(heroDesign: .rounded,    heroWeight: .semibold,
-                              valueDesign: .rounded,   valueWeight: .semibold,
-                              labelDesign: .rounded,   bodyDesign: .rounded)
-        case .blueprint:
-            // Mono digits + serif labels = drafting/technical-document feel
-            return ThemeFonts(heroDesign: .monospaced, heroWeight: .bold,
-                              valueDesign: .monospaced, valueWeight: .bold,
-                              labelDesign: .serif,      bodyDesign: .default)
-        case .noise:
-            // Heavy black sans across the board — neobrutalist commits to
-            // weight, not contrast tricks. Hero numbers hit like headlines.
-            return ThemeFonts(heroDesign: .default,    heroWeight: .black,
-                              valueDesign: .default,   valueWeight: .heavy,
-                              labelDesign: .default,   bodyDesign: .default)
-        case .mint:
-            // Editorial: serif hero (display-y), default sans for labels and
-            // body. Friendly, warm, considered.
-            return ThemeFonts(heroDesign: .serif,      heroWeight: .semibold,
-                              valueDesign: .default,   valueWeight: .semibold,
-                              labelDesign: .default,   bodyDesign: .default)
+            return ThemeFonts(heroDesign: .serif, heroWeight: .bold,
+                              valueDesign: .serif, valueWeight: .bold,
+                              labelDesign: .default, bodyDesign: .default)
+        case .index:
+            return ThemeFonts(heroDesign: .default, heroWeight: .black,
+                              valueDesign: .default, valueWeight: .bold,
+                              labelDesign: .default, bodyDesign: .default)
+        case .deck, .rams:
+            return skin!.spec.fonts
+        case .surya:
+            return ThemeFonts(heroDesign: .serif, heroWeight: .bold,
+                              valueDesign: .serif, valueWeight: .semibold,
+                              labelDesign: .monospaced, bodyDesign: .default)
+        case .soma:
+            return ThemeFonts(heroDesign: .serif, heroWeight: .medium,
+                              valueDesign: .rounded, valueWeight: .semibold,
+                              labelDesign: .rounded, bodyDesign: .default)
         }
     }
 
-    /// Six-role color palette per theme. Defined in ThemePalettes.swift to
-    /// keep this file focused on structure + personality; the palettes are
-    /// just data values that are likely to be tweaked independently.
+    /// Six-role color palette per theme (ThemePalettes.swift).
     var colors: ThemeColors { palette }
 }

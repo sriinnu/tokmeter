@@ -109,11 +109,21 @@ struct SectionHeader: View {
     }
 
     private var standard: some View {
-        HStack {
-            Text(label)
-                .font(.system(size: 11, weight: .medium, design: theme.fonts.labelDesign))
-                .tracking(1.2)
-                .foregroundColor(theme.backgroundMode.secondaryTextColor)
+        HStack(spacing: 6) {
+            Group {
+                switch theme {
+                case .terminal: Text(">").bold()
+                case .index:    IndexMark().frame(width: 11, height: 11)
+                case .nocturne: Rectangle().fill(theme.costInk).frame(width: 3, height: 12)
+                case .surya:    Image(systemName: "sun.max.fill")
+                case .soma:     Image(systemName: "moon.stars.fill")
+                default:        EmptyView()
+                }
+            }.font(.system(size: 11)).foregroundStyle(theme.colors.accent).accessibilityHidden(true)
+            Text(theme == .terminal ? label.lowercased() : label)
+                .font(theme.fonts.label(size: 11, weight: .semibold))
+                .tracking(theme == .terminal ? 0 : 1)
+                .foregroundColor(theme.hasCustomReadout ? theme.colors.secondary : theme.backgroundMode.secondaryTextColor)
             if count > 0 {
                 Text("\(count)")
                     .font(.system(size: 10, weight: .semibold, design: theme.fonts.labelDesign))

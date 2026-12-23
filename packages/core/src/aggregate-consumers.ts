@@ -12,6 +12,7 @@ import { type AliasMap, isProjectHidden, resolveProjectName } from "./alias-serv
 import { localDateKey } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
 import { projectNameIncludes, projectNamesMatch } from "./project-name.js";
+import { reconcileResponseRecords } from "./response-identity.js";
 import type {
   DailyEntry,
   ModelSummary,
@@ -25,6 +26,7 @@ import type {
 // ─── Shared shapes & helpers ───────────────────────────────────────────────
 
 interface Tokens {
+  unclassifiedTokens?: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -46,10 +48,30 @@ function zeroTokens(): Tokens {
   };
 }
 
+// Read legacy sealed days as-is. The Desktop SQLite fallback kept its
+// cumulative delta under output because no separate bucket existed.
+function unsplitOutput(source: Tokens): number {
+  if ("provider" in source && source.provider === "codex-desktop" && !source.unclassifiedTokens)
+    return source.outputTokens;
+  if ("providers" in source && source.providers && !Array.isArray(source.providers)) {
+    return (source as DailyAggregate).providers["codex-desktop"]?.outputTokens ?? 0;
+  }
+  if ("modelBuckets" in source) {
+    return Object.values((source as ProjectDayBucket).modelBuckets).reduce(
+      (s, b) => s + (b.provider === "codex-desktop" ? b.outputTokens : 0),
+      0
+    );
+  }
+  return 0;
+}
+
 /** Add source's token fields into target in place. */
 function addTokens(target: Tokens, source: Tokens): void {
   target.inputTokens += source.inputTokens;
-  target.outputTokens += source.outputTokens;
+  const unsplit = unsplitOutput(source);
+  target.outputTokens += source.outputTokens - unsplit;
+  const unknown = unsplit + (source.unclassifiedTokens ?? 0);
+  if (unknown) target.unclassifiedTokens = (target.unclassifiedTokens ?? 0) + unknown;
   target.cacheReadTokens += source.cacheReadTokens;
   target.cacheWriteTokens += source.cacheWriteTokens;
   target.reasoningTokens += source.reasoningTokens;
@@ -57,7 +79,12 @@ function addTokens(target: Tokens, source: Tokens): void {
 
 function sumTokens(t: Tokens): number {
   return (
-    t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheWriteTokens + t.reasoningTokens
+    t.inputTokens +
+    t.outputTokens +
+    t.cacheReadTokens +
+    t.cacheWriteTokens +
+    t.reasoningTokens +
+    (t.unclassifiedTokens ?? 0)
   );
 }
 
@@ -128,6 +155,7 @@ function longestConsecutiveStreak(days: Set<string>): number {
 /** Legacy single-pass stats from a record array. Kept for callers that already
  *  hand us a pre-filtered set. */
 export function computeStatsFromRecords(records: TokenRecord[], aliases: AliasMap): TokmeterStats {
+  records = reconcileResponseRecords(records);
   const tokens = zeroTokens();
   let totalCost = 0;
   let firstUsed = Number.POSITIVE_INFINITY;
@@ -249,7 +277,8 @@ function dayToEntry(day: DailyAggregate): DailyEntry {
     date: day.date,
     totalTokens: day.totalTokens,
     inputTokens: day.inputTokens,
-    outputTokens: day.outputTokens,
+    outputTokens: day.outputTokens - unsplitOutput(day),
+    ...(unsplitOutput(day) ? { unclassifiedTokens: unsplitOutput(day) } : {}),
     cacheReadTokens: day.cacheReadTokens,
     cacheWriteTokens: day.cacheWriteTokens,
     reasoningTokens: day.reasoningTokens,
@@ -387,6 +416,7 @@ function modelTotalsToSummaries(
       cost: row.cost,
       inputTokens: Math.round(row.inputTokens),
       outputTokens: Math.round(row.outputTokens),
+      ...(row.unclassifiedTokens ? { unclassifiedTokens: row.unclassifiedTokens } : {}),
       cacheReadTokens: Math.round(row.cacheReadTokens),
       cacheWriteTokens: Math.round(row.cacheWriteTokens),
       reasoningTokens: Math.round(row.reasoningTokens),
@@ -650,6 +680,7 @@ function projectAccumToSummary(
     totalCost: acc.cost,
     inputTokens: acc.inputTokens,
     outputTokens: acc.outputTokens,
+    ...(acc.unclassifiedTokens ? { unclassifiedTokens: acc.unclassifiedTokens } : {}),
     cacheReadTokens: acc.cacheReadTokens,
     cacheWriteTokens: acc.cacheWriteTokens,
     reasoningTokens: acc.reasoningTokens,

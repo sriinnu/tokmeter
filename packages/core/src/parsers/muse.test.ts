@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localDateKey } from "../date-utils.js";
 import { clearMuseDayListingCache, MuseParser } from "./muse.js";
+import { getReaderMetrics, resetReaderMetrics } from "./utils.js";
 
 let tmpDir: string;
 
@@ -149,11 +150,10 @@ describe("MuseParser: the today refresh doesn't re-parse old sessions", () => {
     const file = seedSession([modelCompleted("r1", usage)]);
     utimesSync(file, october, october);
     const parser = new MuseParser();
+    resetReaderMetrics();
     expect(await parser.scan(tmpDir)).toHaveLength(1);
-    // Same size and mtime, no usage in it: only a re-parse would see 0.
-    writeFileSync(file, "x".repeat(statSync(file).size));
-    utimesSync(file, october, october);
     expect(await parser.scan(tmpDir)).toHaveLength(1);
+    expect(getReaderMetrics().muse?.cacheHits).toBe(1);
   });
 
   it("parses a session again once it grows", async () => {

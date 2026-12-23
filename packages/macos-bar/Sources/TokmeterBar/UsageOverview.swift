@@ -41,11 +41,14 @@ struct UsageOverview: View {
                     }
                 }
             }
+            if !hasModelRows && !hasProjectRows && !warming {
+                compactOnboardingCard
+            }
             if hasModelRows || warming {
-                ModelsSection(loader: loader, theme: theme, showRates: showRates)
+                ModelsSection(loader: loader, theme: theme, showRates: showRates, isVisible: isVisible)
             }
             if hasProjectRows || warming {
-                SessionsSection(loader: loader, theme: theme, showAll: $showAllSessions)
+                SessionsSection(loader: loader, theme: theme, showAll: $showAllSessions, isVisible: isVisible)
             }
             if hasModelRows || hasProjectRows {
                 if let custom = theme.skin?.spec.footnote(
@@ -61,10 +64,10 @@ struct UsageOverview: View {
             }
             DisclosureGroup(isExpanded: $showUsageDetails) {
                 VStack(spacing: 14) {
-                    SignalsRibbon(loader: loader, theme: theme)
-                    StatsGrid(loader: loader, theme: theme)
+                    SignalsRibbon(loader: loader, theme: theme, isVisible: isVisible)
+                    StatsGrid(loader: loader, theme: theme, isVisible: isVisible)
                     if loader.recentDaily.count > 1 || warming {
-                        WeekSection(loader: loader, theme: theme)
+                        WeekSection(loader: loader, theme: theme, isVisible: isVisible)
                     }
                 }
                 .padding(.top, 10)
@@ -84,6 +87,50 @@ struct UsageOverview: View {
             .font(.system(size: 11, weight: .medium, design: theme.fonts.bodyDesign))
             .tint(theme.backgroundMode.secondaryTextColor)
         }
+    }
+
+    private var compactOnboardingCard: some View {
+        let icon: String
+        let message: String
+        switch loader.daemonPhase {
+        case .needsNode:
+            icon = "shippingbox"
+            message = "Install Node.js 22+ to enable local tracking."
+        case .offline:
+            icon = "play.circle"
+            message = "Press Start below to load local usage history."
+        case .live, .warming:
+            icon = "sparkles"
+            message = "No usage yet — run a supported agent, then refresh."
+        }
+        return HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundColor(theme == .paper ? Broadsheet.ink : theme.colors.accent)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.system(size: 10, design: theme == .paper ? .serif : theme.fonts.bodyDesign))
+                .foregroundColor(theme == .paper ? Broadsheet.muted : theme.backgroundMode.secondaryTextColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if theme == .paper {
+                Rectangle().strokeBorder(Broadsheet.ink.opacity(0.35), lineWidth: 0.75)
+            } else {
+                RoundedRectangle(cornerRadius: theme == .index ? 0 : 7)
+                    .fill(theme.colors.accent.opacity(theme.backgroundMode.isLight ? 0.06 : 0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme == .index ? 0 : 7)
+                            .strokeBorder(theme.colors.accent.opacity(0.22), lineWidth: 0.7)
+                    )
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

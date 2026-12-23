@@ -34,15 +34,15 @@ struct TokMascot: View {
     /// Renders in a 120pt box; `scale` shrinks/grows it and reserves the
     /// matching layout size so it drops into headers and sidebars cleanly.
     var scale: CGFloat = 1
-    var isVisible: Bool = true
+    var isVisible: Bool = false
+    var isActive: Bool = false
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var breathe = false
-    @State private var spark = false
+    @State private var activeGlow = false
 
-    private var shouldAnimate: Bool { isVisible && !reduceMotion }
+    private var shouldAnimate: Bool { isVisible && isActive && !reduceMotion }
 
     var body: some View {
         ZStack {
@@ -51,7 +51,7 @@ struct TokMascot: View {
                 .fill(Color.black.opacity(0.14))
                 .frame(width: 68, height: 11)
                 .blur(radius: 3.5)
-                .scaleEffect(x: breathe ? 1.0 : 0.88)
+                .scaleEffect(x: activeGlow ? 1.0 : 0.94)
                 .position(x: 60, y: 113)
 
             // ── Antenna + glowing signal spark ──
@@ -64,10 +64,8 @@ struct TokMascot: View {
                 .fill(RadialGradient(colors: [c.warm, c.accent], center: .center, startRadius: 0, endRadius: 6))
                 .frame(width: 9, height: 9)
                 .position(x: 60, y: 11)
-                .scaleEffect(spark ? 1.4 : 0.85)
-                // Fixed shadow radius (animating radius re-rasterizes every
-                // frame); the pulse comes from scaleEffect + a soft glow ring.
-                .shadow(color: c.accent.opacity(0.4), radius: 4)
+                .scaleEffect(activeGlow ? 1.2 : 0.95)
+                .shadow(color: c.accent.opacity(activeGlow ? 0.5 : 0.25), radius: 4)
 
             // ── Feet ──
             Capsule().fill(c.secondary).frame(width: 16, height: 9).position(x: 47, y: 103)
@@ -99,7 +97,7 @@ struct TokMascot: View {
             cheek.position(x: 33, y: 70)
             cheek.position(x: 87, y: 70)
 
-            // ── ∞ eyes (blinking when motion is active) ──
+            // ── ∞ eyes ──
             eyes.position(x: 60, y: 56)
 
             // ── Smile ──
@@ -109,7 +107,7 @@ struct TokMascot: View {
             }
             .stroke(theme.onSelectedInk.opacity(0.9), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
 
-            // ── Belly "meter" screen with a live ∞ pulse ──
+            // ── Belly "meter" screen with ∞ mark ──
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(Color.black.opacity(0.28))
                 .frame(width: 36, height: 15)
@@ -117,27 +115,21 @@ struct TokMascot: View {
                     InfinityDoodle()
                         .stroke(c.warm, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
                         .frame(width: 22, height: 9)
-                        .opacity(spark ? 1 : 0.45)
+                        .opacity(activeGlow ? 1.0 : 0.72)
                 )
                 .position(x: 60, y: 92)
         }
         .frame(width: 120, height: 120)
-        .scaleEffect(breathe ? 1.03 : 0.98, anchor: .bottom)
-        .offset(y: breathe ? 0 : -2)
         .onChange(of: shouldAnimate, initial: true) { _, animate in
             if animate {
-                withAnimation(.easeInOut(duration: 2.8).repeatForever(autoreverses: true)) {
-                    breathe = true
-                }
-                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                    spark = true
+                withAnimation(.easeInOut(duration: 0.35)) {
+                    activeGlow = true
                 }
             } else {
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) {
-                    breathe = false
-                    spark = false
+                    activeGlow = false
                 }
             }
         }
@@ -168,20 +160,9 @@ struct TokMascot: View {
                     style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
                 )
                 .frame(width: 46, height: 20)
-            if shouldAnimate {
-                PhaseAnimator([0, 1, 2, 3], content: { phase in
-                    HStack(spacing: 20) {
-                        pupil(open: phase != 3)
-                        pupil(open: phase != 3)
-                    }
-                }, animation: { phase in
-                    phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.5)
-                })
-            } else {
-                HStack(spacing: 20) {
-                    pupil(open: true)
-                    pupil(open: true)
-                }
+            HStack(spacing: 20) {
+                pupil(open: true)
+                pupil(open: true)
             }
         }
     }
@@ -194,12 +175,13 @@ struct TokMascot: View {
     }
 }
 
-/// Compact Tok face — head + blinking ∞ eyes + smile, no antenna/feet — sized
-/// to read as a small wordmark glyph (e.g. replacing the ♾️ in the popover).
+/// Compact Tok face — head + ∞ eyes + smile, no antenna/feet — sized
+/// to read as a small wordmark glyph. Static at rest (zero idle animation CPU).
 struct TokFace: View {
     let theme: AppTheme
     var size: CGFloat = 26
-    var isVisible: Bool = true
+    var isVisible: Bool = false
+    var isActive: Bool = false
     private var c: ThemeColors { theme.colors }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -216,20 +198,9 @@ struct TokFace: View {
                 .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
 
             VStack(spacing: size * 0.06) {
-                if isVisible && !reduceMotion {
-                    PhaseAnimator([0, 1, 2, 3], content: { phase in
-                        HStack(spacing: size * 0.14) {
-                            eye(open: phase != 3)
-                            eye(open: phase != 3)
-                        }
-                    }, animation: { phase in
-                        phase == 3 ? .easeInOut(duration: 0.11) : .easeInOut(duration: 1.6)
-                    })
-                } else {
-                    HStack(spacing: size * 0.14) {
-                        eye(open: true)
-                        eye(open: true)
-                    }
+                HStack(spacing: size * 0.14) {
+                    eye(open: true)
+                    eye(open: true)
                 }
                 Path { p in
                     let w = size * 0.34
@@ -241,6 +212,7 @@ struct TokFace: View {
             }
         }
         .frame(width: size, height: size)
+        .opacity(isVisible || isActive || reduceMotion ? 1.0 : 0.96)
         .accessibilityHidden(true)
     }
 
@@ -253,20 +225,17 @@ struct TokFace: View {
 }
 
 /// Friendly "nothing happening yet" doodle: a sketched ∞ dozing while a stream
-/// of z's rises and fades. Animated — the ∞ breathes on a slow sleep rhythm and
-/// bobs gently; the z's float up staggered. All GPU-driven repeatForever
-/// animations (no timers), gated on visibility and Reduce Motion.
+/// of z's rests above it. Strictly zero-CPU static rendering when idle/hidden.
 struct QuietDoodle: View {
     let theme: AppTheme
-    var isVisible: Bool = true
+    var isVisible: Bool = false
+    var isActive: Bool = false
     private var c: ThemeColors { theme.colors }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // Two independent loops: a slow breath for the mark, a rising drift for z's.
-    @State private var breathe = false
-    @State private var drift = false
+    @State private var emphasized = false
 
-    private var shouldAnimate: Bool { isVisible && !reduceMotion }
+    private var shouldAnimate: Bool { isVisible && isActive && !reduceMotion }
 
     var body: some View {
         ZStack(alignment: .center) {
@@ -276,45 +245,27 @@ struct QuietDoodle: View {
                     style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round)
                 )
                 .frame(width: 58, height: 26)
-                // Sleeping breath: slow in-out scale + a hair of tilt/bob so it
-                // reads as alive and hand-drawn, not a static glyph.
-                .scaleEffect(breathe ? 1.06 : 0.96, anchor: .center)
-                .rotationEffect(.degrees(breathe ? -2 : -6))
-                .offset(y: breathe ? 1.5 : -1.5)
-                .animation(
-                    shouldAnimate ? .easeInOut(duration: 2.4).repeatForever(autoreverses: true) : nil,
-                    value: breathe
-                )
+                .scaleEffect(emphasized ? 1.03 : 1.0, anchor: .center)
+                .rotationEffect(.degrees(-4))
 
-            // Three z's rising up-right and fading, each staggered — a little
-            // stream of sleep rather than a static "zzz".
             ForEach(0..<3, id: \.self) { i in
                 Text("z")
                     .font(.system(size: 9 + CGFloat(i) * 3, weight: .bold, design: .rounded))
-                    .foregroundColor(c.accent.opacity(0.6))
-                    .offset(x: 26 + CGFloat(i) * 5, y: drift ? -26 : -4)
-                    .opacity(drift ? 0 : 0.7)
-                    .animation(
-                        shouldAnimate
-                            ? .easeIn(duration: 2.4)
-                                .repeatForever(autoreverses: false)
-                                .delay(Double(i) * 0.7)
-                            : nil,
-                        value: drift
-                    )
+                    .foregroundColor(c.accent.opacity(0.62 - Double(i) * 0.14))
+                    .offset(x: 26 + CGFloat(i) * 5, y: -8 - CGFloat(i) * 7)
             }
         }
         .frame(width: 104, height: 56)
         .onChange(of: shouldAnimate, initial: true) { _, animate in
             if animate {
-                breathe = true
-                drift = true
+                withAnimation(.easeOut(duration: 0.35)) {
+                    emphasized = true
+                }
             } else {
                 var t = Transaction()
                 t.disablesAnimations = true
                 withTransaction(t) {
-                    breathe = false
-                    drift = false
+                    emphasized = false
                 }
             }
         }

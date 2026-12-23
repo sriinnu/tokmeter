@@ -6,22 +6,77 @@ import XCTest
 final class ThemeContrastTests: XCTestCase {
     @MainActor
     func testStatusInkContrastAndThemeAppearance() throws {
-        for theme in [AppTheme.glass, .paper, .terminal, .nebula, .nocturne, .aurora,
-                      .meter, .pump, .rams, .deck, .passbook] {
-            for color in [theme.statusWarning, theme.statusSuccess, theme.statusDanger, theme.costInk] {
+        for theme in AppTheme.allCases {
+            for (name, color) in [("statusWarning", theme.statusWarning), ("statusSuccess", theme.statusSuccess), ("statusDanger", theme.statusDanger), ("costInk", theme.costInk)] {
                 let lightHost = try renderedRGB(color, scheme: .light)
                 let darkHost = try renderedRGB(color, scheme: .dark)
                 for (a, b) in zip(lightHost, darkHost) { XCTAssertEqual(a, b, accuracy: 0.01) }
                 if theme.backgroundMode.isLight {
                     for gray in [0.65, 0.8, 0.95] {
-                        XCTAssertGreaterThanOrEqual(contrast(darkHost, [gray, gray, gray]), 4.5)
+                        XCTAssertGreaterThanOrEqual(contrast(darkHost, [gray, gray, gray]), 4.5, "\(theme.rawValue).\(name) vs gray=\(gray) rgb=\(darkHost)")
                     }
                 } else {
-                    XCTAssertGreaterThan(contrast(lightHost, [0.06, 0.07, 0.10]), 4.5)
+                    XCTAssertGreaterThan(contrast(lightHost, [0.06, 0.07, 0.10]), 4.5, "\(theme.rawValue).\(name)")
                 }
             }
+
+            let surfaceRGB = try renderedRGB(theme.backgroundMode.surfaceColor, scheme: theme.backgroundMode.isLight ? .light : .dark)
+            let primaryRGB = try renderedRGB(theme.backgroundMode.primaryTextColor, scheme: theme.backgroundMode.isLight ? .light : .dark)
+            let secondaryRGB = try renderedRGB(theme.backgroundMode.secondaryTextColor, scheme: theme.backgroundMode.isLight ? .light : .dark)
+            XCTAssertGreaterThanOrEqual(contrast(primaryRGB, surfaceRGB), 4.5, "\(theme.rawValue) primaryTextColor")
+            XCTAssertGreaterThanOrEqual(contrast(secondaryRGB, surfaceRGB), 4.5, "\(theme.rawValue) secondaryTextColor")
         }
         try renderContrastWidgets()
+    }
+
+    @MainActor
+    func testTierColorAndModelShareBarContrastAcrossAllFlagshipThemes() throws {
+        let tiers: [TokenTier] = [.output, .cacheRead, .cacheWrite, .input, .reasoning]
+        for theme in AppTheme.allCases {
+            let scheme: ColorScheme = theme.backgroundMode.isLight ? .light : .dark
+            let surfaceRGB = try renderedRGB(theme.backgroundMode.surfaceColor, scheme: scheme)
+            for tier in tiers {
+                let tierRGB = try renderedRGB(tierColor(tier, theme: theme), scheme: scheme)
+                let ratio = contrast(tierRGB, surfaceRGB)
+                XCTAssertGreaterThanOrEqual(
+                    ratio,
+                    3.0,
+                    "tierColor(\(tier)) on \(theme.rawValue) failed 3.0:1 graphic contrast (\(ratio))"
+                )
+            }
+
+            let fill = compositionFill(
+                output: 400,
+                cacheRead: 350,
+                cacheWrite: 150,
+                input: 100,
+                reasoning: 0,
+                theme: theme,
+                fallback: LinearGradient(colors: theme.barGradientColors, startPoint: .leading, endPoint: .trailing)
+            )
+            let bar = ModelShareBar(theme: theme, fraction: 0.72, fill: AnyShapeStyle(fill))
+                .frame(width: 240)
+                .padding(8)
+                .background(theme.backgroundMode.surfaceColor)
+                .environment(\.colorScheme, scheme)
+            let renderer = ImageRenderer(content: bar)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.nsImage, "\(theme.rawValue) ModelShareBar did not render")
+            XCTAssertGreaterThan(image.size.width, 100)
+            XCTAssertGreaterThan(image.size.height, 4)
+        }
+
+        // Verify Surya warm sunlit parchment & Soma moonlit indigo card surfaces meet >= 4.5:1 text contrast.
+        let suryaCardRGB = try renderedRGB(Metal.parchmentCard, scheme: .light)
+        for text in [Metal.espresso, Metal.umber, Metal.saffronDeep, AppTheme.surya.costInk] {
+            let rgb = try renderedRGB(text, scheme: .light)
+            XCTAssertGreaterThanOrEqual(contrast(rgb, suryaCardRGB), 4.5, "Surya card text contrast")
+        }
+        let somaCardRGB = try renderedRGB(MoonInk.lake, scheme: .dark)
+        for text in [MoonInk.ice, MoonInk.silver, MoonInk.turquoise, AppTheme.soma.costInk] {
+            let rgb = try renderedRGB(text, scheme: .dark)
+            XCTAssertGreaterThanOrEqual(contrast(rgb, somaCardRGB), 4.5, "Soma card text contrast")
+        }
     }
 
     @MainActor
@@ -47,7 +102,7 @@ final class ThemeContrastTests: XCTestCase {
                               DailyUsage(date: "2020-01-02", tokens: 3_159_000, cost: 2701)]
         loader.statbarSignals = try JSONDecoder().decode(StatbarSignals.self,
             from: JSONSerialization.data(withJSONObject: signals))
-        for theme in [AppTheme.glass, .paper, .terminal] {
+        for theme in [AppTheme.surya, .paper, .terminal, .soma] {
             let host = NSHostingView(rootView: VStack(spacing: 14) {
                 SignalsRibbon(loader: loader, theme: theme)
                 StatsGrid(loader: loader, theme: theme)
@@ -55,7 +110,7 @@ final class ThemeContrastTests: XCTestCase {
             .padding(16)
             .frame(width: 400)
             .fixedSize(horizontal: false, vertical: true)
-            .background(theme == .glass ? Color(red: 0.70, green: 0.72, blue: 0.76) : theme.backgroundMode.surfaceColor)
+            .background(theme.backgroundMode.surfaceColor)
             .environment(\.colorScheme, .dark))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 220),
                                   styleMask: [.borderless], backing: .buffered, defer: false)

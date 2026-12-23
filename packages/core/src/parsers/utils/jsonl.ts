@@ -19,7 +19,13 @@ export interface JsonlVisitResult {
    */
   consumedThroughBytes: number;
   /** stat of the descriptor that was read, taken before reading. */
-  snapshot: { mtimeMs: number; sizeBytes: number };
+  snapshot: {
+    mtimeMs: number;
+    sizeBytes: number;
+    dev: number;
+    ino: number;
+    ctimeMs: number;
+  };
   /** Lines longer than the cap that were skipped instead of parsed. */
   oversizedLines: number;
   /**
@@ -128,7 +134,13 @@ export async function visitJsonlLines(
         code: "EISDIR",
       });
     }
-    const snapshot = { mtimeMs: st.mtimeMs, sizeBytes: st.size };
+    const snapshot = {
+      mtimeMs: st.mtimeMs,
+      sizeBytes: st.size,
+      dev: st.dev,
+      ino: st.ino,
+      ctimeMs: st.ctimeMs,
+    };
     const result: JsonlVisitResult = {
       consumedThroughBytes: startBytes,
       snapshot,

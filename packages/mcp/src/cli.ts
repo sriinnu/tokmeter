@@ -31,7 +31,10 @@
 // expect stdout output, not stderr crashes. Other commands can be noisy.
 // NOTE: import the constant from formatter so we don't drift two copies.
 import { isDaemonChildEnv } from "./daemon/compat-names.js";
-import { FALLBACK_STATUSLINE } from "./formatter.js";
+
+// Keep FALLBACK_STATUSLINE zero-dep so the statusline hot path never loads
+// chalk or the @sriinnu/tokmeter barrel before printing its line.
+const FALLBACK_STATUSLINE = "【♾️】 tokmeter";
 
 const isStatusline = ["statusline", "status"].includes(process.argv[2] ?? "");
 // The detached/launchd daemon child runs in the foreground with this env flag
@@ -85,8 +88,6 @@ process.on("uncaughtException", (error) => {
 if (process.env.FORCE_COLOR === undefined && !process.env.NO_COLOR && process.env.TERM !== "dumb") {
   process.env.FORCE_COLOR = "3";
 }
-
-import { C } from "./formatter.js";
 
 const command = process.argv[2] ?? "live";
 
@@ -227,18 +228,21 @@ switch (command) {
   case "help":
   case "--help":
   case "-h":
-    printHelp();
+    await printHelp();
     break;
 
-  default:
+  default: {
+    const { C } = await import("./formatter.js");
     console.error(C.danger(`Unknown command: ${command}\n`));
-    printHelp();
+    await printHelp();
     process.exit(1);
+  }
 }
 
 // ─── Help ───────────────────────────────────────────────────────────
 
-function printHelp(): void {
+async function printHelp(): Promise<void> {
+  const { C } = await import("./formatter.js");
   const b = C.bold;
   const d = C.dim;
   const t = C.title;

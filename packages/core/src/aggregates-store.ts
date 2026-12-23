@@ -56,6 +56,7 @@ import { contextPricing } from "./context-pricing.js";
 import { localDateKey } from "./date-utils.js";
 import type { DayPrice, DayPrices } from "./day-prices.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
+import { mergeResponseMaxima, stableResponseKey } from "./response-identity.js";
 import type { TokenRecord } from "./types.js";
 
 const STORE_DIR_NAME = ".cache/tokmeter/aggregates";
@@ -651,10 +652,162 @@ function addBuckets(target: TokenBuckets, r: TokenRecord): void {
   }
 }
 
+function subtractCost(current: number, delta: number): number {
+  const next = current - delta;
+  return next <= 0 || Math.abs(next) < 1e-12 ? 0 : next;
+}
+
+function subtractBuckets(target: TokenBuckets, r: TokenRecord): void {
+  target.inputTokens = Math.max(0, target.inputTokens - r.inputTokens);
+  target.outputTokens = Math.max(0, target.outputTokens - r.outputTokens);
+  target.cacheReadTokens = Math.max(0, target.cacheReadTokens - r.cacheReadTokens);
+  target.cacheWriteTokens = Math.max(0, target.cacheWriteTokens - r.cacheWriteTokens);
+  target.reasoningTokens = Math.max(0, target.reasoningTokens - r.reasoningTokens);
+  const write1h = cacheWrite1hShare(r);
+  if (target.cacheWrite1hTokens !== undefined) {
+    const next1h = Math.min(
+      target.cacheWriteTokens,
+      Math.max(0, target.cacheWrite1hTokens - write1h)
+    );
+    if (next1h > 0) target.cacheWrite1hTokens = next1h;
+    else delete target.cacheWrite1hTokens;
+  }
+}
+
+function unfoldCostByHour(day: DailyAggregate, r: TokenRecord): void {
+  if (!day.costByHour) return;
+  const hour = new Date(r.timestamp).getHours();
+  day.costByHour[hour] = subtractCost(day.costByHour[hour] ?? 0, r.cost);
+}
+
+function unfoldSubagentSubset(
+  target: { subagentTokens?: number; subagentCost?: number; subagentRecords?: number },
+  r: TokenRecord
+): void {
+  const subTok = Math.max(0, (target.subagentTokens ?? 0) - tokensTotal(r));
+  const subCost = subtractCost(target.subagentCost ?? 0, r.cost);
+  const subRec = Math.max(0, (target.subagentRecords ?? 0) - 1);
+  if (subRec <= 0 && subTok <= 0 && subCost <= 0) {
+    delete target.subagentRecords;
+    delete target.subagentTokens;
+    delete target.subagentCost;
+    return;
+  }
+  if (subTok > 0) target.subagentTokens = subTok;
+  else delete target.subagentTokens;
+  if (subCost > 0) target.subagentCost = subCost;
+  else delete target.subagentCost;
+  if (subRec > 0) target.subagentRecords = subRec;
+  else delete target.subagentRecords;
+}
+
+/**
+ * Reverse a previously folded response record before re-folding a promoted
+ * version whose metadata (subagent status, project, model, provider, or lower
+ * direct cost) changed. Callers must only pass records that were folded into
+ * `day` via {@link foldRecordIntoDay}. Note: if another record remains in a
+ * bucket whose `firstUsed`/`lastUsed` came from the unfolded record, exact
+ * historical bounds cannot be recomputed without per-record timestamps.
+ */
+export function unfoldRecordFromDay(day: DailyAggregate, r: TokenRecord): void {
+  day.cost = subtractCost(day.cost, r.cost);
+  subtractBuckets(day, r);
+  day.totalTokens = tokensTotal(day);
+  unfoldCostByHour(day, r);
+  day.recordCount = Math.max(0, day.recordCount - 1);
+  if (day.recordCount === 0) {
+    day.firstUsed = Number.POSITIVE_INFINITY;
+    day.lastUsed = Number.NEGATIVE_INFINITY;
+  }
+
+  const projModelKey = `${r.provider} ${r.model}`;
+  let removedProjModel = false;
+  const project = day.projects[r.project];
+  if (project) {
+    project.cost = subtractCost(project.cost, r.cost);
+    subtractBuckets(project, r);
+    project.totalTokens = tokensTotal(project);
+    project.recordCount = Math.max(0, project.recordCount - 1);
+    if (r.isSubagent) unfoldSubagentSubset(project, r);
+
+    const projModel = project.modelBuckets[projModelKey];
+    if (projModel) {
+      projModel.cost = subtractCost(projModel.cost, r.cost);
+      subtractBuckets(projModel, r);
+      projModel.totalTokens = tokensTotal(projModel);
+      projModel.recordCount = Math.max(0, projModel.recordCount - 1);
+      if (r.isSubagent) unfoldSubagentSubset(projModel, r);
+      if (projModel.recordCount === 0) {
+        delete project.modelBuckets[projModelKey];
+        removedProjModel = true;
+      }
+    }
+
+    if (project.recordCount === 0) {
+      delete day.projects[r.project];
+      removedProjModel = true;
+    } else if (
+      removedProjModel &&
+      !Object.values(project.modelBuckets).some((mb) => mb.model === r.model)
+    ) {
+      project.models = project.models.filter((m) => m !== r.model);
+    }
+  }
+
+  const model = day.models[r.model];
+  if (model) {
+    model.cost = subtractCost(model.cost, r.cost);
+    subtractBuckets(model, r);
+    model.totalTokens = tokensTotal(model);
+    model.recordCount = Math.max(0, model.recordCount - 1);
+    if (model.recordCount === 0) {
+      delete day.models[r.model];
+    } else if (
+      removedProjModel &&
+      !Object.values(day.projects).some((p) => Boolean(p.modelBuckets[projModelKey]))
+    ) {
+      model.providers = model.providers.filter((p) => p !== r.provider);
+    }
+  }
+
+  const provider = day.providers[r.provider];
+  if (provider) {
+    provider.cost = subtractCost(provider.cost, r.cost);
+    subtractBuckets(provider, r);
+    provider.totalTokens = tokensTotal(provider);
+    provider.recordCount = Math.max(0, provider.recordCount - 1);
+    if (provider.recordCount === 0) {
+      delete day.providers[r.provider];
+    }
+  }
+}
+
 function tokensTotal(b: TokenBuckets): number {
   return (
     b.inputTokens + b.outputTokens + b.cacheReadTokens + b.cacheWriteTokens + b.reasoningTokens
   );
+}
+
+/** Minimal current-day state needed to apply later cumulative response deltas. */
+function compactResponseState(record: TokenRecord): TokenRecord {
+  const write1h = cacheWrite1hShare(record);
+  return {
+    timestamp: record.timestamp,
+    project: record.project,
+    provider: record.provider,
+    model: record.model,
+    inputTokens: record.inputTokens,
+    outputTokens: record.outputTokens,
+    cacheReadTokens: record.cacheReadTokens,
+    cacheWriteTokens: record.cacheWriteTokens,
+    ...(write1h > 0 ? { cacheWrite1hTokens: write1h } : {}),
+    reasoningTokens: record.reasoningTokens,
+    cost: record.cost,
+    ...(record.isSubagent ? { isSubagent: true } : {}),
+    ...(record.usage ? { usage: { ...record.usage } } : {}),
+    ...(record.apiCallId ? { apiCallId: record.apiCallId } : {}),
+    ...(record.upstreamReceiptKey ? { upstreamReceiptKey: record.upstreamReceiptKey } : {}),
+  };
 }
 
 /**
@@ -681,6 +834,8 @@ export class DailyAccumulator {
    * parser is feeding records in.
    */
   private fingerprints = new Set<string>();
+  /** Latest cumulative maxima for identities whose provider ids are trustworthy. */
+  private responses = new Map<string, TokenRecord>();
 
   constructor(date: string) {
     this.agg = makeEmptyDay(date);
@@ -709,6 +864,56 @@ export class DailyAccumulator {
    */
   fold(record: TokenRecord): boolean {
     if (!isFoldableRecord(record)) return false;
+    const responseKey = stableResponseKey(record);
+    if (responseKey) {
+      const current = this.responses.get(responseKey);
+      if (current) {
+        const merged = mergeResponseMaxima(current, record);
+        const currentWrite1h = cacheWrite1hShare(current);
+        const mergedWrite1h = cacheWrite1hShare(merged);
+        const deltaWrite = merged.cacheWriteTokens - current.cacheWriteTokens;
+        const deltaWrite1h = mergedWrite1h - currentWrite1h;
+        const metadataChanged =
+          Boolean(merged.isSubagent) !== Boolean(current.isSubagent) ||
+          merged.project !== current.project ||
+          merged.model !== current.model ||
+          merged.provider !== current.provider ||
+          merged.cost < current.cost ||
+          deltaWrite1h < 0 ||
+          deltaWrite1h > deltaWrite;
+        if (metadataChanged) {
+          unfoldRecordFromDay(this.agg, current);
+          foldRecordIntoDay(this.agg, merged, true);
+          this.responses.set(responseKey, compactResponseState(merged));
+          return true;
+        }
+        const delta: TokenRecord = {
+          ...current,
+          inputTokens: merged.inputTokens - current.inputTokens,
+          outputTokens: merged.outputTokens - current.outputTokens,
+          cacheReadTokens: merged.cacheReadTokens - current.cacheReadTokens,
+          cacheWriteTokens: deltaWrite,
+          cacheWrite1hTokens: deltaWrite1h,
+          reasoningTokens: merged.reasoningTokens - current.reasoningTokens,
+          cost: merged.cost - current.cost,
+        };
+        this.responses.set(responseKey, compactResponseState(merged));
+        if (
+          delta.inputTokens === 0 &&
+          delta.outputTokens === 0 &&
+          delta.cacheReadTokens === 0 &&
+          delta.cacheWriteTokens === 0 &&
+          delta.cacheWrite1hTokens === 0 &&
+          delta.reasoningTokens === 0 &&
+          delta.cost === 0
+        ) {
+          return false;
+        }
+        foldRecordIntoDay(this.agg, delta, false);
+        return true;
+      }
+      this.responses.set(responseKey, compactResponseState(record));
+    }
     const fp = recordFingerprint(record);
     if (this.fingerprints.has(fp)) return false;
     this.fingerprints.add(fp);
@@ -722,6 +927,15 @@ export class DailyAccumulator {
     let added = 0;
     for (const r of records) if (this.fold(r)) added++;
     return added;
+  }
+
+  /** Compact proof set used by relay reconciliation; contains no raw usage text. */
+  stableResponseRecords() {
+    return this.responses.values();
+  }
+
+  stableResponseKeys(): ReadonlySet<string> {
+    return new Set(this.responses.keys());
   }
 
   /**
@@ -755,6 +969,7 @@ export class DailyAccumulator {
   hydrate(seed: DailyAggregate): void {
     this.agg = cloneAggregate(seed);
     this.fingerprints.clear();
+    this.responses.clear();
   }
 }
 
@@ -820,11 +1035,11 @@ function makeEmptyDay(date: string): DailyAggregate {
   };
 }
 
-export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
+export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord, countRecord = true): void {
   day.cost += r.cost;
   addBuckets(day, r);
   foldCostByHour(day, r);
-  day.recordCount++;
+  if (countRecord) day.recordCount++;
   if (r.timestamp < day.firstUsed) day.firstUsed = r.timestamp;
   if (r.timestamp > day.lastUsed) day.lastUsed = r.timestamp;
 
@@ -842,7 +1057,7 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   model.cost += r.cost;
   addBuckets(model, r);
-  model.recordCount++;
+  if (countRecord) model.recordCount++;
   if (!model.providers.includes(r.provider)) model.providers.push(r.provider);
 
   let project: ProjectDayBucket | undefined = day.projects[r.project];
@@ -862,11 +1077,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   project.cost += r.cost;
   addBuckets(project, r);
-  project.recordCount++;
+  if (countRecord) project.recordCount++;
   if (r.isSubagent) {
     project.subagentTokens = (project.subagentTokens ?? 0) + tokensTotal(r);
     project.subagentCost = (project.subagentCost ?? 0) + r.cost;
-    project.subagentRecords = (project.subagentRecords ?? 0) + 1;
+    if (countRecord) project.subagentRecords = (project.subagentRecords ?? 0) + 1;
   }
   if (r.timestamp < project.firstUsed) project.firstUsed = r.timestamp;
   if (r.timestamp > project.lastUsed) project.lastUsed = r.timestamp;
@@ -890,11 +1105,11 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   projModel.cost += r.cost;
   addBuckets(projModel, r);
-  projModel.recordCount++;
+  if (countRecord) projModel.recordCount++;
   if (r.isSubagent) {
     projModel.subagentTokens = (projModel.subagentTokens ?? 0) + tokensTotal(r);
     projModel.subagentCost = (projModel.subagentCost ?? 0) + r.cost;
-    projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
+    if (countRecord) projModel.subagentRecords = (projModel.subagentRecords ?? 0) + 1;
   }
 
   let provider: ProviderDayBucket | undefined = day.providers[r.provider];
@@ -912,7 +1127,7 @@ export function foldRecordIntoDay(day: DailyAggregate, r: TokenRecord): void {
   }
   provider.cost += r.cost;
   addBuckets(provider, r);
-  provider.recordCount++;
+  if (countRecord) provider.recordCount++;
   if (r.timestamp < provider.firstUsed) provider.firstUsed = r.timestamp;
   if (r.timestamp > provider.lastUsed) provider.lastUsed = r.timestamp;
 }
@@ -991,8 +1206,13 @@ export function migrateMonolithSnapshotIfNeeded(
   let written = 0;
   for (const day of days) {
     if (day.date >= todayKey) continue;
-    writeDayFile(homeDir, day);
-    written++;
+    withFileLockSync(join(ensureStoreDir(homeDir), `.${day.date}.seal.lock`), () => {
+      // Another process may have sealed this date after the migration's
+      // initial directory check. The immutable relay copy wins.
+      if (dayFileMtime(homeDir, day.date) !== null) return;
+      writeDayFile(homeDir, day);
+      written++;
+    });
   }
   return { migrated: true, daysWritten: written };
 }

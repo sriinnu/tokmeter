@@ -39,7 +39,7 @@ struct ModelUsage: Identifiable, Equatable {
 
 // MARK: - Wire types (decoded from daemon JSON)
 
-struct StatsData: Codable {
+struct StatsData: Codable, Equatable {
     let totalCost: Double
     let totalTokens: Int
     let activeDays: Int
@@ -105,7 +105,7 @@ struct PricingStatus: Codable {
 /// /api/cron-status — daily-cron install + last-run state.
 /// `lastRunOk == nil` means we couldn't tell from the log (e.g. first run
 /// hasn't happened yet, or the log was rotated).
-struct CronStatus: Codable {
+struct CronStatus: Codable, Equatable {
     let installed: Bool
     let lastRunMtime: Double
     let lastRunOk: Bool?
@@ -115,15 +115,17 @@ struct CronStatus: Codable {
 /// /api/health — surfaces silent $0 pricing leaks. Any non-empty
 /// `unpricedModels` means today-records billed at $0 because no pricing tier
 /// resolved them — the bar should flip to an amber state so the user notices.
-struct HealthStatus: Codable {
+struct HealthStatus: Codable, Equatable {
     let unpricedModels: [String]
     let unpricedRecords: Int
+    var unpricedModelsTotal: Int? = nil
+    var unpricedModelsTruncated: Bool? = nil
 }
 
 /// /api/anomalies — kosha-detected pricing rate movements >25% in the last
 /// 24h. Surfaces "rate moved unexpectedly" — the failure mode the unpriced
 /// detector can't catch (kosha returned a wrong number, not null).
-struct PricingAnomaly: Codable, Identifiable {
+struct PricingAnomaly: Codable, Equatable, Identifiable {
     let ts: Double
     let key: String
     let field: String
@@ -135,7 +137,7 @@ struct PricingAnomaly: Codable, Identifiable {
     var id: String { "\(key)|\(field)|\(side)|\(ts)" }
 }
 
-struct AnomaliesResponse: Codable {
+struct AnomaliesResponse: Codable, Equatable {
     let anomalies: [PricingAnomaly]
     let total: Int
     let cappedAt: Int
@@ -147,28 +149,28 @@ struct AnomaliesResponse: Codable {
 // (current model list + remaining credits), not a historical per-session
 // ledger — see that file's header comment for the full rationale.
 
-struct AntigravityModelQuota: Codable, Identifiable {
+struct AntigravityModelQuota: Codable, Equatable, Identifiable {
     let label: String
     let resetTime: String?
     let remainingFraction: Double?
     var id: String { label }
 }
 
-struct AntigravitySnapshotWire: Codable {
+struct AntigravitySnapshotWire: Codable, Equatable {
     let timestamp: Double
     let availablePromptCredits: Int
     let availableFlowCredits: Int
     let models: [AntigravityModelQuota]
 }
 
-struct AntigravityCreditsUsedTodayWire: Codable {
+struct AntigravityCreditsUsedTodayWire: Codable, Equatable {
     let promptCreditsUsed: Int
     let flowCreditsUsed: Int
     let sinceSnapshotAt: Double
 }
 
 /// GET /api/antigravity-live — cache-only read, never triggers a fetch.
-struct AntigravityLiveResponse: Codable {
+struct AntigravityLiveResponse: Codable, Equatable {
     let latestSnapshot: AntigravitySnapshotWire?
     let creditsUsedToday: AntigravityCreditsUsedTodayWire?
 }
@@ -182,7 +184,7 @@ struct AntigravityLiveFetchResponse: Codable {
 
 /// /api/sessions — per-project session aggregate.
 /// Mirrors the TS ProjectSummary type from @sriinnu/tokmeter-core.
-struct ProjectData: Codable, Identifiable {
+struct ProjectData: Codable, Equatable, Identifiable {
     let project: String
     let totalCost: Double
     let totalTokens: Int
@@ -416,6 +418,11 @@ struct BurnRate: Codable, Equatable {
 }
 
 struct CacheHitToday: Codable, Equatable {
+    var hasCacheTelemetry: Bool? = nil
+    var measured: Bool {
+        let activity = cacheReadTokens + (cacheWriteTokens ?? 0)
+        return (hasCacheTelemetry ?? (activity > 0)) && (activity + inputTokens > 0)
+    }
     /// 0…1 — legacy read share: cacheRead / (input + cacheRead).
     let rate: Double
     /// 0…1 — cache reads divided by canonical total input today.
@@ -665,6 +672,57 @@ struct ProjectDetailData: Codable {
     }
 }
 
+/// /api/daily response paired with daemon freshness headers.
+struct DailyFetchResult {
+    let days: [DailyData]
+    let computedAt: Double?
+    let refreshing: Bool
+    let refreshFailed: Bool
+}
+
+/// Attested agent / subagent attribution node from `/api/agents` or `BarSnapshotResponse.agents`.
+/// Every record maps to at most one node (zero double-counting); `subtree*` fields are display-only rollups.
+struct AgentAttributionNode: Codable, Equatable, Identifiable {
+    let id: String
+    let agentId: String
+    let parentId: String?
+    let provider: String
+    let project: String
+    let name: String?
+    let role: String?
+    let group: String?
+    let isSubagent: Bool
+    let models: [String]
+    let inputTokens: Int
+    let outputTokens: Int
+    let cacheReadTokens: Int
+    let cacheWriteTokens: Int
+    let reasoningTokens: Int
+    let totalTokens: Int
+    let cost: Double
+    let responses: Int
+    let cacheEfficiency: Double
+    let cacheMissRate: Double
+    let costPerResponse: Double
+    let firstSeen: Double
+    let lastSeen: Double
+    let subtreeTokens: Int?
+    let subtreeCost: Double?
+    let subtreeResponses: Int?
+}
+
+/// Attested agent attribution mission payload (`GET /api/agents`).
+struct AgentMissionPayload: Codable, Equatable {
+    let scope: String
+    let computedAt: Double
+    let totalCost: Double
+    let totalTokens: Int
+    let totalResponses: Int
+    let subagentCost: Double
+    let subagentShare: Double
+    let nodes: [AgentAttributionNode]
+}
+
 /// Consolidated Phase-2 payload from GET /api/bar-snapshot (1 round-trip).
 struct BarSnapshotResponse: Decodable {
     let daily: [DailyData]?
@@ -680,6 +738,7 @@ struct BarSnapshotResponse: Decodable {
     let crossTool: CrossToolComparison?
     let quota: QuotaResponse?
     let antigravityLive: AntigravityLiveResponse?
+    let agents: AgentMissionPayload?
     let partialErrors: [String]?
     let refreshing: Bool?
     let computedAt: Double?

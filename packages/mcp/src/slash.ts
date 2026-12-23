@@ -270,6 +270,7 @@ export function renderWhyCard(d: SlashCardData): string {
   const driverRows: string[] = ["DIAGNOSTICS (TODAY)"];
   if (sig) {
     const cachePct =
+      sig.cacheHitToday.hasCacheTelemetry !== false &&
       typeof sig.cacheHitToday.canonicalRate === "number"
         ? `${Math.round(sig.cacheHitToday.canonicalRate * 100)}%`
         : "?";

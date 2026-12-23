@@ -1,5 +1,9 @@
+import { readFile, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { sanitizeDataLabel } from "../display-safety.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
+import { recordReaderSkips } from "./utils/reader-metrics.js";
 import {
   createRecord,
   expandHome,
@@ -10,6 +14,7 @@ import {
   type JsonlVisitResult,
   MAX_JSONL_RECORDS,
   type OversizedLine,
+  recordReaderBytes,
   setCachedRecords,
   visitJsonlLines,
 } from "./utils.js";
@@ -190,6 +195,140 @@ function mergeToolCalls(
   return { merged: [...firstTools, ...otherTools], changed: true };
 }
 
+function cleanOptionalLabel(value: unknown, maxLength = 256): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = sanitizeDataLabel(value, maxLength);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+interface ClaudeSubagentMeta {
+  agentId?: unknown;
+  parentAgentId?: unknown;
+  parent_agent_id?: unknown;
+  agentName?: unknown;
+  agentType?: unknown;
+  teamName?: unknown;
+  team_name?: unknown;
+  teamId?: unknown;
+  swarmName?: unknown;
+  swarm_name?: unknown;
+  swarmId?: unknown;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function applyClaudeAttribution(
+  record: TokenRecord,
+  attr: ClaudeAgentAttribution
+): { record: TokenRecord; changed: boolean } {
+  if (
+    attr.agentId === record.agentId &&
+    attr.parentAgentId === record.parentAgentId &&
+    attr.agentName === record.agentName &&
+    attr.agentRole === record.agentRole &&
+    attr.agentGroup === record.agentGroup
+  ) {
+    return { record, changed: false };
+  }
+  const {
+    agentId: _prevAgentId,
+    parentAgentId: _prevParentAgentId,
+    agentName: _prevAgentName,
+    agentRole: _prevAgentRole,
+    agentGroup: _prevAgentGroup,
+    ...rest
+  } = record;
+  return {
+    changed: true,
+    record: {
+      ...rest,
+      ...(attr.agentId !== undefined ? { agentId: attr.agentId } : {}),
+      ...(attr.parentAgentId !== undefined ? { parentAgentId: attr.parentAgentId } : {}),
+      ...(attr.agentName !== undefined ? { agentName: attr.agentName } : {}),
+      ...(attr.agentRole !== undefined ? { agentRole: attr.agentRole } : {}),
+      ...(attr.agentGroup !== undefined ? { agentGroup: attr.agentGroup } : {}),
+    },
+  };
+}
+
+interface ClaudeAgentAttribution {
+  agentId?: string;
+  parentAgentId?: string;
+  agentName?: string;
+  agentRole?: string;
+  agentGroup?: string;
+}
+
+async function statSidecarMtimeMs(metaPath: string): Promise<number> {
+  try {
+    return (await stat(metaPath)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+async function readClaudeSubagentAttribution(
+  file: string,
+  parentSessionId: string | undefined
+): Promise<{ attribution: ClaudeAgentAttribution; sidecarMtimeMs: number }> {
+  const stem = basename(file, ".jsonl");
+  const metaPath = join(dirname(file), `${stem}.meta.json`);
+  const sidecarMtimeMs = await statSidecarMtimeMs(metaPath);
+  let meta: ClaudeSubagentMeta | null = null;
+  if (sidecarMtimeMs > 0) {
+    try {
+      const raw = await readFile(metaPath, "utf-8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        meta = parsed as ClaudeSubagentMeta;
+      }
+    } catch {
+      meta = null;
+    }
+  }
+  const metaAgentId = cleanOptionalLabel(meta?.agentId);
+  const stemLabel = cleanOptionalLabel(stem);
+  const agentId =
+    metaAgentId && stemLabel === `agent-${metaAgentId}` ? stemLabel : (metaAgentId ?? stemLabel);
+  const rawMetaParent = cleanOptionalLabel(meta?.parentAgentId ?? meta?.parent_agent_id);
+  let normalizedMetaParent = rawMetaParent;
+  if (
+    rawMetaParent &&
+    rawMetaParent !== parentSessionId &&
+    !rawMetaParent.startsWith("agent-") &&
+    stem.startsWith("agent-")
+  ) {
+    const prefixed = `agent-${rawMetaParent}`;
+    const siblingExists = (await statSidecarMtimeMs(join(dirname(file), `${prefixed}.jsonl`))) > 0;
+    if (siblingExists || !UUID_RE.test(rawMetaParent)) {
+      normalizedMetaParent = prefixed;
+    }
+  }
+  const candidateParent = normalizedMetaParent ?? parentSessionId;
+  const parentAgentId =
+    candidateParent && candidateParent !== agentId ? candidateParent : undefined;
+  const agentName = cleanOptionalLabel(meta?.agentName);
+  const agentRole = cleanOptionalLabel(meta?.agentType);
+  const agentGroup = cleanOptionalLabel(
+    meta?.teamName ??
+      meta?.team_name ??
+      meta?.teamId ??
+      meta?.swarmName ??
+      meta?.swarm_name ??
+      meta?.swarmId
+  );
+  return {
+    sidecarMtimeMs,
+    attribution: {
+      ...(agentId ? { agentId } : {}),
+      ...(parentAgentId ? { parentAgentId } : {}),
+      ...(agentName ? { agentName } : {}),
+      ...(agentRole ? { agentRole } : {}),
+      ...(agentGroup ? { agentGroup } : {}),
+    },
+  };
+}
+
 export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
   const byId = new Map<string, number>();
   const out: TokenRecord[] = [];
@@ -205,7 +344,10 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
       continue;
     }
     const kept = out[at]!;
-    const first = r.timestamp < kept.timestamp ? r : kept;
+    const keptSub = kept.isSubagent === true;
+    const rSub = r.isSubagent === true;
+    // Non-subagent root always wins over subagent duplicate regardless of arrival order or timestamp.
+    const first = keptSub !== rSub ? (rSub ? kept : r) : r.timestamp < kept.timestamp ? r : kept;
     const other = first === r ? kept : r;
     const grown =
       other.inputTokens > first.inputTokens ||
@@ -222,7 +364,26 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
     );
     const cwdChanged = !first.cwd && Boolean(other.cwd);
 
-    if (!grown && !directCostChanged && !toolsChanged && !cwdChanged) {
+    // Only backfill missing optional agent metadata when both records share
+    // subagent status and do not disagree on agentId (never copy subagent
+    // parent/role/name/group onto a winning root record).
+    const sameHierarchy = Boolean(first.isSubagent) === Boolean(other.isSubagent);
+    const compatibleAgentId =
+      first.agentId === undefined || other.agentId === undefined || first.agentId === other.agentId;
+    const fillAgentMeta = sameHierarchy && compatibleAgentId;
+    const agentId = first.agentId ?? (fillAgentMeta ? other.agentId : undefined);
+    const parentAgentId = first.parentAgentId ?? (fillAgentMeta ? other.parentAgentId : undefined);
+    const agentName = first.agentName ?? (fillAgentMeta ? other.agentName : undefined);
+    const agentRole = first.agentRole ?? (fillAgentMeta ? other.agentRole : undefined);
+    const agentGroup = first.agentGroup ?? (fillAgentMeta ? other.agentGroup : undefined);
+    const agentMetaChanged =
+      agentId !== first.agentId ||
+      parentAgentId !== first.parentAgentId ||
+      agentName !== first.agentName ||
+      agentRole !== first.agentRole ||
+      agentGroup !== first.agentGroup;
+
+    if (!grown && !directCostChanged && !toolsChanged && !cwdChanged && !agentMetaChanged) {
       out[at] = first;
       continue;
     }
@@ -230,6 +391,11 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
     const merged: TokenRecord = {
       ...first,
       ...(first.usage ? { usage: { ...first.usage } } : {}),
+      ...(agentId !== undefined ? { agentId } : {}),
+      ...(parentAgentId !== undefined ? { parentAgentId } : {}),
+      ...(agentName !== undefined ? { agentName } : {}),
+      ...(agentRole !== undefined ? { agentRole } : {}),
+      ...(agentGroup !== undefined ? { agentGroup } : {}),
       inputTokens: Math.max(first.inputTokens, other.inputTokens),
       outputTokens: Math.max(first.outputTokens, other.outputTokens),
       cacheReadTokens: Math.max(first.cacheReadTokens, other.cacheReadTokens),
@@ -252,6 +418,7 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
 
 const SUBAGENT_SEGMENT_RE = /[\\/]subagents[\\/]/;
 const SUBAGENT_PARENT_RE = /^(.*)[\\/]subagents[\\/][^\\/]+$/;
+const SUBAGENT_ROOT_RE = /^(.+?)[\\/]subagents[\\/].+$/;
 
 export function isSubagentTranscriptPath(filePath: string): boolean {
   return SUBAGENT_SEGMENT_RE.test(filePath);
@@ -259,6 +426,11 @@ export function isSubagentTranscriptPath(filePath: string): boolean {
 
 function parentTranscriptFor(filePath: string): string {
   const match = SUBAGENT_PARENT_RE.exec(filePath);
+  return match ? `${match[1]}.jsonl` : filePath;
+}
+
+function rootTranscriptFor(filePath: string): string {
+  const match = SUBAGENT_ROOT_RE.exec(filePath);
   return match ? `${match[1]}.jsonl` : filePath;
 }
 
@@ -273,7 +445,7 @@ export class ClaudeCodeParser implements SessionParser {
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const records: TokenRecord[] = [];
     await this.scanStreaming(homeDir, opts, (batch) => {
-      records.push(...batch);
+      for (const item of batch) records.push(item);
     });
     return dedupAcrossFiles(records);
   }
@@ -284,44 +456,66 @@ export class ClaudeCodeParser implements SessionParser {
     onFile: (records: TokenRecord[]) => void | Promise<void>
   ): Promise<void> {
     const [projectsDir] = this.sessionRoots(homeDir);
-    // Depth 5: main sessions live at `<slug>/<sessionId>.jsonl` (depth 2),
-    // subagent runs at `<slug>/<sessionId>/subagents/agent-*.jsonl` (depth 4).
-    const allFiles = await findFiles(projectsDir, (f) => f.endsWith(".jsonl"), 5);
+    // Depth 9: main sessions `<slug>/<sessionId>.jsonl` (depth 2),
+    // subagents (depth 4), and nested sub-sub-agents (depth 6+).
+    const allFiles = await findFiles(projectsDir, (f) => f.endsWith(".jsonl"), 9);
     const allFilesSet = new Set(allFiles);
     const files =
       opts?.modifiedSinceMs !== undefined
         ? await filterFilesByMtime(allFiles, opts.modifiedSinceMs)
         : allFiles;
+    recordReaderSkips(this.providerId, allFiles.length - files.length);
     const includedSet = new Set(files);
 
-    // Group included files by their parent session transcript so each family's
-    // fork-subagent dedup happens incrementally during scanStreaming().
+    // Group included files by their root session transcript so nested
+    // sub-sub-agents share a family and fork-dedup against every ancestor.
     const families = new Map<string, string[]>();
     for (const file of files) {
-      const key = isSubagentTranscriptPath(file) ? parentTranscriptFor(file) : file;
+      const key = isSubagentTranscriptPath(file) ? rootTranscriptFor(file) : file;
       const list = families.get(key);
       if (list) list.push(file);
       else families.set(key, [file]);
     }
 
-    for (const [familyParent, familyFiles] of families) {
-      let parentIds: Set<string> | null = null;
-      if (!includedSet.has(familyParent) && allFilesSet.has(familyParent)) {
-        const parentRecords = await this.parseFile(familyParent, homeDir, opts);
-        parentIds = new Set(
+    for (const [, familyFiles] of families) {
+      const ancestorIdsCache = new Map<string, Set<string>>();
+      const loadAncestorIds = async (ancestor: string): Promise<Set<string>> => {
+        const cached = ancestorIdsCache.get(ancestor);
+        if (cached) return cached;
+        const parentRecords = await this.parseFile(ancestor, homeDir, opts);
+        const ids = new Set(
           parentRecords.map((r) => r.apiCallId).filter((id): id is string => Boolean(id))
         );
-      }
+        ancestorIdsCache.set(ancestor, ids);
+        return ids;
+      };
 
       const familyRecords: TokenRecord[] = [];
       for (const file of familyFiles) {
         const parsed = await this.parseFile(file, homeDir, opts);
-        if (parentIds && parentIds.size > 0 && isSubagentTranscriptPath(file)) {
+        if (!isSubagentTranscriptPath(file)) {
+          for (const item of parsed) familyRecords.push(item);
+          continue;
+        }
+        const unmodifiedAncestorIds = new Set<string>();
+        let cursor = parentTranscriptFor(file);
+        const seenAncestors = new Set<string>();
+        while (cursor !== file && !seenAncestors.has(cursor)) {
+          seenAncestors.add(cursor);
+          if (!includedSet.has(cursor) && allFilesSet.has(cursor)) {
+            for (const id of await loadAncestorIds(cursor)) unmodifiedAncestorIds.add(id);
+          }
+          const next = parentTranscriptFor(cursor);
+          if (next === cursor) break;
+          cursor = next;
+        }
+        if (unmodifiedAncestorIds.size > 0) {
           for (const rec of parsed) {
-            if (!rec.apiCallId || !parentIds.has(rec.apiCallId)) familyRecords.push(rec);
+            if (!rec.apiCallId || !unmodifiedAncestorIds.has(rec.apiCallId))
+              familyRecords.push(rec);
           }
         } else {
-          familyRecords.push(...parsed);
+          for (const item of parsed) familyRecords.push(item);
         }
       }
 
@@ -335,15 +529,60 @@ export class ClaudeCodeParser implements SessionParser {
     homeDir: string,
     opts?: ScanFilterOptions
   ): Promise<TokenRecord[]> {
-    const cacheResult = await getCachedRecords(file, homeDir);
+    const cacheResult = await getCachedRecords(file, homeDir, this.providerId);
 
-    // Exact cache hit — file unchanged, skip entirely
+    const isSubagent = isSubagentTranscriptPath(file);
+    const subagentMatch = isSubagent ? SUBAGENT_PARENT_RE.exec(file) : null;
+    const parentSessionId = subagentMatch
+      ? cleanOptionalLabel(basename(subagentMatch[1]!))
+      : undefined;
+
+    // Exact cache hit — file unchanged, skip re-parsing JSONL; for subagent
+    // transcripts, refresh attribution only when sibling .meta.json mtime
+    // changes (including creation or deletion).
     if (cacheResult.hit) {
+      if (isSubagent && cacheResult.records.length > 0) {
+        const metaPath = join(dirname(file), `${basename(file, ".jsonl")}.meta.json`);
+        const metaMtimeMs = await statSidecarMtimeMs(metaPath);
+        if (
+          cacheResult.sidecarMtimeMs === undefined ||
+          metaMtimeMs !== cacheResult.sidecarMtimeMs
+        ) {
+          const { attribution: freshAttr, sidecarMtimeMs } = await readClaudeSubagentAttribution(
+            file,
+            parentSessionId
+          );
+          let changed = false;
+          const updated = cacheResult.records.map((r) => {
+            const applied = applyClaudeAttribution(r, freshAttr);
+            if (applied.changed) changed = true;
+            return applied.record;
+          });
+          await setCachedRecords(
+            file,
+            changed ? updated : cacheResult.records,
+            cacheResult.entryStat,
+            homeDir,
+            this.providerId,
+            sidecarMtimeMs
+          );
+          return changed ? updated : cacheResult.records;
+        }
+      }
       return cacheResult.records;
     }
 
     const fallbackProject = extractProjectFromPath(file);
-    const isSubagent = isSubagentTranscriptPath(file);
+    let agentSidecarMtimeMs: number | undefined;
+    let agentAttribution: ClaudeAgentAttribution;
+    if (isSubagent) {
+      const subagentMeta = await readClaudeSubagentAttribution(file, parentSessionId);
+      agentAttribution = subagentMeta.attribution;
+      agentSidecarMtimeMs = subagentMeta.sidecarMtimeMs;
+    } else {
+      const id = cleanOptionalLabel(basename(file, ".jsonl"));
+      agentAttribution = id ? { agentId: id } : {};
+    }
 
     const newRecords: TokenRecord[] = [];
     // Dedup: one record per API response. Claude Code writes an assistant
@@ -461,6 +700,7 @@ export class ClaudeCodeParser implements SessionParser {
         usage: typeof msg.costUSD === "number" ? { cost: "direct" } : { cost: "calculated" },
         toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
         isSubagent: isSubagent ? true : undefined,
+        ...agentAttribution,
         apiCallId,
       });
       newRecords.push(record);
@@ -515,8 +755,10 @@ export class ClaudeCodeParser implements SessionParser {
       const message = `skipped ${visit.oversizedLines} oversized line(s) in ${file}${lost > 0 ? ` (${lost} assistant line(s) without recoverable usage)` : ""}`;
       if (lost > 0) opts?.onWarning?.(message, { file });
       else opts?.onNotice?.(message);
+      if (lost > 0) readFailed = true;
     }
     if (malformedUsageLines > 0) {
+      readFailed = true;
       opts?.onWarning?.(
         `skipped ${malformedLines} malformed line(s) in ${file}, ${malformedUsageLines} of them carrying usage`,
         { file }
@@ -525,9 +767,15 @@ export class ClaudeCodeParser implements SessionParser {
       opts?.onNotice?.(`skipped ${malformedLines} malformed line(s) in ${file}`);
     }
 
-    const baseCachedRecords = clonedTail
+    const rawBaseCached = clonedTail
       ? [...cacheResult.cachedRecords.slice(0, -1), clonedTail]
       : cacheResult.cachedRecords;
+    // Keep prior turns aligned when an append scan reads an updated .meta.json
+    // so advancing sidecarMtimeMs never pins stale attribution onto earlier rows.
+    const baseCachedRecords =
+      isSubagent && rawBaseCached.length > 0
+        ? rawBaseCached.map((r) => applyClaudeAttribution(r, agentAttribution).record)
+        : rawBaseCached;
     const allFileRecords = [...baseCachedRecords, ...newRecords];
     const cacheWouldExceedLimit = allFileRecords.length > MAX_JSONL_RECORDS;
     if (cacheWouldExceedLimit) {
@@ -538,15 +786,20 @@ export class ClaudeCodeParser implements SessionParser {
       );
     }
     if (!readFailed && visit) {
+      recordReaderBytes(this.providerId, visit.consumedThroughBytes - cacheResult.appendOffset);
       await setCachedRecords(
         file,
         allFileRecords,
         {
-          mtimeMs: visit.snapshot.mtimeMs,
+          ...visit.snapshot,
           sizeBytes: visit.consumedThroughBytes,
         },
-        homeDir
+        homeDir,
+        this.providerId,
+        agentSidecarMtimeMs
       );
+    } else if (visit) {
+      recordReaderBytes(this.providerId, visit.consumedThroughBytes - cacheResult.appendOffset);
     }
     return cacheWouldExceedLimit ? cacheResult.cachedRecords : allFileRecords;
   }

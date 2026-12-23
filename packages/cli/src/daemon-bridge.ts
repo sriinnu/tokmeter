@@ -47,7 +47,7 @@ export async function tryServeFromDaemon(
 ): Promise<boolean> {
   if (!daemonReadEligible(command, args)) return false;
   const endpoint = args.json ? DAEMON_READ_ENDPOINTS[command] : "/api/summary";
-  const pathWithQuery = `${endpoint}${buildDaemonReadQuery(args)}`;
+  const pathWithQuery = endpoint + buildDaemonReadQuery(args, endpoint);
 
   const res = await fetchDaemonJson<unknown>(pathWithQuery, {
     probeTimeoutMs: 1500,

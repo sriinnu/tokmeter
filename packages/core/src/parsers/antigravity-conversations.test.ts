@@ -18,11 +18,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localDateKey } from "../date-utils.js";
 import { execSql } from "../test-sqlite.js";
 import { AntigravityParser } from "./antigravity.js";
-import { canonicalizeAntigravityModel } from "./antigravity-conversations.js";
+import { canonicalizeAntigravityModel, readConversationDb } from "./antigravity-conversations.js";
 
 let home: string;
 
@@ -169,7 +170,128 @@ function seedConversation(
 
 const T0 = new Date(2026, 10, 17, 12, 0, 0).getTime();
 
+// Commit from a second connection at a deterministic point in the first read.
+function onQuery(fragment: string, commit: () => void) {
+  const prepare = DatabaseSync.prototype.prepare;
+  let pending = true;
+  return vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (
+    this: DatabaseSync,
+    sql: string
+  ) {
+    if (pending && sql.includes(fragment)) {
+      pending = false;
+      commit();
+    }
+    return prepare.call(this, sql);
+  });
+}
+
 describe("Antigravity conversation databases", () => {
+  // The published Node entry runs in a real worker without a TS loader.
+  const workerModule = new URL("../../dist/parsers/antigravity-reader.js", import.meta.url);
+  it.skipIf(!existsSync(workerModule))(
+    "keeps concurrent worker results separate across batches and read errors",
+    async () => {
+      const { ConversationReader }: typeof import("./antigravity-reader.js") = await import(
+        workerModule.href
+      );
+      const reader = ConversationReader.forScan();
+      if (!reader) throw new Error("Compiled Node reader unavailable");
+      const gens = Array.from({ length: 521 }, (_, i) =>
+        generation({
+          calls: [{ input: i + 1, response: 2, thinking: 3, id: `row-${i}` }],
+          lastStep: i,
+          modelId: "gemini-2.5-pro",
+          modelEnum: "M97",
+        })
+      );
+      const steps = Array.from({ length: 4100 }, (_, idx) => ({ idx, ms: T0 + idx * 1000 }));
+      const path = seedConversation("worker", gens, steps);
+      const broken = join(home, "broken.db");
+      writeFileSync(broken, "not a database");
+      try {
+        const [result, names] = await Promise.all([
+          reader.read(path, false),
+          reader.read(path, true),
+          expect(reader.read(broken, false)).rejects.toThrow(),
+        ]);
+        expect(result.stepTimes).toEqual(steps.map((s) => s.ms));
+        expect(result.gens.map((g) => g.calls[0].apiCallId)).toEqual(
+          gens.map((_, i) => `row-${i}`)
+        );
+        expect(result.gens.at(-1)).toMatchObject({
+          timestamp: steps[520].ms,
+          calls: [{ inputTokens: 521, outputTokens: 2, reasoningTokens: 3 }],
+        });
+        expect(names.ids.get("M97")).toBe("gemini-2.5-pro");
+        expect(result.cwd).toBe("/work/demo-app");
+      } finally {
+        await reader.close();
+      }
+    }
+  );
+
+  it("keeps step timestamps and usage on one WAL snapshot", async () => {
+    const make = (input: number) =>
+      generation({
+        calls: [{ input, response: 1, thinking: 0, id: "wal-hit" }],
+        lastStep: 0,
+      });
+    const path = seedConversation("working", [make(3)], [{ idx: 0, ms: T0 }]);
+    const writer = new DatabaseSync(path);
+    writer.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE keep_wal (id INTEGER)");
+    const metadata = msg(bf(1, stamp(T0 + 1000)));
+    const write = writer.prepare("UPDATE gen_metadata SET data = ?");
+    const retime = writer.prepare("UPDATE steps SET metadata = ?");
+    const commit = vi.fn(() => {
+      writer.exec("BEGIN");
+      retime.run(metadata);
+      write.run(make(9));
+      writer.exec("COMMIT");
+    });
+    const reads = onQuery("idx, data FROM gen_metadata", commit);
+    try {
+      const first = await readConversationDb(path);
+      expect(commit).toHaveBeenCalledOnce();
+      expect(first).toMatchObject([{ timestamp: T0, inputTokens: 3 }]);
+      expect(await readConversationDb(path)).toMatchObject([
+        { timestamp: T0 + 1000, inputTokens: 9 },
+      ]);
+    } finally {
+      reads.mockRestore();
+      writer.close();
+    }
+  });
+
+  it("streams conversation rows and invalidates model names written during a read", async () => {
+    const make = (id: string, modelId?: string) =>
+      generation({
+        calls: [{ input: 3, thinking: 1, response: 2, id }],
+        modelEnum: "M97",
+        modelId,
+        lastStep: 1,
+      });
+    const names = seedConversation("names", [make("a", "gemini-2.5-pro")], [{ idx: 1, ms: T0 }]);
+    const active = seedConversation("recent", [make("b")], [{ idx: 1, ms: T0 }]);
+    const writer = new DatabaseSync(names);
+    writer.exec("PRAGMA wal_autocheckpoint=0; CREATE TABLE keep_wal (id INTEGER)");
+    const update = writer.prepare("UPDATE gen_metadata SET data = ?");
+    const reads = onQuery("SELECT data FROM gen_metadata", () => {
+      update.run(make("a", "gemini-2.5-flash"));
+    });
+    const allRows = vi.spyOn(StatementSync.prototype, "all");
+    try {
+      const result = await readConversationDb(active, home);
+      expect(result).toMatchObject([{ apiCallId: "b", model: "gemini-2.5-pro", timestamp: T0 }]);
+      expect(await readConversationDb(active, home)).toMatchObject([{ model: "gemini-2.5-flash" }]);
+      expect(allRows).not.toHaveBeenCalled();
+    } finally {
+      allRows.mockRestore();
+      reads.mockRestore();
+      writer.close();
+    }
+  });
+
   it("counts every call of a retried generation once, by response id", async () => {
     seedConversation(
       "cascade-a",
@@ -749,10 +871,51 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     const records = await new AntigravityParser().scan(home);
     const byId = new Map(records.map((r) => [r.apiCallId, r]));
     expect(byId.get("root-only")?.isSubagent).toBeUndefined();
+    expect(byId.get("root-only")?.agentId).toBe("cascade-root");
+    expect(byId.get("root-only")?.parentAgentId).toBeUndefined();
+    expect(byId.get("root-only")?.agentRole).toBeUndefined();
     expect(byId.get("shared-root-wins")?.isSubagent).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.agentId).toBe("cascade-root");
+    expect(byId.get("shared-root-wins")?.parentAgentId).toBeUndefined();
+    expect(byId.get("shared-root-wins")?.agentRole).toBeUndefined();
     expect(byId.get("shared-root-wins")?.sourceFile).toContain("cascade-root.db");
     expect(byId.get("shared-root-wins")?.timestamp).toBe(T0);
     expect(byId.get("sub-worker")?.isSubagent).toBe(true);
+    expect(byId.get("sub-worker")?.agentId).toBe("cascade-child-1");
+    expect(byId.get("sub-worker")?.parentAgentId).toBe("cascade-root");
+    expect(byId.get("sub-worker")?.agentRole).toBe("teamwork_worker");
     expect(byId.get("sub-root-diff")?.isSubagent).toBe(true);
+    expect(byId.get("sub-root-diff")?.agentId).toBe("cascade-child-2");
+    expect(byId.get("sub-root-diff")?.parentAgentId).toBe("cascade-root");
+    expect(byId.get("sub-root-diff")?.agentRole).toBeUndefined();
   });
+
+  it.skipIf(!existsSync(workerModule))(
+    "rejects pending reads with ConversationReader closed on early close and stays clean on idle close",
+    async () => {
+      const { ConversationReader }: typeof import("./antigravity-reader.js") = await import(
+        workerModule.href
+      );
+      const idleReader = ConversationReader.forScan();
+      if (!idleReader) throw new Error("Compiled Node reader unavailable");
+      await idleReader.close();
+      await expect(idleReader.read(join(home, "missing.db"), false)).rejects.toThrow(
+        "ConversationReader closed"
+      );
+
+      const gens = Array.from({ length: 400 }, (_, i) =>
+        generation({
+          calls: [{ input: i + 1, response: 2, thinking: 3, id: `close-${i}` }],
+          lastStep: i,
+          modelId: "gemini-2.5-pro",
+        })
+      );
+      const path = seedConversation("close-pending", gens, [{ idx: 0, ms: T0 }]);
+      const busyReader = ConversationReader.forScan()!;
+      const inflight = busyReader.read(path, false);
+      const rejection = expect(inflight).rejects.toThrow("ConversationReader closed");
+      await busyReader.close();
+      await rejection;
+    }
+  );
 });

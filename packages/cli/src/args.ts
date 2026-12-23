@@ -280,7 +280,7 @@ Other Filters:
   --augment       Only Augment
   --copilot-cli   Only Copilot CLI
   --deepseek-harness  Only DeepSeek Harness
-  --ribhu         Only Ribhu (custom source)
+  --ribhu         Only Ribhu
   --chitragupta   Only Chitragupta (custom source)
   --grok          Only Grok (custom source)
   --custom        Only custom sources

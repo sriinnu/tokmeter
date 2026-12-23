@@ -4,7 +4,7 @@
 
 `@sriinnu/tokmeter-mcp` provides an MCP server for usage queries, a local aggregation daemon, a live terminal UI, and editor statusline hooks.
 
-Pairs with [`@sriinnu/tokmeter`](https://www.npmjs.com/package/@sriinnu/tokmeter) for the core parsing engine. Works with Claude Code, Cursor, OpenCode, Codex CLI, Windsurf, Zed, VS Code Copilot, and more.
+Pairs with [`@sriinnu/tokmeter`](https://www.npmjs.com/package/@sriinnu/tokmeter) for the core parsing engine. Works with Claude Code, Cursor, OpenCode, Codex CLI, Windsurf, Zed, VS Code Copilot, and more. No telemetry, no analytics, no crash reports, and no account — your usage data stays on your machine (see [Security and privacy](https://github.com/sriinnu/tokmeter/blob/main/docs/security.md)).
 
 ## Install
 
@@ -32,8 +32,11 @@ npx @sriinnu/tokmeter-mcp
 | `tokmeter-mcp daemon restart`          | Restart the daemon                          |
 | `tokmeter-mcp daemon install-agent`    | Keep it running via a launchd agent (macOS) |
 | `tokmeter-mcp daemon uninstall-agent`  | Remove the launchd agent                    |
+| `tokmeter-mcp slash <cmd>`             | Run a slash-style summary command           |
 | `tokmeter-mcp install-statusline`      | Install statusline hook for all editors     |
 | `tokmeter-mcp install-mcp`             | Install MCP server for all editors          |
+| `tokmeter-mcp install-plugin`          | Install the Claude Code plugin              |
+| `tokmeter-mcp uninstall-plugin`        | Remove the Claude Code plugin               |
 | `tokmeter-mcp install-all`             | Restore everything — statusline + MCP       |
 | `tokmeter-mcp uninstall-statusline`, `uninstall-mcp` | Remove what the installers added |
 | `tokmeter-mcp uninstall-hooks`         | Remove guard hooks a release ≤ 1.19.3 added |
@@ -222,3 +225,7 @@ AGPL-3.0-only. Core source retains MPL-2.0. License texts and the build source s
 Status and stop verify the PID against a recorded process start time and command hash. Legacy instances without an identity file must match the installed CLI entrypoint (`@sriinnu/tokmeter-mcp`, or `@sriinnu/drishti` for pre-rename daemons). Uncertain or changed identity is refused; process inspection and signalling are separate OS operations, so this is not an atomic process handle.
 
 Startup publishes credentials and ownership only after acquiring the WebSocket listener. A competing start cannot replace the winner's token. Concurrent full rescans share one active or queued full refresh; incremental refreshes remain serialized. These paths have synthetic identity, refresh-count, and listener-contention tests. Windows process inspection still needs Windows runtime validation.
+
+During an Antigravity conversation scan, the packaged Node daemon runs SQLite reads in a worker. An unfiltered `GET /api/daily` (or `GET /api/summary` once warmed) can return the last completed snapshot for the current local day while a refresh runs. Check `X-Tokmeter-Computed-At` (Unix milliseconds), `X-Tokmeter-Refreshing` and `X-Tokmeter-Refresh-Failed` to show when that snapshot was captured and whether the latest refresh failed. `GET /api/agents` (`?scope=today|recent`) and `GET /api/bar-snapshot` return strictly attested parent/subagent attribution trees without fabricating missing teams or swarms. A cold start, a disk-only warmup or a change of local day waits for a live scan on `/api/daily`.
+
+Use `GET /api/daily?fresh=true` to wait for an in-progress or due refresh. Filtered requests and the CLI already wait. This option follows the daemon's usual freshness interval and does not force a full rescan.

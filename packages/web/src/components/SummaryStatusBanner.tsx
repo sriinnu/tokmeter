@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, CircleDot, Lock, Radio } from "lucide-react";
+import { AlertTriangle, ChevronDown, CircleDot, LoaderCircle, Lock, Radio } from "lucide-react";
 import type { LiveConnectionStatus } from "../hooks/useLiveData.js";
 import type { TokmeterScanMeta, TokmeterSummarySource } from "../hooks/useTokmeterData.js";
 import { plural } from "../lib/format.js";
@@ -11,6 +11,7 @@ interface SummaryStatusBannerProps {
   lastLoadedAt: number | null;
   summarySource: TokmeterSummarySource | null;
   daemonStatus: LiveConnectionStatus;
+  refreshing?: boolean;
 }
 
 /**
@@ -24,6 +25,7 @@ export function SummaryStatusBanner({
   lastLoadedAt,
   summarySource,
   daemonStatus,
+  refreshing = false,
 }: SummaryStatusBannerProps) {
   const tone = getTodayStateTone(meta.todayState);
   const joinedMetaWarnings = meta.warnings.map((entry) => entry.message).join(" · ");
@@ -50,6 +52,15 @@ export function SummaryStatusBanner({
         <Badge variant={tone.variant}>
           <tone.icon aria-hidden /> {tone.label}
         </Badge>
+        {refreshing && (
+          <Badge variant="outline">
+            <LoaderCircle
+              className="motion-safe:animate-spin in-data-[motion=off]:animate-none"
+              aria-hidden
+            />
+            Syncing history…
+          </Badge>
+        )}
         {hasWarnings && (
           <Badge variant="warning">
             <AlertTriangle aria-hidden />

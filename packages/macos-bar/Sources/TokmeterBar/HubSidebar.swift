@@ -14,20 +14,21 @@ struct HubSidebar: View {
     @Binding var selection: HubSection
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
+    var isVisible: Bool = false
 
     /// Shared namespace so the accent selection rail can slide between rows
     /// instead of cross-fading — the signature "one indicator, many homes" move.
     @Namespace private var railNS
 
-    /// Drives the warming-skeleton shimmer breath.
-    @State private var breathe = false
-
     private var c: ThemeColors { theme.colors }
     private var bg: BackgroundMode { theme.backgroundMode }
+    private var isActivelyRefreshing: Bool {
+        loader.isLoading || loader.isRefreshingHistory || loader.isStartingDaemon
+    }
 
-    /// The exploration trio. Settings is pinned to the bottom on its own —
+    /// The exploration sections. Settings is pinned to the bottom on its own —
     /// configuring the app is a different mental mode than exploring data.
-    private let primary: [HubSection] = [.overview, .projects, .commands]
+    private let primary: [HubSection] = [.overview, .agents, .projects, .commands]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -66,7 +67,7 @@ struct HubSidebar: View {
                 section: .settings,
                 theme: theme,
                 badge: nil,
-                shortcutNumber: 4,
+                shortcutNumber: primary.count + 1,
                 isSelected: selection == .settings,
                 railNS: railNS
             ) { select(.settings) }
@@ -92,7 +93,6 @@ struct HubSidebar: View {
         // width wider than the fixed 232pt column (no intrinsic-width feedback
         // into the split divider). See HubView's column pin.
         .frame(maxWidth: 232, alignment: .leading)
-        .onAppear { breathe = true }
     }
 
     private func select(_ section: HubSection) {
@@ -107,6 +107,9 @@ struct HubSidebar: View {
 
     private func badge(for section: HubSection) -> String? {
         switch section {
+        case .agents:
+            let n = loader.agentMission?.nodes.count ?? 0
+            return n > 0 ? "\(n)" : nil
         case .projects:
             let n = loader.stats?.projects ?? loader.sessions.count
             return n > 0 ? "\(n)" : nil
@@ -119,7 +122,18 @@ struct HubSidebar: View {
 
     @ViewBuilder
     private var brand: some View {
-        if theme.skin != nil {
+        if theme.celestial {
+            HStack(spacing: 8) {
+                AlmanacBrand(theme: theme)
+                Spacer(minLength: 0)
+                ConnectionDot(
+                    status: connection,
+                    theme: theme,
+                    isVisible: isVisible,
+                    isActivelyRefreshing: isActivelyRefreshing
+                )
+            }
+        } else if theme.skin != nil {
             skinBrand
         } else if theme == .paper {
             paperBrand
@@ -138,7 +152,12 @@ struct HubSidebar: View {
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 0)
-                ConnectionDot(status: connection, theme: theme)
+                ConnectionDot(
+                    status: connection,
+                    theme: theme,
+                    isVisible: isVisible,
+                    isActivelyRefreshing: isActivelyRefreshing
+                )
             }
             InkRule(weight: 0.5)
             Text("The Tokmeter")
@@ -168,7 +187,12 @@ struct HubSidebar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            ConnectionDot(status: connection, theme: theme)
+            ConnectionDot(
+                status: connection,
+                theme: theme,
+                isVisible: isVisible,
+                isActivelyRefreshing: isActivelyRefreshing
+            )
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Tokmeter Hub, \(connection.label)")
@@ -184,7 +208,11 @@ struct HubSidebar: View {
                 Spacer(minLength: 0)
                 if let live = loader.liveSession {
                     HStack(spacing: 4) {
-                        PulseDot(color: theme.statusSuccess)
+                        PulseDot(
+                            color: theme.statusSuccess,
+                            isVisible: isVisible,
+                            isActivelyRefreshing: isActivelyRefreshing
+                        )
                         HubSkinLabel(text: Fmt.liveAge(live.ageSeconds), theme: theme,
                                      color: bg.primaryTextColor)
                     }
@@ -251,7 +279,12 @@ struct HubSidebar: View {
                     .tracking(1.5)
             }
             Spacer(minLength: 0)
-            ConnectionDot(status: connection, theme: theme)
+            ConnectionDot(
+                status: connection,
+                theme: theme,
+                isVisible: isVisible,
+                isActivelyRefreshing: isActivelyRefreshing
+            )
         }
     }
 
@@ -279,7 +312,11 @@ struct HubSidebar: View {
                 Spacer(minLength: 0)
                 if let live = loader.liveSession {
                     HStack(spacing: 4) {
-                        PulseDot(color: theme.statusSuccess)
+                        PulseDot(
+                            color: theme.statusSuccess,
+                            isVisible: isVisible,
+                            isActivelyRefreshing: isActivelyRefreshing
+                        )
                         Kicker(text: "Live · " + Fmt.liveAge(live.ageSeconds), color: Broadsheet.ink)
                     }
                     .transition(.opacity)
@@ -302,6 +339,8 @@ struct HubSidebar: View {
                         .font(.system(size: 11, design: .serif))
                         .italic()
                         .foregroundColor(Broadsheet.muted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     LeaderDots()
                     Text(loader.statbarSignals?.costBasisToday.flatMap { basis in
                         basis.estimatedRecords > 0 ? Fmt.cost(basis.estimatedCost) : nil
@@ -311,6 +350,8 @@ struct HubSidebar: View {
                         .foregroundColor(Broadsheet.ink)
                         .contentTransition(.numericText())
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 .help("Usage valued at model API rates. The overview's Today cost also includes tool reports.")
                 let facts = paperFacts
@@ -330,7 +371,7 @@ struct HubSidebar: View {
         if let burn = loader.statbarSignals?.burnRate.costPerHour, burn >= 0.01 {
             facts.append("Burn " + Fmt.costPerHour(burn))
         }
-        if let cache = loader.statbarSignals?.cacheHitToday.canonicalRate, cache > 0 {
+        if let today = loader.statbarSignals?.cacheHitToday, today.measured, let cache = today.canonicalRate {
             facts.append("Cache \(Int((cache * 100).rounded()))%")
         }
         return facts
@@ -348,7 +389,11 @@ struct HubSidebar: View {
                 Spacer(minLength: 0)
                 if let live = loader.liveSession {
                     HStack(spacing: 4) {
-                        PulseDot(color: theme.statusSuccess)
+                        PulseDot(
+                            color: theme.statusSuccess,
+                            isVisible: isVisible,
+                            isActivelyRefreshing: isActivelyRefreshing
+                        )
                         Text(Fmt.liveAge(live.ageSeconds))
                             .font(.system(size: 9, weight: .semibold, design: theme.fonts.bodyDesign))
                             .foregroundColor(theme.statusSuccess)
@@ -368,7 +413,7 @@ struct HubSidebar: View {
                 Text(loader.statbarSignals?.costBasisToday.flatMap { basis in
                     basis.estimatedRecords > 0 ? Fmt.cost(basis.estimatedCost) : nil
                 } ?? "—")
-                    .font(.system(size: 24, weight: .heavy, design: theme.fonts.labelDesign))
+                    .font(.system(size: 24, weight: .heavy, design: theme.fonts.valueDesign))
                     .foregroundColor(theme.costInk)
                     .contentTransition(.numericText())
                     // Single-pass text only. minimumScaleFactor is a TWO-pass
@@ -390,7 +435,7 @@ struct HubSidebar: View {
                             tint: theme.burnRateColor(burn)
                         )
                     }
-                    if let cache = loader.statbarSignals?.cacheHitToday.canonicalRate, cache > 0 {
+                    if let today = loader.statbarSignals?.cacheHitToday, today.measured, let cache = today.canonicalRate {
                         miniPill(
                             icon: "bolt.horizontal.fill",
                             text: "\(Int((cache * 100).rounded()))%",
@@ -426,7 +471,8 @@ struct HubSidebar: View {
     }
 
     private func shimmerLine(width: CGFloat, height: CGFloat) -> some View {
-        ShimmerBar(width: width, height: height, breathToggle: breathe)
+        let shouldBreathe = isVisible && (loader.showWarmingSkeleton || !loader.hasFreshData)
+        return ShimmerBar(width: width, height: height, breathToggle: shouldBreathe)
     }
 
     // MARK: - Group label
@@ -528,33 +574,43 @@ enum ConnectionStatus {
         }
     }
 
-    var pulses: Bool { self == .live }
+    var pulses: Bool { self == .warming }
 }
 
-/// Brand-corner connection dot. Breathes when live, steady otherwise.
+/// Brand-corner connection dot. Steady when idle/connected; animates only while
+/// the Hub window is visible and actively refreshing.
 struct ConnectionDot: View {
     let status: ConnectionStatus
     let theme: AppTheme
+    var isVisible: Bool = false
+    var isActivelyRefreshing: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
+    private var shouldPulse: Bool {
+        isVisible && (isActivelyRefreshing || status.pulses) && !reduceMotion
+    }
+
     var body: some View {
         ZStack {
-            if status.pulses {
+            if shouldPulse {
                 Circle()
                     .stroke(status.color(theme: theme).opacity(0.5), lineWidth: 1.5)
                     .frame(width: 14, height: 14)
                     .scaleEffect(pulse ? 1.6 : 1.0)
                     .opacity(pulse ? 0 : 0.8)
+                    .shadow(color: status.color(theme: theme).opacity(0.5), radius: pulse ? 4 : 2)
             }
             Circle()
                 .fill(status.color(theme: theme))
                 .frame(width: 8, height: 8)
-                .shadow(color: status.color(theme: theme).opacity(0.6), radius: pulse ? 4 : 2)
+                .shadow(color: status.color(theme: theme).opacity(0.4), radius: 2)
         }
         .help(status.label)
-        .onChange(of: status.pulses && !reduceMotion, initial: true) { _, shouldPulse in
-            if shouldPulse {
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(status.label)
+        .onChange(of: shouldPulse, initial: true) { _, animate in
+            if animate {
                 withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
                     pulse = true
                 }
@@ -564,22 +620,29 @@ struct ConnectionDot: View {
                 withTransaction(t) { pulse = false }
             }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: status)
     }
 }
 
-/// Small steady-breathing dot for the "live session" indicator.
+/// Steady dot for the "live session" indicator. Animates only while the Hub
+/// window is visible and actively refreshing.
 struct PulseDot: View {
     let color: Color
+    var isVisible: Bool = false
+    var isActivelyRefreshing: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on = false
+
+    private var shouldPulse: Bool {
+        isVisible && isActivelyRefreshing && !reduceMotion
+    }
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 6, height: 6)
-            .opacity(reduceMotion ? 1.0 : (on ? 1.0 : 0.4))
-            .onChange(of: !reduceMotion, initial: true) { _, animate in
+            .opacity(shouldPulse ? (on ? 1.0 : 0.45) : 1.0)
+            .id(shouldPulse)
+            .onChange(of: shouldPulse, initial: true) { _, animate in
                 if animate {
                     withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
                         on = true
@@ -796,6 +859,8 @@ struct HubSidebarRow: View {
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        .accessibilityLabel(section.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .animation(.spring(response: 0.42, dampingFraction: 0.66), value: isSelected)
         .animation(.spring(response: 0.3, dampingFraction: 0.72), value: hovered)
     }

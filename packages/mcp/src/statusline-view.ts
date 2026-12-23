@@ -1262,11 +1262,12 @@ function subagentSegment(v: StatusView, skin: StyleSkinSpec): Segment | null {
   const lbl = skin.uppercaseLabels ? "SUB " : "sub ";
   const tilde = sub.stale ? "~" : "";
   const valStr = sub.cost > 0 ? formatUsd(sub.cost) : `${formatTokens(sub.tokens ?? 0)} tok`;
+  const pctLabel = sub.shareBasis === "tokens" ? ` (${pct}% tok)` : ` (${pct}%)`;
   if (sub.stale) {
     const short = [s("dim", `${lbl}${tilde}${valStr}`)];
     return {
       prio: 42,
-      spans: [s("dim", `${lbl}${tilde}${valStr} (${pct}%)`)],
+      spans: [s("dim", `${lbl}${tilde}${valStr}${pctLabel}`)],
       short,
     };
   }
@@ -1275,7 +1276,7 @@ function subagentSegment(v: StatusView, skin: StyleSkinSpec): Segment | null {
   const pctTone: Tone = clampedShare >= 0.8 ? "warn" : "dim";
   return {
     prio: 42,
-    spans: [...short, s(pctTone, ` (${pct}%)`)],
+    spans: [...short, s(pctTone, pctLabel)],
     short,
   };
 }

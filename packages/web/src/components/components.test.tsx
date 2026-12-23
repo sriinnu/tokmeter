@@ -55,6 +55,7 @@ describe("Web UI components", () => {
       warning: null,
       lastLoadedAt: null,
       source: null,
+      refreshing: false,
       retry: vi.fn(),
     });
     expect(renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>)).toContain("aria-busy");
@@ -66,6 +67,7 @@ describe("Web UI components", () => {
       warning: null,
       lastLoadedAt: null,
       source: null,
+      refreshing: false,
       retry: vi.fn(),
     });
     const errHtml = renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>);
@@ -80,6 +82,7 @@ describe("Web UI components", () => {
       warning: null,
       lastLoadedAt: null,
       source: null,
+      refreshing: false,
       retry: vi.fn(),
     });
     expect(renderToStaticMarkup(<DataGate>{() => <p>ok</p>}</DataGate>)).toContain(
@@ -93,6 +96,7 @@ describe("Web UI components", () => {
       warning: null,
       lastLoadedAt: 1_764_000_000_000,
       source: "live-api",
+      refreshing: false,
       retry: vi.fn(),
     });
     expect(
@@ -114,6 +118,20 @@ describe("Web UI components", () => {
     );
     expect(healthyHtml).toContain("History sealed through");
     expect(healthyHtml).not.toContain("warning");
+    expect(healthyHtml).not.toContain("Syncing history…");
+
+    const syncingHtml = renderToStaticMarkup(
+      <SummaryStatusBanner
+        meta={sampleData().meta}
+        warning={null}
+        lastLoadedAt={1_764_000_000_000}
+        summarySource="live-api"
+        daemonStatus="connected"
+        refreshing
+      />
+    );
+    expect(syncingHtml).toContain("Syncing history…");
+    expect(syncingHtml).not.toMatch(/<details[^>]*\sopen(?:=""|\s|>)/);
 
     const unpricedHtml = renderToStaticMarkup(
       <SummaryStatusBanner

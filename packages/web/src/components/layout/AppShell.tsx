@@ -130,7 +130,7 @@ function LiveStatusPill({ compact = false }: { compact?: boolean }) {
 }
 
 function ShellStatusBanner() {
-  const { data, warning, lastLoadedAt, source } = useSummaryData();
+  const { data, warning, lastLoadedAt, source, refreshing } = useSummaryData();
   const { status } = useLiveDataContext();
   if (!data) return null;
   return (
@@ -140,6 +140,7 @@ function ShellStatusBanner() {
       lastLoadedAt={lastLoadedAt}
       summarySource={source}
       daemonStatus={status}
+      refreshing={refreshing}
     />
   );
 }

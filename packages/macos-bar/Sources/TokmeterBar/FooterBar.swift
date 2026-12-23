@@ -21,7 +21,7 @@ struct FooterBar: View {
     /// Whether the popover is actually on screen — see PanelVisibility.swift.
     /// Passed to LiveHeartbeat so its TimelineView stops ticking while
     /// nobody can see it.
-    var isVisible: Bool = true
+    var isVisible: Bool = false
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -82,19 +82,21 @@ struct FooterBar: View {
 
     @ViewBuilder
     private var pricingRow: some View {
-        let hasPartialStale = loader.isDaemonAlive && !loader.partialStaleSections.isEmpty
+        let hasPartialStale = loader.isDaemonAlive && (!loader.partialStaleSections.isEmpty || loader.dailyRefreshFailed)
         if loader.pricingMtime > 0 || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
-            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale {
+            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale || loader.isRefreshingHistory {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     pricingFreshnessBadge
                     Spacer(minLength: 0)
+                    refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
                     anomalyBadge
                 }
                 InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
                     pricingFreshnessBadge
+                    refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
                     anomalyBadge
@@ -104,6 +106,15 @@ struct FooterBar: View {
             .foregroundStyle(printColor)
             .lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var refreshingHistoryBadge: some View {
+        if loader.isDaemonAlive && loader.isRefreshingHistory {
+            Text("Syncing history…")
+                .foregroundStyle(printColor)
+                .help("Daemon is refreshing daily history in the background.")
         }
     }
 
@@ -126,19 +137,25 @@ struct FooterBar: View {
 
     @ViewBuilder
     private var partialDataBadge: some View {
-        if loader.isDaemonAlive && !loader.partialStaleSections.isEmpty {
-            Label("Partial data", systemImage: "exclamationmark.circle")
+        if loader.isDaemonAlive && (!loader.partialStaleSections.isEmpty || loader.dailyRefreshFailed) {
+            Label(loader.dailyRefreshFailed ? "Stale data" : "Partial data", systemImage: "exclamationmark.circle")
                 .foregroundStyle(theme.statusWarning)
-                .help("Some sections couldn't refresh: \(loader.partialStaleSections.joined(separator: ", "))")
+                .help(
+                    loader.dailyRefreshFailed
+                        ? "Background daily refresh failed — showing last cached totals."
+                        : "Some sections couldn't refresh: \(loader.partialStaleSections.joined(separator: ", "))"
+                )
         }
     }
 
     @ViewBuilder
     private var unpricedBadge: some View {
         if let health = loader.healthStatus, !health.unpricedModels.isEmpty {
-            Label("\(health.unpricedModels.count) unpriced", systemImage: "exclamationmark.triangle")
+            let total = health.unpricedModelsTotal ?? health.unpricedModels.count
+            let extra = total > health.unpricedModels.count ? " (+\(total - health.unpricedModels.count) more)" : ""
+            Label("\(total) unpriced", systemImage: "exclamationmark.triangle")
                 .foregroundStyle(theme.statusWarning)
-                .help("Models with usage but no price: \(health.unpricedModels.joined(separator: ", "))")
+                .help("Models with usage but no price: \(health.unpricedModels.joined(separator: ", "))\(extra)")
         }
     }
 
@@ -230,13 +247,9 @@ struct FooterBar: View {
                     }
                 } else {
                     var t = Transaction()
-                    t.disablesAnimations = !isVisible || reduceMotion
+                    t.disablesAnimations = true
                     withTransaction(t) {
-                        if isVisible && !reduceMotion {
-                            withAnimation(.easeOut(duration: 0.25)) { refreshAngle = 0 }
-                        } else {
-                            refreshAngle = 0
-                        }
+                        refreshAngle = 0
                     }
                 }
             }
@@ -306,7 +319,7 @@ struct LiveHeartbeat: View {
     let isAlive: Bool
     var isStarting: Bool = false
     let theme: AppTheme
-    var isVisible: Bool = true
+    var isVisible: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -365,6 +378,7 @@ struct FooterIconButton: View {
     let action: () -> Void
 
     @State private var hovered: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -376,6 +390,7 @@ struct FooterIconButton: View {
                     .foregroundColor(
                         hovered ? theme.colors.accent : theme.backgroundMode.secondaryTextColor
                     )
+                    .opacity(disabled ? 0.38 : 1.0)
                     .scaleEffect(hovered ? 1.10 : 1.0)
             }
         }
@@ -384,6 +399,6 @@ struct FooterIconButton: View {
         .disabled(disabled)
         .help(help)
         .onHover { hovered = !disabled && $0 }
-        .animation(.spring(response: 0.30, dampingFraction: 0.72), value: hovered)
+        .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.72), value: hovered)
     }
 }

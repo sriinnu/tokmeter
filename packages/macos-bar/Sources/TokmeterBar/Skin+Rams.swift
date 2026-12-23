@@ -1,28 +1,57 @@
-// Skin+Rams.swift — the "Rams" skin: a Braun ET66-style calculator.
+// Skin+Rams.swift — "Rams": a Braun-inspired precision instrument & chronograph.
 //
-// Less, but better. A warm light-grey body, one dark display slab for today's
-// figures, a Braun clock dial for the 5-hour billing block, printed key
-// legends for labels, and perforation dots for every proportion. Colour only
-// where it carries meaning: yellow is money on the display and the elapsed
-// block, green is live, amber/red only when a reading needs attention.
+// Features:
+// - Clean top row (`TOKMETER` wordmark + wallet toggle + crisp live lamp).
+// - Living Braun model-60 `StationClock` dial with:
+//   * Thin 2.2pt signal-orange (`#D94E1F`) chronograph bezel arc tracking active
+//     5-hour billing window progress (hidden cleanly when no window is active).
+//   * Automatic day/night face polarity flip at local sunset/sunrise via
+//     `DayClock` / `SolarDay` (bone-white daytime face <-> matte-charcoal night
+//     face with luminous hands).
+//   * Visibility-gated `TimelineView` (`paused: !isVisible`) -> 0% CPU when hidden.
 
 import SwiftUI
 
+// MARK: - Pure Rams Dial Math (unit-testable)
+
+enum RamsDialMath {
+    static let signalOrange = Color(.sRGB, red: 0.851, green: 0.306, blue: 0.122) // #D94E1F
+    static let warningAmber = Color(.sRGB, red: 0.910, green: 0.545, blue: 0.000) // #E88B00
+
+    /// Flips to matte-charcoal night face after local sunset, bone-white during day.
+    static func isNightFace(solarDay: SolarDay, date: Date) -> Bool {
+        !solarDay.isDay(date)
+    }
+
+    /// Active 5-hour billing window elapsed fraction `0...1`, or `nil` when inactive.
+    static func billingBezelFraction(_ billingWindow: BillingWindow?) -> Double? {
+        guard let billingWindow else { return nil }
+        return min(1, max(0, billingWindow.elapsedPct / 100.0))
+    }
+
+    static func bezelColor(elapsedFraction: Double) -> Color {
+        elapsedFraction >= 0.85 ? warningAmber : signalOrange
+    }
+}
+
 enum RamsSkin: SkinSpec {
-    // Body and inks. Contrast on `surface` (#D6D4CF): ink 10.6:1, muted 5.1:1.
-    static let body = Color(red: 0.839, green: 0.831, blue: 0.812)      // #D6D4CF
-    static let ink = Color(red: 0.137, green: 0.137, blue: 0.129)       // #232321
-    static let muted = Color(red: 0.333, green: 0.325, blue: 0.306)     // #55534E
-    static let legend = Color(red: 0.659, green: 0.651, blue: 0.627)    // #A8A6A0 (on slab)
-    static let unlit = Color(red: 0.725, green: 0.718, blue: 0.694)     // #B9B7B1
-    static let face = Color(red: 0.945, green: 0.937, blue: 0.914)      // #F1EFE9
-    static let yellow = Color(red: 1.0, green: 0.824, blue: 0.227)      // #FFD23A (on slab)
-    static let yellowDeep = Color(red: 0.910, green: 0.663, blue: 0.0)  // #E8A900
-    static let live = Color(red: 0.118, green: 0.420, blue: 0.196)      // #1E6B32, ≥4.5:1 on body/face
+    // Body and inks. Contrast on `surface` (#E5E5DF): ink 11.8:1, muted 5.7:1, costInk 9.6:1.
+    static let body = Color(red: 0.898, green: 0.898, blue: 0.875)       // #E5E5DF warm Braun stone
+    static let ink = Color(red: 0.137, green: 0.137, blue: 0.129)        // #232321
+    static let muted = Color(red: 0.333, green: 0.325, blue: 0.306)      // #55534E
+    static let legend = Color(red: 0.659, green: 0.651, blue: 0.627)     // #A8A6A0 (on dark slab)
+    static let unlit = Color(red: 0.725, green: 0.718, blue: 0.694)      // #B9B7B1
+    static let face = Color(red: 0.945, green: 0.937, blue: 0.914)       // #F1EFE9 bone-white face
+    static let nightFace = Color(red: 0.110, green: 0.114, blue: 0.122)  // #1C1D1F matte-charcoal night dial
+    static let nightInk = Color(red: 0.961, green: 0.953, blue: 0.925)   // #F5F3EC luminous ivory
+    static let yellow = Color(red: 1.0, green: 0.824, blue: 0.227)       // #FFD23A (on dark slab)
+    static let yellowDeep = RamsDialMath.signalOrange                    // #D94E1F Braun signal orange
+    static let costDeep = Color(.sRGB, red: 0.310, green: 0.095, blue: 0.016) // #4F1804 >= 4.6:1 on 0.65 gray
+    static let live = Color(red: 0.118, green: 0.420, blue: 0.196)       // #1E6B32
 
     static let displayName = "Rams"
-    static let tagline = "Calculator, colour only for meaning"
-    static let icon = "plus.forwardslash.minus"
+    static let tagline = "Studio clock"
+    static let icon = "clock"
     static let surface = body
     static let isLight = true
     static var gradient: [Color] { [surface, surface] }
@@ -30,14 +59,16 @@ enum RamsSkin: SkinSpec {
         primary: ink,
         secondary: muted,
         accent: ink,
-        highlight: Color(red: 0.42, green: 0.32, blue: 0.0),   // #6B5200, 5.0:1
+        highlight: costDeep,
         warm: muted,
         tertiary: live
     )
-    static let fonts = ThemeFonts(heroDesign: .monospaced, heroWeight: .regular,
-                                  valueDesign: .monospaced, valueWeight: .regular,
-                                  labelDesign: .default, bodyDesign: .default)
-    static var costInk: Color { ink }
+    static let fonts = ThemeFonts(
+        heroDesign: .default, heroWeight: .bold,
+        valueDesign: .monospaced, valueWeight: .regular,
+        labelDesign: .default, bodyDesign: .default
+    )
+    static var costInk: Color { costDeep }
     static let cornerRadius: CGFloat = 10
 
     @MainActor static func weekChart(days: [DailyUsage], style: WeekChartStyle, theme: AppTheme) -> AnyView? {
@@ -74,7 +105,6 @@ enum RamsSkin: SkinSpec {
             .fixedSize(horizontal: false, vertical: true))
     }
 
-    /// Printed key legend: small, semibold, tracked capitals.
     static func legendText(_ text: String, color: Color = muted) -> some View {
         Text(text.uppercased())
             .font(.system(size: 9.5, weight: .semibold))
@@ -95,7 +125,6 @@ enum RamsSkin: SkinSpec {
 
     struct Hero: View {
         let header: HeroHeader
-        /// Observed directly so the slab redraws on every poll.
         @ObservedObject private var loader: TokmeterLoader
 
         init(header: HeroHeader) {
@@ -104,22 +133,39 @@ enum RamsSkin: SkinSpec {
         }
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 topRow
-                slab
+                if loader.daemonPhase == .live {
+                    RamsReadout(
+                        tokens: Fmt.number(loader.todayTokens),
+                        cost: header.estimatedCostText,
+                        detail: [footLine?.detail, footLine?.warning].compactMap { $0 }.joined(separator: " · "),
+                        billingWindow: loader.statbarSignals?.billingWindow,
+                        isVisible: header.isVisible
+                    )
+                } else {
+                    slab
+                }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .padding(.top, 12)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
+        /// Clean, uncluttered Braun header row: wordmark + pip, wallet toggle, crisp lamp.
         private var topRow: some View {
             HStack(spacing: 8) {
-                Text("tokmeter")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(ink)
-                    .accessibilityAddTraits(.isHeader)
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(RamsDialMath.signalOrange)
+                        .frame(width: 14, height: 4)
+                    Text("TOKMETER")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .tracking(1.6)
+                        .foregroundColor(ink)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 Spacer(minLength: 4)
                 header.cacheWalletToggle
                 lamp
@@ -127,7 +173,6 @@ enum RamsSkin: SkinSpec {
             .frame(minHeight: 22)
         }
 
-        /// One lamp, one word. Green only when the numbers are live and fresh.
         private var lamp: some View {
             let (on, word): (Bool, String) = {
                 switch loader.daemonPhase {
@@ -137,7 +182,7 @@ enum RamsSkin: SkinSpec {
                 case .live:
                     if loader.lastError != nil && loader.hasFreshData { return (false, "Stale") }
                     if let live = loader.liveSession {
-                        return (true, "Live · \(Fmt.projectBasename(live.project))")
+                        return (true, Fmt.projectBasename(live.project))
                     }
                     return (true, "Live")
                 }
@@ -146,7 +191,7 @@ enum RamsSkin: SkinSpec {
                 Circle()
                     .fill(on ? live : unlit)
                     .overlay(Circle().strokeBorder(ink.opacity(0.25), lineWidth: 0.5))
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7.5, height: 7.5)
                 legendText(word, color: on ? ink : muted)
                     .truncationMode(.middle)
             }
@@ -154,14 +199,13 @@ enum RamsSkin: SkinSpec {
             .accessibilityLabel("Status: \(word)")
         }
 
-        /// The display slab: today's figures, recessed into the body.
         private var slab: some View {
             VStack(alignment: .leading, spacing: 6) {
                 switch loader.daemonPhase {
                 case .warming:
                     legendText("Today · tokens", color: legend)
                     Text("– – –")
-                        .font(mono(36))
+                        .font(mono(34))
                         .foregroundColor(legend.opacity(0.6))
                     Text("Reading usage…")
                         .font(mono(10.5))
@@ -176,47 +220,7 @@ enum RamsSkin: SkinSpec {
                         .font(mono(10.5))
                         .foregroundColor(legend)
                 case .live:
-                    HStack {
-                        legendText("Today · tokens", color: legend)
-                        Spacer()
-                        legendText("Est. API cost", color: legend)
-                    }
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(Fmt.number(loader.todayTokens))
-                            .font(mono(38))
-                            .tracking(-0.8)
-                            .foregroundColor(face)
-                            .contentTransition(.numericText())
-                            .lineLimit(1)
-                            .fixedSize()
-                        Spacer(minLength: 8)
-                        Text(header.estimatedCostText)
-                            .font(mono(28))
-                            .foregroundColor(yellow)
-                            .contentTransition(.numericText())
-                            .lineLimit(1)
-                            .fixedSize()
-                            .help("Usage valued at model API rates. Tool-reported costs are listed separately.")
-                    }
-                    if let line = footLine {
-                        VStack(alignment: .leading, spacing: 2) {
-                            if !line.detail.isEmpty {
-                                Text(line.detail)
-                                    .font(mono(10.5))
-                                    .foregroundColor(legend)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                            if let warning = line.warning {
-                                Text(warning)
-                                    .font(mono(10.5))
-                                    .foregroundColor(yellow)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                            }
-                        }
-                        .help("API estimates value usage at model rates. Tool-reported costs come from local usage records. Neither is a verified subscription bill.")
-                    }
+                    EmptyView()
                 }
             }
             .padding(.horizontal, 16)
@@ -225,41 +229,26 @@ enum RamsSkin: SkinSpec {
             .background(
                 RoundedRectangle(cornerRadius: 10)
                     .fill(ink)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .strokeBorder(Color.black.opacity(0.55), lineWidth: 1.5)
-                            .blur(radius: 1.5)
-                            .offset(y: 1)
-                            .mask(RoundedRectangle(cornerRadius: 10))
-                    )
             )
-            .overlay(alignment: .bottom) {
-                // The body's light catching the slab's lower lip.
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.5)
-                    .mask(LinearGradient(colors: [.clear, .white], startPoint: .center, endPoint: .bottom))
-            }
             .accessibilityElement(children: .combine)
         }
 
-        /// The slab's footnote: tool-reported cost and the current burn, plus
-        /// an honest notice when part of today's usage lacks pricing.
         private var footLine: (detail: String, warning: String?)? {
             let signals = loader.statbarSignals
             var parts: [String] = []
             var warning: String?
             if let basis = signals?.costBasisToday {
                 if basis.unavailableRecords > 0 {
-                    warning = "cost unavailable for some usage"
+                    warning = "cost unavailable"
                 }
                 if basis.reportedRecords > 0 {
-                    parts.append("tool-reported \(Fmt.money(basis.reportedCost))")
+                    parts.append("tool \(Fmt.money(basis.reportedCost))")
                 } else if basis.estimatedRecords + basis.reportedRecords == 0 && warning == nil {
-                    parts.append("no usage recorded today")
+                    parts.append("no usage today")
                 }
             } else {
                 parts.append(loader.todayCost > 0
-                    ? "estimate pending · \(Fmt.money(loader.todayCost))"
+                    ? "pending · \(Fmt.money(loader.todayCost))"
                     : "estimate pending")
             }
             if let burn = signals?.burnRate, burn.recordsInWindow > 0 {
@@ -319,9 +308,6 @@ enum RamsSkin: SkinSpec {
         }
     }
 
-    /// Braun clock dial for the 5-hour billing block: one full turn = the
-    /// block, the yellow hand and arc mark time elapsed, time left printed on
-    /// the face.
     struct BlockDial: View {
         let item: SignalsRibbon.Item
 
@@ -332,14 +318,11 @@ enum RamsSkin: SkinSpec {
             ZStack {
                 Circle().fill(ink)
                 Circle().fill(face).padding(5)
-                // Elapsed arc just inside the bezel.
                 Circle()
                     .trim(from: 0, to: elapsed)
-                    .stroke(hand.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .butt))
+                    .stroke(hand.opacity(0.90), style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
                     .rotationEffect(.degrees(-90))
-                    .padding(9)
-                // Twelve ticks, the quarters heavier; six o'clock gives way
-                // to the printed time.
+                    .padding(8)
                 ForEach([0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11], id: \.self) { i in
                     Rectangle()
                         .fill(ink)
@@ -375,6 +358,7 @@ enum RamsSkin: SkinSpec {
     struct Ledger: View {
         let rows: [LedgerRowData]
         let theme: AppTheme
+        var isVisible: Bool = true
 
         var body: some View {
             VStack(alignment: .leading, spacing: 0) {
@@ -393,7 +377,6 @@ enum RamsSkin: SkinSpec {
                     Text(row.name)
                         .font(.system(size: 13))
                         .foregroundColor(ink)
-                    // "all time" is already the section's legend.
                     if row.note != "all time" {
                         Text(row.note)
                             .font(.system(size: 9.5))
@@ -406,7 +389,7 @@ enum RamsSkin: SkinSpec {
                         .modifier(SparklineUsageHover(days: row.sparkDays, theme: theme))
                 }
                 if row.isWarming {
-                    ShimmerBar(width: 52, height: 14, breathToggle: true)
+                    ShimmerBar(width: 52, height: 14, breathToggle: isVisible)
                 } else {
                     Text(row.value)
                         .font(mono(15))
@@ -438,16 +421,12 @@ enum RamsSkin: SkinSpec {
         }
     }
 
-    /// Perforation sparkline: one column of four dots per recorded day, lit in
-    /// proportion to that day's value; the latest day is the last column.
     struct DotSpark: View {
         let values: [Double]
 
         var body: some View {
             let recent = Array(values.suffix(7))
             let maxV = max(recent.max() ?? 0, 0.0001)
-            // Always seven columns so every row's strip lines up; days not
-            // yet recorded stay unlit on the left.
             let padded = Array(repeating: 0.0, count: 7 - recent.count) + recent
             HStack(alignment: .bottom, spacing: 2.5) {
                 ForEach(Array(padded.enumerated()), id: \.offset) { _, v in
@@ -468,7 +447,6 @@ enum RamsSkin: SkinSpec {
 
     // MARK: - Keys and the week
 
-    /// A round calculator key. Pressed = ink, sunk; released = face, raised.
     struct RoundKey: View {
         let label: String
         let pressed: Bool
@@ -496,24 +474,19 @@ enum RamsSkin: SkinSpec {
         }
     }
 
-    /// The week as perforated columns: six dots per day, lit in proportion
-    /// to that day's cost. Today, if it's among the recorded days (still
-    /// accumulating), is lit in yellow; the last recorded day may be older. Hover a column for its date, tokens and cost.
     struct WeekDots: View {
         let days: [DailyUsage]
         let theme: AppTheme
         @State private var hovered: String?
 
         private static let rows = 6
-
-        /// Local yyyy-MM-dd, the format DailyUsage dates use.
         private static var todayKey: String { LocalDay.todayKey() }
 
         var body: some View {
             let maxCost = max(days.map(\.cost).max() ?? 0, 0.0001)
             VStack(spacing: 6) {
                 HStack(alignment: .bottom, spacing: 0) {
-                    ForEach(Array(days.enumerated()), id: \.element.date) { index, day in
+                    ForEach(Array(days.enumerated()), id: \.element.date) { _, day in
                         let isToday = day.date == Self.todayKey
                         let lit = day.cost <= 0 ? 0 : max(1, Int((day.cost / maxCost * Double(Self.rows)).rounded()))
                         VStack(spacing: 3.5) {
@@ -556,7 +529,6 @@ enum RamsSkin: SkinSpec {
             }
         }
 
-        /// "2026-09-07" → "Mon". Falls back to the day of month.
         private func weekday(_ date: String) -> String {
             let f = DateFormatter()
             f.locale = Locale(identifier: "en_US_POSIX")
@@ -593,9 +565,6 @@ enum RamsSkin: SkinSpec {
         let row: ModelRowData
         let theme: AppTheme
 
-        /// Ten perforations, filled in proportion to the costliest model, in
-        /// tenths: $1.05 and $1.00 differ by a fraction of the last dot
-        /// instead of rounding to the same ten.
         private var lit: Double {
             guard row.share > 0 else { return 0 }
             return max(0.5, row.share * 10)
@@ -654,8 +623,6 @@ enum RamsSkin: SkinSpec {
 
         var body: some View {
             VStack(spacing: 0) {
-                // One line, like a model row: name, tokens in legend mono,
-                // cost on the right.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(Fmt.projectBasename(project.project))
                         .font(.system(size: 13))
@@ -695,13 +662,277 @@ enum RamsSkin: SkinSpec {
 
     struct Card: View {
         let role: Color
-        var body: some View {
-            RoundedRectangle(cornerRadius: RamsSkin.cornerRadius)
-                .fill(Color.white.opacity(0.22))
-                .overlay(
-                    RoundedRectangle(cornerRadius: RamsSkin.cornerRadius)
-                        .strokeBorder(RamsSkin.ink.opacity(0.14), lineWidth: 1)
+        var body: some View { RamsFace() }
+    }
+}
+
+// MARK: - Living Braun Clock, Bezel Arc, Faces & Hub MachineHeader
+
+struct RamsFace: View {
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        shape.fill(LinearGradient(colors: [Metal.rgb(0xFEFDF8), Metal.rgb(0xEBEBE5)], startPoint: .top, endPoint: .bottom))
+            .overlay(shape.strokeBorder(.white.opacity(0.89)))
+            .shadow(color: .black.opacity(0.14), radius: 1, y: 1)
+    }
+}
+
+struct RamsReadout: View {
+    @ObservedObject var clock: DayClock = .shared
+    let tokens: String
+    let cost: String
+    let detail: String
+    var billingWindow: BillingWindow? = nil
+    var isVisible: Bool = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("TOKENS TODAY")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .tracking(1.4)
+                    .foregroundStyle(RamsSkin.muted)
+                Text(tokens)
+                    .font(.system(size: 34, weight: .semibold, design: .monospaced))
+                    .tracking(-1.0)
+                    .foregroundStyle(RamsSkin.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(cost)
+                        .font(.system(size: 21, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(RamsSkin.costInk)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("Est. API cost today")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(RamsSkin.muted)
+                        .lineLimit(1)
+                }
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(RamsSkin.muted)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            StationClock(
+                clock: clock,
+                billingWindow: billingWindow,
+                isVisible: isVisible
+            )
+            .frame(width: 96, height: 96)
+        }
+        .padding(14)
+        .background(RamsFace())
+    }
+}
+
+/// Braun-style analog station clock with automatic sunset/sunrise face polarity
+/// flip (`bone-white` day vs `matte-charcoal` night) and a thin outer 5h billing
+/// window chronograph arc (`#D94E1F`), paused cleanly when off-screen.
+struct StationClock: View {
+    @ObservedObject var clock: DayClock = .shared
+    var billingWindow: BillingWindow? = nil
+    var isVisible: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let running = isVisible && !reduceMotion && clock.previewMinute == nil
+        let isNight = RamsDialMath.isNightFace(solarDay: clock.solar, date: clock.instant)
+        let bezelFraction = RamsDialMath.billingBezelFraction(billingWindow)
+
+        TimelineView(.animation(minimumInterval: 1, paused: !running)) { context in
+            let second = running ? Calendar.autoupdatingCurrent.component(.second, from: context.date) : 0
+            let minute = CGFloat(clock.minute)
+
+            Canvas { ctx, s in
+                let scale = min(s.width, s.height) / 120
+                guard scale > 0 else { return }
+                ctx.translateBy(x: s.width / 2, y: s.height / 2)
+                ctx.scaleBy(x: scale, y: scale)
+
+                func disk(_ radius: CGFloat) -> Path {
+                    Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
+                }
+
+                let orange = RamsDialMath.signalOrange
+                let bezelTrack = Metal.rgb(0x212220)
+                let faceColor = isNight ? RamsSkin.nightFace : Metal.rgb(0xFCFAF3)
+                let fg = isNight ? RamsSkin.nightInk : Metal.rgb(0x212220)
+
+                // Brushed outer metallic bezel
+                ctx.fill(
+                    disk(60),
+                    with: .linearGradient(
+                        Gradient(colors: [.white, Metal.rgb(0xABA99F)]),
+                        startPoint: CGPoint(x: 0, y: -60),
+                        endPoint: CGPoint(x: 0, y: 60)
+                    )
                 )
+                // Recessed chronograph track
+                ctx.fill(disk(56), with: .color(bezelTrack))
+                // Dial face (flips at local sunset/sunrise)
+                ctx.fill(disk(52.5), with: .color(faceColor))
+
+                // Thin 5-hour billing window chronograph arc along outer bezel track
+                if let frac = bezelFraction, frac > 0 {
+                    var arc = Path()
+                    arc.addArc(
+                        center: .zero,
+                        radius: 54.2,
+                        startAngle: .degrees(-90),
+                        endAngle: .degrees(-90 + 360 * frac),
+                        clockwise: false
+                    )
+                    ctx.stroke(
+                        arc,
+                        with: .color(RamsDialMath.bezelColor(elapsedFraction: frac)),
+                        style: StrokeStyle(lineWidth: 2.3, lineCap: .round)
+                    )
+                }
+
+                // 60 minute / hour indices
+                for i in 0..<60 {
+                    var tick = ctx
+                    tick.rotate(by: .degrees(Double(i) * 6))
+                    let full = i % 5 == 0
+                    let a: CGFloat = full ? 2.4 : 0.9
+                    tick.fill(
+                        Path(CGRect(x: -a / 2, y: -48.5, width: a, height: full ? 7.5 : 3.0)),
+                        with: .color(fg.opacity(full ? 1.0 : 0.72))
+                    )
+                }
+
+                func hand(_ angle: CGFloat, _ length: CGFloat, _ width: CGFloat, _ color: Color, tail: CGFloat) {
+                    var arm = ctx
+                    arm.rotate(by: .degrees(angle))
+                    arm.fill(
+                        Path(roundedRect: CGRect(x: -width / 2, y: -length, width: width, height: length + tail), cornerRadius: width / 3),
+                        with: .color(color)
+                    )
+                }
+
+                hand(minute * 0.5, 29, 5.2, fg, tail: 6)
+                hand(minute * 6, 42, 3.6, fg, tail: 8)
+                hand(CGFloat(second) * 6, 45, 1.4, orange, tail: 13)
+                ctx.fill(disk(4.8), with: .color(orange))
+                ctx.fill(disk(1.5), with: .color(bezelTrack))
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .shadow(color: .black.opacity(0.22), radius: 3, x: 0, y: 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Clock, \(clock.time)\(isNight ? ", night face" : ", day face")\(bezelFraction.map { ", 5h window \(Int(($0 * 100).rounded()))% elapsed" } ?? "")")
+    }
+}
+
+struct Perforations: View {
+    var body: some View {
+        Canvas { ctx, s in
+            for y in stride(from: CGFloat(3), to: s.height - 1, by: 6) {
+                for x in stride(from: CGFloat(3), to: s.width - 1, by: 6) {
+                    let hole = CGRect(x: x - 1.35, y: y - 1.35, width: 2.7, height: 2.7)
+                    ctx.fill(Path(ellipseIn: hole.offsetBy(dx: 0, dy: 1)), with: .color(.white))
+                    ctx.fill(Path(ellipseIn: hole), with: .color(.black.opacity(0.7)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Hub Overview instrument header shared by `.deck` and `.rams`.
+struct MachineHeader: View {
+    @ObservedObject var clock: DayClock = .shared
+    let theme: AppTheme
+    let title: String
+    let subtitle: String
+    let dateline: String?
+    var isVisible: Bool = true
+    var liveSession: LiveSession? = nil
+    var burnRate: BurnRate? = nil
+    var billingWindow: BillingWindow? = nil
+
+    private var isDeck: Bool { theme == .deck }
+
+    var body: some View {
+        HStack(spacing: 17) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 7) {
+                    if isDeck {
+                        Circle()
+                            .fill(DeckSkin.lampRed)
+                            .frame(width: 6, height: 6)
+                            .shadow(color: DeckSkin.lampRed, radius: 4)
+                        Text("DECK   /   02").tracking(2.2)
+                    } else {
+                        Rectangle()
+                            .fill(RamsDialMath.signalOrange)
+                            .frame(width: 21, height: 6)
+                        Text("RAMS   01").tracking(1.7)
+                    }
+                }
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(isDeck ? DeckSkin.cyan : RamsSkin.ink)
+
+                Text(title)
+                    .font(.system(size: isDeck ? 29 : 33, weight: isDeck ? .semibold : .bold, design: .default))
+                    .tracking(isDeck ? 0.5 : -1.0)
+                    .foregroundStyle(isDeck ? DeckSkin.face : RamsSkin.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+
+                Text(subtitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isDeck ? DeckSkin.face.opacity(0.86) : RamsSkin.muted)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let date = dateline {
+                    Text(date.uppercased())
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isDeck ? DeckSkin.legend : RamsSkin.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isDeck {
+                TapeMechanism(
+                    compact: false,
+                    isVisible: isVisible,
+                    liveSession: liveSession,
+                    burnRate: burnRate,
+                    billingWindow: billingWindow,
+                    clock: clock
+                )
+                .frame(width: 360)
+            } else {
+                HStack(spacing: 22) {
+                    Perforations().frame(width: 110, height: 73)
+                    StationClock(
+                        clock: clock,
+                        billingWindow: billingWindow,
+                        isVisible: isVisible
+                    )
+                    .frame(width: 118, height: 118)
+                }
+            }
+        }
+        .padding(.leading, isDeck ? 24 : 20)
+        .padding(.trailing, isDeck ? 19 : 21)
+        .padding(.vertical, isDeck ? 12 : 14)
+        .background {
+            if isDeck {
+                DeckCase(clock: clock)
+            } else {
+                RamsFace()
+            }
         }
     }
 }

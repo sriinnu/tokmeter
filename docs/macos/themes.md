@@ -31,7 +31,7 @@ These are estimates at API rates, or the tool's own figure where it reports one.
 They aren't your bill. See [How the numbers work](../how-the-numbers-work.md).
 
 Rows carry the logo of the agent that ran them. Agents without a logo get a letter
-mark. Paper and the five instrument themes draw no icons in this list.
+mark. Paper and the instrument themes draw no icons in this list.
 
 ## Projects
 
@@ -50,9 +50,25 @@ those holds and what they don't catch.
 
 ## Themes
 
-Eleven themes change how it looks, not what it counts: Terminal, Paper, Prism,
-Lagoon, Carbon, Glass, and five instruments (Meter, Pump, Rams, Deck, Passbook).
-Pick one in Settings.
+Terminal is the default when you have no saved theme. Change it in either the
+menu bar or Hub Settings. Both use the same preference.
+
+| Group | Choices |
+| --- | --- |
+| Pro Dark | Terminal, Carbon |
+| Editorial Light | Paper, Index |
+| Instruments | Deck, Rams |
+| Celestial | Surya, Soma |
+
+Terminal uses a phosphor console aesthetic, Carbon uses matte graphite and copper,
+Paper uses newspaper columns, and Index uses an archival cobalt Swiss grid. Deck
+features a brushed-aluminum reel-to-reel transport whose spools spin only during
+active burn, and Rams pairs a matte bone fascia with a Braun-inspired studio clock,
+a 5-hour billing-window bezel arc, and local-sunset day/night dial flips. Surya
+pairs a warm sunlit parchment daytime sanctuary with moonlit indigo Soma, with
+optional Auto Day/Night switching driven by local sunrise and sunset (and opt-in
+Core Location). Switching themes keeps the same project totals and the same agent
+and provider breakdown, including concurrent sessions on one project.
 
 The logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT). The
 **Licenses** button in the footer opens the notice, and the marks stay with their
@@ -60,7 +76,7 @@ owners.
 
 ## For contributors: native theme development
 
-The popup and Hub share `AppTheme`, palettes, typography, and surface renderers. Themes change presentation; telemetry, cost provenance, refresh, and navigation remain in their existing models and views.
+The popup and Hub share `AppTheme`, palettes, typography, and surface renderers. Themes change presentation; usage data, cost provenance, refresh, and navigation remain in their existing models and views.
 
 ## Files and ownership
 
@@ -69,34 +85,45 @@ Paths below are relative to `packages/macos-bar/Sources/TokmeterBar/`.
 | File | Responsibility |
 | --- | --- |
 | `Theme.swift` | Persisted identity, picker names/order, mode selection, typography, semantic status and monetary ink |
+| `ThemeCatalog.swift` | Shared picker sections and swatches |
+| `ThemeReadout.swift` | Layouts for Dark and Illustrated, with shared usage and service states |
+| `ThemeArtwork.swift` | Decorative header marks and swatches for flagship themes |
+| `ModelShareBar.swift` | Relative model activity or cost bars per theme |
+| `CompositionFill.swift` | Harmonized per-theme token-tier color ramps |
 | `ThemePalettes.swift` | Six palette roles for each theme |
 | `Theme+Modes.swift` | Background, header, card, and font descriptors |
 | `HeroBackground.swift` | Dispatch from a header mode to its renderer |
 | `CardBackground.swift` | Popup card dispatch |
-| `HubCard.swift` | Hub content spacing and shared panel dispatch |
-| `PrismSurface.swift` | Stateless `PrismPanel` and `PrismHeroBackdrop`; the panel is reused by popup and Hub |
-| `FrostedGlass.swift` | Glass material, opacity, and accessibility fallbacks |
-| `Skins.swift`, `SkinFooter.swift` | Hook points and dispatch for skin themes: hero, signals, ledger, section head, model/project rows, card, chart, tabs, disclosure, footnote, footer |
-| `Skin+<Name>.swift`, `Skin+<Name>Footer.swift` | One skin's palette, surface, type, and hook views |
+| `HubCard.swift` | Hub content spacing, uniform-height option, and shared panel dispatch |
+| `Skins.swift`, `SkinFooter.swift` | Hook points and dispatch for instrument skin themes (`Deck`, `Rams`) |
+| `Skin+Deck.swift`, `Skin+DeckFooter.swift` | `Deck` palette, brushed fascia, burn-gated reel-to-reel transport, and VFD bars |
+| `Skin+Rams.swift`, `Skin+RamsFooter.swift` | `Rams` palette, Braun studio clock, 5-hour bezel arc, day/night dial flip, and hooks |
+| `Almanac.swift`, `AlmanacHub.swift` | `Surya`/`Soma` metal & lunar inks, standalone vector `AlmanacSeal`, Hub headers, and atmospheric stock |
+| `SunPrint.swift`, `MoonPrint.swift`, `DaySky.swift` | Horizon-locked aspect-fill artwork (`SuryaGhat.jpg`, `SomaLake.jpg`), solar/lunar phase rendering |
+| `DayClock.swift`, `SolarDay.swift`, `Ephemeris.swift`, `SkyLocation.swift` | Local-timezone solar/lunar ephemeris, DST/polar-safe timeline, and single-shot opt-in Core Location |
+| `AgentBoard.swift` | Attested parent/subagent attribution Mission Control honoring every theme's chrome |
+| `DemoFixture.swift` | Offline synthetic `--demo` / `#Preview` fixtures isolated from `UserDefaults.standard` and daemon |
 
-`PrismPanel` accepts palette colors and a corner radius. `PrismHeroBackdrop` accepts palette colors and draws facets relative to the available size. Neither reads settings, loads telemetry, starts timers, or owns interaction state.
+`AlmanacSeal` accepts explicit `solar` and `lunarPhase` inputs without requiring an environment clock. None of the surface renderers read usage data directly or run ambient animations when hidden. While visible and idle, `EcgView` (30fps popover), `LiveHeartbeat` (30fps popover), and `StationClock` (1Hz `Rams`) still tick unless Reduce Motion is enabled; `TapeMechanism` (`Deck`) spins only during active burn.
 
 Use the existing wrappers when adding a surface. Do not copy a complete card or dashboard to introduce a theme. Keep a distinctive surface renderer in its own file when it is shared or would enlarge a dispatch view substantially.
 
 ## Saved identifiers
 
-In 1.14.1 the picker has six entries. Three styles were replaced while retaining their stored identifiers:
+Carbon retains the saved identifier of the style it replaced (`nocturne`).
 
 | Display name | Stored value |
 | --- | --- |
 | Terminal | `terminal` |
-| Paper | `paper` |
-| Prism | `nebula` |
-| Lagoon | `aurora` |
 | Carbon | `nocturne` |
-| Glass | `glass` |
+| Paper | `paper` |
+| Index | `index` |
+| Deck | `deck` |
+| Rams | `rams` |
+| Surya | `surya` |
+| Soma | `soma` |
 
-1.15.0 added five skin themes, listed after Paper in the picker: Meter (`meter`), Pump (`pump`), Rams (`rams`), Deck (`deck`), and Passbook (`passbook`). A skin lives in its own files and plugs into the hooks in `Skins.swift`; it never edits shared views.
+Retired theme identifiers (`nebula`/Prism, `aurora`/Lagoon, `glass`, `orbit`, `bloom`, `meter`, `pump`, `passbook`, `daylight`, `mint`, `blueprint`, `hud`, `synthwave`, `noise`) migrate cleanly via `AppTheme.legacyRawThemeMap` / `AppTheme.migrateStoredPreference` so existing `@AppStorage("appTheme")` preferences always resolve to a visible flagship theme.
 
 The stored value is the enum raw value used by `@AppStorage("appTheme")`. Legacy mode names also remain in source. Renaming a display label does not require changing stored values. Hidden enum cases remain decodable but are omitted from the explicitly curated `AppTheme.allCases` picker list.
 
@@ -119,7 +146,7 @@ swift test --package-path packages/macos-bar \
   --filter 'DemoRenderTests/testRenderThemeReview|HubResponsiveLayoutTests|ThemeContrastTests|PopoverLayoutTests'
 ```
 
-The demo renderer uses the picker list. The production Hub/layout/contrast tests have explicit theme lists; add a genuinely new theme there too. Current Hub captures cover widths of 860, 1100, and 1500 points. File names use stored identifiers, so Prism images have the `nebula` prefix.
+The demo renderer, Hub width checks, and status contrast tests use the shared picker list. Update the expected theme set in `BarFixesTests` when you add or remove a choice. Current Hub captures cover widths of 860, 1100, and 1500 points. File names use stored identifiers, so Carbon images have the `nocturne` prefix.
 
 Inspect the generated popup, expanded details, tooltip, and Hub images. Check header and value clipping, chart contrast, panel edges, and large-window spacing. Contrast tests compare semantic ink and native widget pixels; their reference swatches use the same AppKit capture path as the widgets to avoid cross-profile comparisons.
 

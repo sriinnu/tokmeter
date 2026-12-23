@@ -18,8 +18,9 @@ for keyless discovery only.
 
 ## What leaves your machine
 
-Your usage data doesn't. There's no telemetry and no account. The one command
-that sends a credential is the opt-in [`tokmeter cursor sync`](#cursor-sync-opt-in).
+Your usage data never leaves your machine. There is **zero telemetry**, **zero
+analytics**, **zero crash reporting**, and **no account**. The one command that
+sends a credential is the opt-in [`tokmeter cursor sync`](#cursor-sync-opt-in).
 
 Tokmeter does download public price catalogs, and it does this without being
 asked. The daemon, or any command that prices usage, refreshes them when the
@@ -49,8 +50,23 @@ That path comes from the source. The measured run didn't need it.
 Those requests reveal your IP address and when you refresh, as any download
 does. They carry nothing about your usage.
 
-The macOS app also checks its update feed on GitHub through Sparkle, and links
-such as Releases open in your browser.
+The macOS app checks its update feed on GitHub through Sparkle (with
+`SUSendProfileInfo` disabled, so no hardware or OS profile is uploaded; signed
+feeds and update archives are required). When no matching local daemon is
+running, `TokmeterBar` starts `@sriinnu/tokmeter-mcp@<version>` via `npx`, which
+contacts `registry.npmjs.org` only if that exact version isn't already cached
+locally. External links such as Releases or Node.js downloads open in your
+browser only when clicked.
+
+### Optional location for Celestial themes (`Surya` / `Soma`)
+
+By default, `Surya` and `Soma` estimate sunrise and sunset offline from your
+macOS timezone meridian (`TimeZone.current`). Clicking **Use My Location** in
+the Sun & Moon settings asks macOS Core Location once (`requestLocation()` at
+`kCLLocationAccuracyThreeKilometers`). Tokmeter rounds the returned latitude and
+longitude to `0.01°` (~1.1 km), keeps them strictly in memory (`DayClock`) for
+the current session only, never writes them to disk or `UserDefaults`, never
+sends them over any network, and tears down `CLLocationManager` immediately.
 
 **Outside Tokmeter's control:** a separately installed kosha MCP server or CLI
 uses your API keys if it finds them, and it writes to the same

@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import {
   type AliasMap,
+  type CacheEconomics,
   type DailyEntry,
   isUnpricedRecordCandidate,
   loadAliases,
@@ -13,6 +14,7 @@ import {
   resolveProjectName,
   type ScanOptions,
   sanitizeDataLabel,
+  sumUsage,
   type TokenRecord,
   type TokmeterCore,
   type TokmeterStats,
@@ -54,6 +56,8 @@ export interface ProviderRow extends ProviderSummary {
 
 /** Every number a ledger-backed tool reports, narrowed to one scope. */
 export interface ScopedView {
+  cacheEconomics?: CacheEconomics;
+  hasCacheTelemetry?: boolean;
   label: string;
   window: ScopeWindow;
   stats: TokmeterStats;
@@ -282,15 +286,29 @@ export function computeScopedView(
   const coversToday =
     (!window.since || window.since <= today) && (!window.until || window.until >= today);
   const matchesProject = projectMatcher(opts.project, aliases);
-  const todayInScope = coversToday
-    ? records.filter(
-        (r) =>
-          localDateKey(r.timestamp) === today &&
-          (!opts.providers || opts.providers.includes(r.provider)) &&
-          matchesProject(r.project)
-      )
-    : [];
+  const scoped = records.filter((r) => {
+    const date = localDateKey(r.timestamp);
+    return (
+      (!window.since || date >= window.since) &&
+      (!window.until || date <= window.until) &&
+      (!opts.providers || opts.providers.includes(r.provider)) &&
+      matchesProject(r.project)
+    );
+  });
+  const todayInScope = coversToday ? scoped.filter((r) => localDateKey(r.timestamp) === today) : [];
+  // A bounded live window cannot price an arbitrary historical summary.
+  const usage = sumUsage(scoped);
+  const sameScope =
+    usage.cacheReadTokens === summary.stats.cacheReadTokens &&
+    usage.cacheWriteTokens === summary.stats.cacheWriteTokens &&
+    usage.uncachedInputTokens === summary.stats.inputTokens;
   return {
+    ...(sameScope
+      ? {
+          cacheEconomics: core.getCacheEconomics?.(scoped),
+          hasCacheTelemetry: usage.hasCacheTelemetry,
+        }
+      : {}),
     label: window.label,
     window,
     stats: summary.stats,

@@ -77,6 +77,34 @@ enum RestNudge {
         if let lastShown, lastShown >= windowStart { return false }  // already shown tonight
         return true
     }
+
+    static let eveningCueMessage = "Dusk has settled. Pace yourself — everything here keeps until morning."
+
+    /// Subtle evening wind-down cue after local dusk/night when the user is
+    /// actively at the keyboard and daily spend crosses the evening threshold.
+    static func shouldShowEveningSolarCue(
+        now: Date,
+        calendar: Calendar,
+        solarPhase: SolarPhase,
+        enabled: Bool,
+        idleSeconds: TimeInterval,
+        todayCost: Double,
+        dailyThreshold: Double?,
+        lastShownEvening: Date?,
+        spendThresholdRatio: Double = 0.75
+    ) -> Bool {
+        guard enabled, solarPhase.isEveningWindDown else { return false }
+        guard idleSeconds.isFinite, idleSeconds >= 0, idleSeconds <= recentInputSeconds else { return false }
+        if let budget = dailyThreshold, budget > 0 {
+            guard todayCost >= budget * spendThresholdRatio else { return false }
+        } else {
+            guard todayCost >= 5.0 else { return false }
+        }
+        if let lastShownEvening, calendar.isDate(lastShownEvening, inSameDayAs: now) {
+            return false
+        }
+        return true
+    }
 }
 
 /// Seconds since the last physical keyboard / mouse / trackpad event.
@@ -104,6 +132,7 @@ enum RestNudgeDefaults {
     static let startHour = "restNudgeStartHour"
     static let endHour = "restNudgeEndHour"
     static let lastShown = "restNudgeLastShown"
+    static let lastEveningShown = "restNudgeLastEveningShown"
 }
 
 /// Samples idle time once a minute and raises `isShowing` when the decision
@@ -113,6 +142,7 @@ final class RestNudgeMonitor: ObservableObject {
     static let shared = RestNudgeMonitor()
 
     @Published private(set) var isShowing = false
+    @Published private(set) var isShowingEveningCue = false
 
     private let defaults: UserDefaults
     private let idleReader: () -> TimeInterval
@@ -127,6 +157,11 @@ final class RestNudgeMonitor: ObservableObject {
         self.defaults = defaults
         self.idleReader = idleReader
         self.calendar = calendar
+    }
+
+    deinit {
+        timer?.invalidate()
+        timer = nil
     }
 
     var enabled: Bool { defaults.object(forKey: RestNudgeDefaults.enabled) as? Bool ?? true }
@@ -175,6 +210,42 @@ final class RestNudgeMonitor: ObservableObject {
     func dismiss() {
         isShowing = false
     }
+
+    func dismissEveningCue() {
+        isShowingEveningCue = false
+    }
+
+    func evaluateEveningSolarCue(
+        now: Date = Date(),
+        solarPhase: SolarPhase,
+        todayCost: Double,
+        dailyThreshold: Double?
+    ) {
+        let cal = calendar()
+        guard enabled, solarPhase.isEveningWindDown, !isShowing else {
+            if isShowingEveningCue && (!enabled || !solarPhase.isEveningWindDown) {
+                isShowingEveningCue = false
+            }
+            return
+        }
+        guard !isShowingEveningCue else { return }
+        let idle = idleReader()
+        let lastEpoch = defaults.object(forKey: RestNudgeDefaults.lastEveningShown) as? Double
+        let lastEvening = lastEpoch.map { Date(timeIntervalSince1970: $0) }
+        if RestNudge.shouldShowEveningSolarCue(
+            now: now,
+            calendar: cal,
+            solarPhase: solarPhase,
+            enabled: true,
+            idleSeconds: idle,
+            todayCost: todayCost,
+            dailyThreshold: dailyThreshold,
+            lastShownEvening: lastEvening
+        ) {
+            isShowingEveningCue = true
+            defaults.set(now.timeIntervalSince1970, forKey: RestNudgeDefaults.lastEveningShown)
+        }
+    }
 }
 
 /// The popover line. One sentence, no guilt, sits above the numbers and
@@ -190,36 +261,59 @@ struct RestNudgeLine: View {
 
     var body: some View {
         if monitor.isShowing {
-            HStack(spacing: 6) {
-                Image(systemName: "moon.stars")
-                    .font(.system(size: 10))
-                    .foregroundColor(paper ? Broadsheet.ink : theme.colors.accent)
-                    .accessibilityHidden(true)
-                Text(Self.message)
-                    .font(paper
-                          ? .system(size: 11, design: .serif).italic()
-                          : .system(size: 11, design: theme.fonts.bodyDesign))
-                    .foregroundColor(paper ? Broadsheet.ink : theme.backgroundMode.primaryTextColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button { withAnimation(.easeOut(duration: 0.2)) { monitor.dismiss() } } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(muted)
-                        .frame(width: 16, height: 16)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss for tonight")
-                .accessibilityLabel("Dismiss for tonight")
+            nudgeBanner(
+                icon: "moon.stars",
+                text: Self.message,
+                dismissHelp: "Dismiss for tonight"
+            ) {
+                monitor.dismiss()
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: paper ? 0 : 8)
-                    .fill(muted.opacity(0.10))
-            )
-            .transition(.opacity)
+        } else if monitor.isShowingEveningCue {
+            nudgeBanner(
+                icon: "sunset.fill",
+                text: RestNudge.eveningCueMessage,
+                dismissHelp: "Dismiss evening cue"
+            ) {
+                monitor.dismissEveningCue()
+            }
         }
+    }
+
+    private func nudgeBanner(
+        icon: String,
+        text: String,
+        dismissHelp: String,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10))
+                .foregroundColor(paper ? Broadsheet.ink : theme.colors.accent)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(paper
+                      ? .system(size: 11, design: .serif).italic()
+                      : .system(size: 11, design: theme.fonts.bodyDesign))
+                .foregroundColor(paper ? Broadsheet.ink : theme.backgroundMode.primaryTextColor)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button { withAnimation(.easeOut(duration: 0.2)) { onDismiss() } } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(muted)
+                    .frame(width: 16, height: 16)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(dismissHelp)
+            .accessibilityLabel(dismissHelp)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: paper ? 0 : 8)
+                .fill(muted.opacity(0.10))
+        )
+        .transition(.opacity)
     }
 }

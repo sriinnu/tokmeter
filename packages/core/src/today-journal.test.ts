@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { carriedRecordsFor, TodayJournal } from "./today-journal.js";
+import { carriedRecordsFor, TodayJournal, withCarried } from "./today-journal.js";
 import type { TokenRecord } from "./types.js";
 
 // Local-midday literals: vitest and bun test run in different timezones.
@@ -28,6 +28,24 @@ function rec(overrides: Partial<TokenRecord>): TokenRecord {
 const sum = (rs: TokenRecord[]) => rs.reduce((n, r) => n + r.inputTokens + r.outputTokens, 0);
 
 describe("TodayJournal", () => {
+  test("carried reconciliation preserves distinct ids and takes maxima for retries", () => {
+    const first = rec({ provider: "claude-code", apiCallId: "a", inputTokens: 28 });
+    const second = rec({ provider: "claude-code", apiCallId: "b", inputTokens: 28 });
+    const revised = rec({
+      provider: "claude-code",
+      apiCallId: "a",
+      inputTokens: 20,
+      outputTokens: 19,
+      cacheReadTokens: 7,
+    });
+    const records = withCarried([first, second], [revised]);
+    expect(records).toHaveLength(2);
+    expect(records.find((r) => r.apiCallId === "a")).toMatchObject({
+      inputTokens: 28,
+      outputTokens: 19,
+      cacheReadTokens: 7,
+    });
+  });
   let home: string;
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), "tokmeter-journal-"));
@@ -347,6 +365,11 @@ describe("TodayJournal", () => {
               model: "gpt\u202eexe",
               cwd: "/tmp\u001b[31mred",
               toolCalls: ["Read\u0007", "\u202eWrite"],
+              agentId: "agent\u001b[31m-1",
+              parentAgentId: "\u202eparent\u0007",
+              agentName: "Scout\u001b]8;;https://example.test\u0007X\u001b]8;;\u0007",
+              agentRole: "\u001b[2Jrole",
+              agentGroup: "\u0007\u202e",
               apiCallId: "response-identity",
             }),
           ],
@@ -359,6 +382,12 @@ describe("TodayJournal", () => {
     expect(record.model).toBe("gpt exe");
     expect(record.cwd).toBe("/tmpred");
     expect(record.toolCalls).toEqual(["Read", "Write"]);
+    expect(record.agentId).toBe("agent-1");
+    expect(record.parentAgentId).toBe("parent");
+    expect(record.agentName).toBe("ScoutX");
+    expect(record.agentRole).toBe("role");
+    expect(record.agentGroup).toBeUndefined();
+    expect("agentGroup" in record).toBe(false);
     expect(record.sourceFile).toBe(sourceFile);
     expect(record.apiCallId).toBe("response-identity");
   });

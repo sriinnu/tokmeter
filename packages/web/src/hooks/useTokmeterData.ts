@@ -27,6 +27,7 @@ const STATIC_SUMMARY_ENDPOINT = "/data.json";
 const DEFAULT_REFRESH_MS = 15_000;
 const MAX_REFRESH_MS = 60_000;
 const SUMMARY_SOURCE_HEADER = "X-Tokmeter-Summary-Source";
+const REFRESHING_HEADER = "X-Tokmeter-Refreshing";
 
 /** Known core provider IDs plus custom/legacy strings from static exports. */
 export type WireProviderId = ProviderId | (string & {});
@@ -73,6 +74,7 @@ export type TokmeterSummarySource = "live-api" | "cached-api" | "static-cache" |
 interface FetchResult {
   data: TokmeterData;
   source: TokmeterSummarySource;
+  refreshing: boolean;
   unchanged: boolean;
 }
 
@@ -80,6 +82,7 @@ let cachedData: TokmeterData | null = null;
 let cachedRawText: string | null = null;
 let cachedLoadedAt: number | null = null;
 let cachedSource: TokmeterSummarySource | null = null;
+let cachedRefreshing = false;
 let apiHasSucceeded = false;
 let staticFallbackUnavailable = false;
 let inflightRequest: Promise<FetchResult> | null = null;
@@ -90,6 +93,7 @@ export function __resetTokmeterDataCacheForTest(): void {
   cachedRawText = null;
   cachedLoadedAt = null;
   cachedSource = null;
+  cachedRefreshing = false;
   apiHasSucceeded = false;
   staticFallbackUnavailable = false;
   inflightRequest = null;
@@ -110,6 +114,7 @@ export function useTokmeterData(): {
   warning: string | null;
   lastLoadedAt: number | null;
   source: TokmeterSummarySource | null;
+  refreshing: boolean;
   retry: () => void;
 } {
   const [data, setData] = useState<TokmeterData | null>(cachedData);
@@ -118,6 +123,7 @@ export function useTokmeterData(): {
   const [warning, setWarning] = useState<string | null>(summarizeWarnings(cachedData?.meta));
   const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(cachedLoadedAt);
   const [source, setSource] = useState<TokmeterSummarySource | null>(cachedSource);
+  const [refreshing, setRefreshing] = useState(cachedRefreshing);
   const triggerRetryRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -149,15 +155,22 @@ export function useTokmeterData(): {
       }
 
       try {
-        const { data: nextData, source: nextSource, unchanged } = await fetchTokmeterData();
+        const {
+          data: nextData,
+          source: nextSource,
+          refreshing: nextRefreshing,
+          unchanged,
+        } = await fetchTokmeterData();
         const loadedAt = Date.now();
         retryDelayMs = DEFAULT_REFRESH_MS;
 
         cachedData = nextData;
         cachedLoadedAt = loadedAt;
         cachedSource = nextSource;
+        cachedRefreshing = nextRefreshing;
 
         if (!cancelled) {
+          setRefreshing(nextRefreshing);
           if (!unchanged) {
             setData(nextData);
           }
@@ -174,8 +187,10 @@ export function useTokmeterData(): {
         const message = toErrorMessage(fetchError);
         hadFetchError = true;
         retryDelayMs = Math.min(retryDelayMs * 2, MAX_REFRESH_MS);
+        cachedRefreshing = false;
 
         if (!cancelled) {
+          setRefreshing(false);
           if (cachedData) {
             setData(cachedData);
             setError(null);
@@ -223,7 +238,7 @@ export function useTokmeterData(): {
     triggerRetryRef.current?.();
   }, []);
 
-  return { data, loading, error, warning, lastLoadedAt, source, retry };
+  return { data, loading, error, warning, lastLoadedAt, source, refreshing, retry };
 }
 
 /**
@@ -253,17 +268,18 @@ export async function fetchTokmeterData(): Promise<FetchResult> {
 
       const rawText = await readValidJsonText(API_SUMMARY_ENDPOINT, response);
       const source = detectSummarySource(API_SUMMARY_ENDPOINT, response);
+      const refreshing = response.headers.get(REFRESHING_HEADER) === "true";
       apiHasSucceeded = true;
 
       if (cachedData !== null && cachedRawText === rawText) {
-        return { data: cachedData, source, unchanged: true };
+        return { data: cachedData, source, refreshing, unchanged: true };
       }
 
       const json = parseJsonText(API_SUMMARY_ENDPOINT, rawText);
       const data = normalizeTokmeterData(json);
       cachedData = data;
       cachedRawText = rawText;
-      return { data, source, unchanged: false };
+      return { data, source, refreshing, unchanged: false };
     } catch (apiError) {
       errors.push(toErrorMessage(apiError));
     }
@@ -296,7 +312,7 @@ export async function fetchTokmeterData(): Promise<FetchResult> {
 
         cachedData = data;
         cachedRawText = rawText;
-        return { data, source: "static-cache", unchanged: false };
+        return { data, source: "static-cache", refreshing: false, unchanged: false };
       } catch (staticError) {
         const msg = toErrorMessage(staticError);
         if (msg.includes("returned HTML instead of JSON")) {

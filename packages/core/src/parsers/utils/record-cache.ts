@@ -2,8 +2,9 @@
  * @sriinnu/tokmeter-core — Append-aware disk-persisted parsed-record cache.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -12,6 +13,8 @@ import {
   writePrivateFile,
 } from "../../private-files.js";
 import type { TokenRecord } from "../../types.js";
+import { decodeCache, encodeCache } from "./cache-codec.js";
+import { recordReaderBytes, recordReaderCacheOutcome } from "./reader-metrics.js";
 
 // Caches parsed TokenRecord[] per source file. Three modes:
 //
@@ -23,13 +26,19 @@ import type { TokenRecord } from "../../types.js";
 // Persists to ~/.cache/tokmeter/scan-cache.json with metadata.
 // Old files (from last month, last year) never need re-parsing again.
 
-interface RecordCacheEntry {
+export interface RecordCacheEntry {
   mtimeMs: number;
   sizeBytes: number;
+  dev: number;
+  ino: number;
+  ctimeMs: number;
+  checkpoint: string;
+  /** Sidecar metadata mtime (0 = absent) for parsers with sibling metadata files. */
+  sidecarMtimeMs?: number;
   records: TokenRecord[];
 }
 
-interface CacheFile {
+export interface CacheFile {
   version: number;
   pricingVersion?: number;
   createdAt: string;
@@ -58,6 +67,50 @@ interface CacheFile {
 
 const CACHE_GC_INTERVAL_MS = 5 * 60 * 1000;
 const CACHE_SAVE_MIN_INTERVAL_MS = 60_000;
+const CHECKPOINT_BYTES = 4096;
+
+export interface SourceStatHint {
+  mtimeMs: number;
+  sizeBytes: number;
+  dev?: number;
+  ino?: number;
+  ctimeMs?: number;
+}
+
+async function sourceCheckpoint(
+  path: string,
+  sizeBytes: number
+): Promise<{ checkpoint: string; bytesRead: number; dev: number; ino: number; ctimeMs: number }> {
+  const fd = await open(path, "r");
+  try {
+    const source = await fd.stat();
+    if (source.size < sizeBytes) throw new Error("source shrank while validating cache");
+    const ranges: Array<{ offset: number; length: number }> = [];
+    const headLength = Math.min(CHECKPOINT_BYTES, sizeBytes);
+    if (headLength > 0) ranges.push({ offset: 0, length: headLength });
+    const tailOffset = Math.max(headLength, sizeBytes - CHECKPOINT_BYTES);
+    if (tailOffset < sizeBytes) ranges.push({ offset: tailOffset, length: sizeBytes - tailOffset });
+    const hash = createHash("sha256");
+    hash.update(`${sizeBytes}:`);
+    let bytesRead = 0;
+    for (const range of ranges) {
+      const buffer = Buffer.allocUnsafe(range.length);
+      const read = await fd.read(buffer, 0, range.length, range.offset);
+      hash.update(`${range.offset}:${read.bytesRead}:`);
+      hash.update(buffer.subarray(0, read.bytesRead));
+      bytesRead += read.bytesRead;
+    }
+    return {
+      checkpoint: hash.digest("base64url"),
+      bytesRead,
+      dev: source.dev,
+      ino: source.ino,
+      ctimeMs: source.ctimeMs,
+    };
+  } finally {
+    await fd.close();
+  }
+}
 
 interface RecordCacheStore {
   cacheDir: string;
@@ -78,6 +131,7 @@ interface RecordCacheStore {
   touchedPaths: Set<string>;
   lastGcAtMs: number;
   dirty: boolean;
+  revision: number;
   lastSavedAtMs: number;
 }
 
@@ -189,12 +243,43 @@ function cacheHomeKey(homeDir?: string): string {
  *      and internal orchestrator/worker aliases to canonical model IDs and
  *      tags subagent cascades (`parent_cascade_id`, `subagent_type`, or
  *      `root_cascade_id !== cascade_id`) with `isSubagent: true`.
+ * 36 — Direct-cost provenance and Antigravity cascade/model normalization.
+ * 37 — cache entries bind to file identity plus sampled content at the parsed
+ *      boundary; incomplete Claude reads are never persisted.
+ * 38 — parsers populate attested agent attribution fields (`agentId`,
+ *      `parentAgentId`, `agentName`, `agentRole`, `agentGroup`) on TokenRecord;
+ *      rebuild once so cached records carry agent/subagent attribution.
+ * 39 — nested/flat depth>=2 Claude sub-sub-agent `parentAgentId` normalization
+ *      and append attribution refresh, OpenCode/Kilo session/session_v2/legacy
+ *      `parent_id` + `agent` attribution, DeepSeek `parentSession`/`agentPreset`,
+ *      CustomSource/Ribhu/Sabha attribution (skipping dotdirs), Cursor
+ *      `subagentInfo`, Kimi `state.agents`, and Codex `source.subagent.other`.
+ * 40 — first-class Ribhu parser (`~/.ribhu/usage` zero-config, legacy
+ *      `customSources` dedup) plus `cost_basis` (`local_no_provider_charge`,
+ *      `provider_reported`) and `input_reported`/`output_reported` provenance.
  */
-const CACHE_VERSION = 36;
+export const CACHE_VERSION = 40;
 // Invalidate today's estimates without discarding parsed records or reopening sealed days.
 const PRICING_VERSION = 1;
 
-function loadRecordCache(homeDir?: string): RecordCacheStore {
+const workerAvailable = () =>
+  !process.versions.bun && existsSync(new URL("./cache-codec.js", import.meta.url));
+export async function preloadRecordCache(homeDir: string) {
+  const key = cacheHomeKey(homeDir);
+  if (recordCachesByHome.has(key) || !workerAvailable()) return;
+  const file = join(key, ".cache", "tokmeter", "scan-cache.json");
+  try {
+    if ((await stat(file)).size < 4 * 1024 * 1024) return;
+    ensurePrivateDirectory(join(key, ".cache", "tokmeter"));
+    ensurePrivateFile(file);
+    const data = await decodeCache(file, CACHE_VERSION);
+    // Another in-process reader or invalidation may have won the race.
+    if (!recordCachesByHome.has(key)) loadRecordCache(homeDir, data);
+  } catch {
+    /* fall through to the normal guarded synchronous load */
+  }
+}
+function loadRecordCache(homeDir?: string, decoded?: CacheFile): RecordCacheStore {
   const key = cacheHomeKey(homeDir);
   const existing = recordCachesByHome.get(key);
   if (existing) return existing;
@@ -211,6 +296,7 @@ function loadRecordCache(homeDir?: string): RecordCacheStore {
     touchedPaths: new Set(),
     lastGcAtMs: 0,
     dirty: false,
+    revision: 0,
     lastSavedAtMs: 0,
   };
   recordCachesByHome.set(key, store);
@@ -218,7 +304,7 @@ function loadRecordCache(homeDir?: string): RecordCacheStore {
     ensurePrivateDirectory(cacheDir);
     ensurePrivateFile(cacheFile);
     if (existsSync(cacheFile)) {
-      const data = JSON.parse(readFileSync(cacheFile, "utf-8")) as CacheFile;
+      const data = decoded ?? (JSON.parse(readFileSync(cacheFile, "utf-8")) as CacheFile);
       // Reject old cache versions — fall through to empty map so all files
       // get re-parsed with the current parser semantics.
       if (data.version !== CACHE_VERSION) {
@@ -262,16 +348,17 @@ function gcStalePathsIfDue(store: RecordCacheStore): void {
     if (store.touchedPaths.has(key)) continue;
     if (!existsSync(key)) {
       store.entries.delete(key);
+      store.revision++;
       store.dirty = true;
     }
   }
   store.touchedPaths.clear();
 }
 
-function saveRecordCacheStore(
+function prepareCache(
   store: RecordCacheStore,
   options?: { force?: boolean; minIntervalMs?: number }
-): void {
+): CacheFile | undefined {
   try {
     gcStalePathsIfDue(store);
     if (!store.dirty) return;
@@ -298,11 +385,67 @@ function saveRecordCacheStore(
       },
       files: Object.fromEntries(store.entries),
     };
-    // Atomic write: tmp file + rename prevents corruption from concurrent processes
-    writePrivateFile(store.cacheFile, JSON.stringify(data));
-    store.dirty = false;
-    store.lastSavedAtMs = Date.now();
-  } catch {}
+    return data;
+  } catch {
+    return;
+  }
+}
+function commitCache(store: RecordCacheStore, body: Buffer | string) {
+  writePrivateFile(store.cacheFile, body);
+  store.dirty = false;
+  store.revision++;
+  store.lastSavedAtMs = Date.now();
+}
+function saveRecordCacheStore(
+  store: RecordCacheStore,
+  options?: { force?: boolean; minIntervalMs?: number }
+) {
+  try {
+    const data = prepareCache(store, options);
+    if (data) commitCache(store, JSON.stringify(data));
+  } catch {
+    /* cache is optional */
+  }
+}
+const inFlightCacheSaves = new Set<Promise<void>>();
+
+export async function saveRecordCacheAsync(
+  homeDir: string,
+  options?: { force?: boolean; minIntervalMs?: number }
+): Promise<void> {
+  const store = loadRecordCache(homeDir);
+  const data = prepareCache(store, options);
+  if (!data) return;
+  const revision = store.revision;
+  const task = (async () => {
+    try {
+      const bytes =
+        !options?.force && data.stats.records >= 8000 && workerAvailable()
+          ? await encodeCache(data)
+          : JSON.stringify(data);
+      if (recordCachesByHome.get(cacheHomeKey(homeDir)) === store) {
+        if (store.revision === revision) {
+          commitCache(store, bytes);
+        }
+      }
+    } catch {
+      if (store.revision === revision && recordCachesByHome.get(cacheHomeKey(homeDir)) === store)
+        saveRecordCacheStore(store, options);
+    }
+  })();
+  inFlightCacheSaves.add(task);
+  try {
+    await task;
+  } finally {
+    inFlightCacheSaves.delete(task);
+  }
+}
+
+/** Await any in-flight asynchronous scan-cache writes (and their encoder workers). */
+export async function flushRecordCacheWrites(): Promise<void> {
+  while (inFlightCacheSaves.size > 0) {
+    await Promise.allSettled([...inFlightCacheSaves]);
+  }
 }
 
 /** Kosha registry mtime associated with the currently-loaded cache, or 0. */
@@ -315,6 +458,7 @@ export function setCachedKoshaMtime(mtimeMs: number, homeDir?: string): void {
   const store = loadRecordCache(homeDir);
   if (store.koshaMtime !== mtimeMs) {
     store.koshaMtime = mtimeMs;
+    store.revision++;
     store.dirty = true;
   }
 }
@@ -329,13 +473,16 @@ export function setCachedOverridesMtime(mtimeMs: number, homeDir?: string): void
   const store = loadRecordCache(homeDir);
   if (store.overridesMtime !== mtimeMs) {
     store.overridesMtime = mtimeMs;
+    store.revision++;
     store.dirty = true;
   }
 }
 
 /** Mark the record cache for `homeDir` dirty after in-place cost enrichment. */
 export function markRecordCacheDirty(homeDir?: string): void {
-  loadRecordCache(homeDir).dirty = true;
+  const store = loadRecordCache(homeDir);
+  store.revision++;
+  store.dirty = true;
 }
 
 /**
@@ -346,6 +493,17 @@ export function markRecordCacheDirty(homeDir?: string): void {
  */
 export function peekCachedRecords(path: string, homeDir?: string): TokenRecord[] | null {
   const entry = loadRecordCache(homeDir).entries.get(path);
+  return entry ? [...entry.records] : null;
+}
+
+/**
+ * Like {@link peekCachedRecords}, but never loads `scan-cache.json` from disk.
+ * Returns `null` when the in-memory cache for `homeDir` is not yet loaded
+ * (e.g. during daemon warmup before worker preload completes).
+ */
+export function peekLoadedCachedRecords(path: string, homeDir?: string): TokenRecord[] | null {
+  const store = recordCachesByHome.get(cacheHomeKey(homeDir));
+  const entry = store?.entries.get(path);
   return entry ? [...entry.records] : null;
 }
 
@@ -363,9 +521,16 @@ export function peekCachedRecords(path: string, homeDir?: string): TokenRecord[]
  */
 export async function getCachedRecords(
   path: string,
-  homeDir?: string
+  homeDir?: string,
+  providerId = "unknown"
 ): Promise<
-  | { hit: true; records: TokenRecord[] }
+  | {
+      hit: true;
+      records: TokenRecord[];
+      entryMtimeMs: number;
+      entryStat: SourceStatHint;
+      sidecarMtimeMs?: number;
+    }
   | {
       hit: false;
       appendOffset: number;
@@ -380,19 +545,54 @@ export async function getCachedRecords(
   const entry = store.entries.get(path);
   if (!entry) {
     store.stats.cacheMisses++;
+    recordReaderCacheOutcome(providerId, "miss");
     return { hit: false, appendOffset: 0, cachedRecords: [] };
   }
   try {
     const s = await stat(path);
-    const statHint = { mtimeMs: s.mtimeMs, sizeBytes: s.size };
+    const statHint: SourceStatHint = {
+      mtimeMs: s.mtimeMs,
+      sizeBytes: s.size,
+      dev: s.dev,
+      ino: s.ino,
+      ctimeMs: s.ctimeMs,
+    };
     // Exact hit: nothing changed
-    if (s.mtimeMs === entry.mtimeMs && s.size === entry.sizeBytes) {
+    if (
+      s.mtimeMs === entry.mtimeMs &&
+      s.size === entry.sizeBytes &&
+      s.dev === entry.dev &&
+      s.ino === entry.ino &&
+      s.ctimeMs === entry.ctimeMs
+    ) {
       store.stats.cacheHits++;
-      return { hit: true, records: [...entry.records] };
+      recordReaderCacheOutcome(providerId, "hit");
+      return {
+        hit: true,
+        records: [...entry.records],
+        entryMtimeMs: entry.mtimeMs,
+        entryStat: {
+          mtimeMs: entry.mtimeMs,
+          sizeBytes: entry.sizeBytes,
+          dev: entry.dev,
+          ino: entry.ino,
+          ctimeMs: entry.ctimeMs,
+        },
+        ...(entry.sidecarMtimeMs !== undefined ? { sidecarMtimeMs: entry.sidecarMtimeMs } : {}),
+      };
     }
-    // File grew: append-only parse from where we left off
-    if (s.size > entry.sizeBytes) {
+
+    const sameFile = s.dev === entry.dev && s.ino === entry.ino;
+    const validation = sameFile
+      ? await sourceCheckpoint(path, entry.sizeBytes)
+      : { checkpoint: "", bytesRead: 0 };
+    recordReaderBytes(providerId, 0, validation.bytesRead);
+    const sameParsedPrefix = sameFile && validation.checkpoint === entry.checkpoint;
+
+    // Growth proves append only when the bytes already parsed still match.
+    if (s.size > entry.sizeBytes && sameParsedPrefix) {
       store.stats.appends++;
+      recordReaderCacheOutcome(providerId, "append");
       return {
         hit: false,
         appendOffset: entry.sizeBytes,
@@ -400,11 +600,26 @@ export async function getCachedRecords(
         statHint,
       };
     }
-    // File shrunk or rewritten: full re-parse
+    if (s.size === entry.sizeBytes && sameParsedPrefix) {
+      entry.mtimeMs = s.mtimeMs;
+      entry.ctimeMs = s.ctimeMs;
+      store.stats.cacheHits++;
+      recordReaderCacheOutcome(providerId, "hit");
+      return {
+        hit: true,
+        records: [...entry.records],
+        entryMtimeMs: s.mtimeMs,
+        entryStat: statHint,
+        ...(entry.sidecarMtimeMs !== undefined ? { sidecarMtimeMs: entry.sidecarMtimeMs } : {}),
+      };
+    }
+    // File shrunk, replaced, or rewritten in place: full re-parse.
     store.stats.cacheMisses++;
+    recordReaderCacheOutcome(providerId, "replacement");
     return { hit: false, appendOffset: 0, cachedRecords: [], statHint };
   } catch {
     store.stats.cacheMisses++;
+    recordReaderCacheOutcome(providerId, "miss");
     return { hit: false, appendOffset: 0, cachedRecords: [] };
   }
 }
@@ -422,24 +637,37 @@ export async function getCachedRecords(
 export async function setCachedRecords(
   path: string,
   records: TokenRecord[],
-  statHint?: { mtimeMs: number; sizeBytes: number },
-  homeDir?: string
+  statHint?: SourceStatHint,
+  homeDir?: string,
+  providerId = "unknown",
+  sidecarMtimeMs?: number
 ): Promise<void> {
   const store = loadRecordCache(homeDir);
   store.touchedPaths.add(path);
   const snapshot = [...records];
   try {
-    if (statHint) {
-      store.entries.set(path, {
-        mtimeMs: statHint.mtimeMs,
-        sizeBytes: statHint.sizeBytes,
-        records: snapshot,
-      });
-      store.dirty = true;
+    const s = await stat(path);
+    const sizeBytes = statHint?.sizeBytes ?? s.size;
+    if (
+      (statHint?.dev !== undefined && statHint.dev !== s.dev) ||
+      (statHint?.ino !== undefined && statHint.ino !== s.ino) ||
+      (statHint?.ctimeMs !== undefined && statHint.ctimeMs !== s.ctimeMs)
+    ) {
       return;
     }
-    const s = await stat(path);
-    store.entries.set(path, { mtimeMs: s.mtimeMs, sizeBytes: s.size, records: snapshot });
+    const validation = await sourceCheckpoint(path, sizeBytes);
+    recordReaderBytes(providerId, 0, validation.bytesRead);
+    store.entries.set(path, {
+      mtimeMs: statHint?.mtimeMs ?? s.mtimeMs,
+      sizeBytes,
+      dev: validation.dev,
+      ino: validation.ino,
+      ctimeMs: validation.ctimeMs,
+      checkpoint: validation.checkpoint,
+      ...(sidecarMtimeMs !== undefined ? { sidecarMtimeMs } : {}),
+      records: snapshot,
+    });
+    store.revision++;
     store.dirty = true;
   } catch {}
 }
@@ -488,6 +716,7 @@ export function invalidateRecordCache(paths: string[], homeDir?: string): void {
   }
   for (const store of stores) {
     if (invalidateInStore(store, paths)) {
+      store.revision++;
       store.dirty = true;
       saveRecordCacheStore(store, { force: true });
     }
@@ -497,6 +726,7 @@ export function invalidateRecordCache(paths: string[], homeDir?: string): void {
 /** Clear the entire record cache, forcing a full rescan. */
 export function clearRecordCache(homeDir?: string): void {
   const store = loadRecordCache(homeDir);
+  store.revision++;
   store.entries.clear();
   store.stats = { files: 0, records: 0, cacheHits: 0, cacheMisses: 0, appends: 0 };
   store.touchedPaths.clear();

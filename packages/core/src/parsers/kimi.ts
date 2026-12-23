@@ -11,13 +11,13 @@
 
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, SessionParser, TokenRecord } from "../types.js";
 import {
   createRecord,
   expandHome,
   filterFilesByMtime,
   findFiles,
-  lastPathSegment,
   readJsonFile,
   readJsonlFile,
 } from "./utils.js";
@@ -57,9 +57,19 @@ interface KimiCodeWireLine {
   time?: number;
 }
 
+interface KimiCodeAgentState {
+  type?: string;
+  parentAgentId?: string;
+  labels?: {
+    parentAgentId?: string;
+    profileName?: string;
+  };
+}
+
 interface KimiCodeSessionState {
   id?: string;
   cwd?: string;
+  agents?: Record<string, KimiCodeAgentState>;
 }
 
 /**
@@ -139,8 +149,8 @@ export class KimiParser implements SessionParser {
     const agentDir = dirname(file);
     const sessionDir = dirname(dirname(agentDir));
     const state = await readJsonFile<KimiCodeSessionState>(join(sessionDir, "state.json"));
-    const session = state?.id ?? lastPathSegment(sessionDir);
-    const project = state?.cwd ? lastPathSegment(state.cwd) : "kimi-code";
+    const session = state?.id ?? sessionDir.split(/[\\/]/).filter(Boolean).pop() ?? "session";
+    const project = state?.cwd ? canonicalizeProjectName(state.cwd, "kimi-code") : "kimi-code";
 
     let raw: string;
     try {
@@ -153,6 +163,7 @@ export class KimiParser implements SessionParser {
       return [];
     }
     const records: TokenRecord[] = [];
+    let turnIdx = 0;
     // The main agent's wire is tens of MB of messages and tool output; only
     // usage.record lines carry tokens, so skip parsing the rest.
     for (const text of raw.split("\n")) {
@@ -169,7 +180,18 @@ export class KimiParser implements SessionParser {
       }
       if (line.type !== "usage.record" || !line.usage || typeof line.time !== "number") continue;
       if (line.usageScope && line.usageScope !== "turn") continue;
-      const agent = line.agentId ?? lastPathSegment(agentDir);
+      const rawAgent = typeof line.agentId === "string" ? line.agentId.trim() : "";
+      const agent = rawAgent || agentDir.split(/[\\/]/).filter(Boolean).pop() || "main";
+      const agentMeta = state?.agents?.[agent];
+      const isSubagent = agentMeta?.type === "sub" || agent !== "main";
+      const rawParent = agentMeta?.parentAgentId ?? agentMeta?.labels?.parentAgentId;
+      const parentSuffix =
+        typeof rawParent === "string" && rawParent.trim() ? rawParent.trim() : "main";
+      const agentRole =
+        typeof agentMeta?.labels?.profileName === "string" && agentMeta.labels.profileName.trim()
+          ? agentMeta.labels.profileName.trim()
+          : undefined;
+      const ordinal = turnIdx++;
       records.push(
         createRecord({
           timestamp: line.time,
@@ -178,10 +200,15 @@ export class KimiParser implements SessionParser {
           project,
           cwd: state?.cwd,
           sourceFile: file,
-          // One usage.record per LLM call; the file is one agent's, so
-          // (session, agent, time) names the call.
-          apiCallId: `${session}:${agent}:${line.time}`,
-          isSubagent: agent !== "main",
+          // One usage.record per LLM call; append ordinal so two calls in the
+          // same millisecond never collapse during reconciliation.
+          apiCallId: `${session}:${agent}:${line.time}:${ordinal}`,
+          isSubagent,
+          agentId: `${session}:${agent}`,
+          ...(isSubagent && parentSuffix !== agent
+            ? { parentAgentId: `${session}:${parentSuffix}` }
+            : {}),
+          ...(agentRole ? { agentRole } : {}),
           inputTokens: line.usage.inputOther ?? 0,
           outputTokens: line.usage.output ?? 0,
           cacheReadTokens: line.usage.inputCacheRead ?? 0,

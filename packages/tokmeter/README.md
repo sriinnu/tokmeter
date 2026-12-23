@@ -2,7 +2,7 @@
 
 `@sriinnu/tokmeter` bundles the core parsing/aggregation engine, the CLI, and the interactive TUI into a single install with subpath exports.
 
-Scans local session files from Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Amp, Roo Code, Kilo Code, and more. Breaks down usage by project, model, provider, and day. Computes real-time cost estimates powered by [`@sriinnu/kosha-discovery`](https://www.npmjs.com/package/@sriinnu/kosha-discovery).
+Scans local session files from Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Amp, Roo Code, Kilo Code, and more. Breaks down usage by project, model, provider, and day. Computes real-time cost estimates powered by [`@sriinnu/kosha-discovery`](https://www.npmjs.com/package/@sriinnu/kosha-discovery). No telemetry, no analytics, no crash reports, no account — your usage data stays on your machine (see [Security and privacy](https://github.com/sriinnu/tokmeter/blob/main/docs/security.md)).
 
 ## Install
 

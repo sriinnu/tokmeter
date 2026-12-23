@@ -59,7 +59,7 @@ extension StatsGrid {
                 value: Fmt.number(loader.totalTokens),
                 trend: recordedDayTrend(metric: .tokens) { Double($0.tokens) },
                 spark: settledDaily.map { Double($0.tokens) }, sparkDays: settledDaily,
-                isWarming: loader.showWarmingSkeleton, theme: theme
+                isWarming: loader.showWarmingSkeleton, isVisible: isVisible, theme: theme
             )
             InkRule(weight: 0.5, color: Broadsheet.ink.opacity(0.3))
             PaperLedgerRow(
@@ -67,7 +67,7 @@ extension StatsGrid {
                 value: Fmt.cost(loader.totalCost),
                 trend: recordedDayTrend(metric: .cost) { $0.cost },
                 spark: settledDaily.map { $0.cost }, sparkDays: settledDaily,
-                isWarming: loader.showWarmingSkeleton, theme: theme
+                isWarming: loader.showWarmingSkeleton, isVisible: isVisible, theme: theme
             )
             if let signals = loader.statbarSignals,
                let multiple = signals.pace.multiple,
@@ -105,6 +105,7 @@ private struct PaperLedgerRow: View {
     let spark: [Double]
     let sparkDays: [DailyUsage]
     let isWarming: Bool
+    var isVisible: Bool = true
     let theme: AppTheme
 
     var body: some View {
@@ -121,7 +122,7 @@ private struct PaperLedgerRow: View {
             .layoutPriority(1)
             Spacer(minLength: 4)
             if isWarming {
-                ShimmerBar(width: 52, height: 14, breathToggle: true)
+                ShimmerBar(width: 52, height: 14, breathToggle: isVisible)
             } else {
                 Text(value)
                     .font(Broadsheet.display(17, weight: .heavy).monospacedDigit())

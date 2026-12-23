@@ -62,6 +62,7 @@ final class DaemonClient {
     private let pidPaths: [String]
     private let tokenPaths: [String]
     private let session: URLSession
+    private let ownsSession: Bool
     private let tokenLock = NSLock()
     private var cachedBearerToken: String?
 
@@ -139,12 +140,22 @@ final class DaemonClient {
         self.tokenPaths = tokenPaths
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
             let config = URLSessionConfiguration.default
             config.timeoutIntervalForRequest = 60
             config.timeoutIntervalForResource = 90
+            config.httpMaximumConnectionsPerHost = 4
+            config.urlCache = nil
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
             self.session = URLSession(configuration: config)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
         }
     }
 
@@ -197,7 +208,7 @@ final class DaemonClient {
         return true
     }
 
-    // MARK: - GET endpoints (read-only, no auth needed)
+    // MARK: - GET endpoints (bearer-authenticated except /api/ready)
 
     /// Fast endpoint — returns immediately even if the daemon is still
     /// warming up. The `ready` flag tells the UI whether to show real
@@ -251,8 +262,31 @@ final class DaemonClient {
         )
     }
 
+    func fetchDailyWithMetadata() async throws -> DailyFetchResult {
+        let (days, http) = try await getWithResponse("/api/daily", as: [DailyData].self)
+        let computedAt = http.value(forHTTPHeaderField: "X-Tokmeter-Computed-At")
+            .flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let refreshing = http.value(forHTTPHeaderField: "X-Tokmeter-Refreshing")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "true"
+        let refreshFailed = http.value(forHTTPHeaderField: "X-Tokmeter-Refresh-Failed")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "true"
+        return DailyFetchResult(
+            days: days,
+            computedAt: computedAt,
+            refreshing: refreshing,
+            refreshFailed: refreshFailed
+        )
+    }
+
     func fetchDaily() async throws -> [DailyData] {
-        try await get("/api/daily", as: [DailyData].self)
+        try await fetchDailyWithMetadata().days
+    }
+
+    func fetchAgents(scope: String = "today") async throws -> AgentMissionPayload {
+        let normalizedScope = scope == "recent" ? "recent" : "today"
+        return try await get("/api/agents?scope=\(normalizedScope)", as: AgentMissionPayload.self)
     }
 
     func fetchModels() async throws -> [ModelData] {
@@ -465,6 +499,14 @@ final class DaemonClient {
     /// On 401 Unauthorized (e.g. daemon restarted with a new bearer token),
     /// invalidates the cached token, reloads from disk, and retries once.
     func get<T: Decodable>(_ path: String, as type: T.Type, timeout: TimeInterval? = nil) async throws -> T {
+        try await getWithResponse(path, as: type, timeout: timeout).0
+    }
+
+    func getWithResponse<T: Decodable>(
+        _ path: String,
+        as type: T.Type,
+        timeout: TimeInterval? = nil
+    ) async throws -> (T, HTTPURLResponse) {
         let url = Self.requestURL(for: path)
 
         do {
@@ -498,7 +540,8 @@ final class DaemonClient {
                 throw DaemonError.networkError("response too large (\(data.count) bytes)")
             }
             do {
-                return try JSONDecoder().decode(T.self, from: data)
+                let decoded = try JSONDecoder().decode(T.self, from: data)
+                return (decoded, http)
             } catch {
                 throw DaemonError.decodingError(error.localizedDescription)
             }
