@@ -861,59 +861,94 @@ struct Reel: View {
     let fraction: Double
     let turns: Double
 
-    var body: some View {
-        Canvas { ctx, s in
-            let k = min(s.width, s.height) / 100
-            guard k > 0 else { return }
-            ctx.translateBy(x: s.width / 2, y: s.height / 2)
-            ctx.scaleBy(x: k, y: k)
-            func disk(_ radius: CGFloat) -> Path {
-                Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
-            }
-            func ring(_ r: CGFloat, _ color: Color, _ width: CGFloat = 1) {
-                ctx.stroke(disk(r), with: .color(color), lineWidth: width)
-            }
-            let dark = Metal.rgb(0x0C0D10)
-            let steel: [Color] = [Metal.rgb(0x777D80), Metal.rgb(0xE2DFD7), Metal.rgb(0x7C8186), Metal.rgb(0xF5F1E6), Metal.rgb(0x777C7D)]
-            let chrome = GraphicsContext.Shading.conicGradient(Gradient(colors: steel), center: .zero, angle: .degrees(15))
-            ctx.fill(disk(50), with: .color(dark))
-            ctx.fill(disk(48), with: chrome)
-            ring(46, .white.opacity(0.7), 0.7)
-            ring(45, dark.opacity(0.65), 0.7)
+    private static let darkColor: Color = Metal.rgb(0x0C0D10)
+    private static let rimColor: Color = Metal.rgb(0x6E6864)
+    private static let wellColor: Color = Metal.rgb(0x15181B)
+    private static let tapeColor: Color = Metal.rgb(0x593426)
+    private static let tapeEdgeColor: Color = Metal.rgb(0xDF9254)
+    private static let steelGradient = Gradient(colors: [
+        Metal.rgb(0x777D80),
+        Metal.rgb(0xE2DFD7),
+        Metal.rgb(0x7C8186),
+        Metal.rgb(0xF5F1E6),
+        Metal.rgb(0x777C7D),
+    ])
 
-            let clampedFraction = min(0.92, max(0.08, fraction))
-            let tape = CGFloat(sqrt(15 * 15 + clampedFraction * (43 * 43 - 15 * 15)))
-            for n in 0..<3 {
-                var clip = ctx
-                clip.rotate(by: .degrees(Double(n) * 120 + turns))
-                var cut = Path()
-                cut.move(to: CGPoint(x: -8, y: -16))
-                cut.addQuadCurve(to: CGPoint(x: -24, y: -28), control: CGPoint(x: -30, y: -20))
-                cut.addQuadCurve(to: CGPoint(x: 24, y: -28), control: CGPoint(x: 0, y: -49))
-                cut.addQuadCurve(to: CGPoint(x: 8, y: -16), control: CGPoint(x: 30, y: -20))
-                cut.addQuadCurve(to: CGPoint(x: -8, y: -16), control: CGPoint(x: 0, y: -20))
-                cut.closeSubpath()
-                clip.stroke(cut, with: .color(.white.opacity(0.76)), lineWidth: 1.75)
-                clip.clip(to: cut)
-                clip.fill(disk(45), with: .color(Metal.rgb(0x15181B)))
-                clip.fill(disk(tape), with: .color(Metal.rgb(0x593426)))
-                for r in stride(from: 16.0, through: tape, by: 2.1) {
-                    clip.stroke(disk(r), with: .color(.black.opacity(0.4)), lineWidth: 0.6)
-                }
-                clip.stroke(disk(tape), with: .color(Metal.rgb(0xDF9254)), lineWidth: 1.3)
-                clip.stroke(cut, with: .color(.black.opacity(0.67)), lineWidth: 3.5)
-            }
-            ring(14, .black.opacity(0.33))
-            ring(15, .white.opacity(0.72), 0.5)
-            ctx.fill(disk(12), with: .color(dark))
-            ring(10, Metal.rgb(0x6E6864))
-            ctx.rotate(by: .degrees(turns))
-            for _ in 0..<3 {
-                ctx.rotate(by: .degrees(120))
-                ctx.fill(Path(roundedRect: CGRect(x: -1.6, y: -9, width: 3.2, height: 8), cornerRadius: 1.5), with: .color(.white.opacity(0.6)))
-                ctx.fill(Path(ellipseIn: CGRect(x: -1.4, y: 19, width: 2.8, height: 2.8)), with: .color(.black.opacity(0.65)))
-            }
-            ctx.fill(disk(4.5), with: chrome)
+    private static func disk(_ radius: CGFloat) -> Path {
+        Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
+    }
+
+    private static func ring(in ctx: inout GraphicsContext, radius: CGFloat, color: Color, width: CGFloat = 1) {
+        ctx.stroke(disk(radius), with: .color(color), lineWidth: width)
+    }
+
+    private static func cutoutPath() -> Path {
+        var cut = Path()
+        cut.move(to: CGPoint(x: -8, y: -16))
+        cut.addQuadCurve(to: CGPoint(x: -24, y: -28), control: CGPoint(x: -30, y: -20))
+        cut.addQuadCurve(to: CGPoint(x: 24, y: -28), control: CGPoint(x: 0, y: -49))
+        cut.addQuadCurve(to: CGPoint(x: 8, y: -16), control: CGPoint(x: 30, y: -20))
+        cut.addQuadCurve(to: CGPoint(x: -8, y: -16), control: CGPoint(x: 0, y: -20))
+        cut.closeSubpath()
+        return cut
+    }
+
+    private static func drawCutout(in ctx: GraphicsContext, angleDegrees: Double, tape: CGFloat, cut: Path) {
+        var clip = ctx
+        clip.rotate(by: .degrees(angleDegrees))
+        clip.stroke(cut, with: .color(.white.opacity(0.76)), lineWidth: 1.75)
+        clip.clip(to: cut)
+        clip.fill(disk(45), with: .color(wellColor))
+        clip.fill(disk(tape), with: .color(tapeColor))
+        for r in stride(from: CGFloat(16), through: tape, by: CGFloat(2.1)) {
+            clip.stroke(disk(r), with: .color(.black.opacity(0.4)), lineWidth: 0.6)
+        }
+        clip.stroke(disk(tape), with: .color(tapeEdgeColor), lineWidth: 1.3)
+        clip.stroke(cut, with: .color(.black.opacity(0.67)), lineWidth: 3.5)
+    }
+
+    private static func drawHub(in ctx: inout GraphicsContext, turns: Double, chrome: GraphicsContext.Shading) {
+        ring(in: &ctx, radius: 14, color: .black.opacity(0.33))
+        ring(in: &ctx, radius: 15, color: .white.opacity(0.72), width: 0.5)
+        ctx.fill(disk(12), with: .color(darkColor))
+        ring(in: &ctx, radius: 10, color: rimColor)
+        ctx.rotate(by: .degrees(turns))
+        let slot = Path(roundedRect: CGRect(x: -1.6, y: -9, width: 3.2, height: 8), cornerRadius: 1.5)
+        let pin = Path(ellipseIn: CGRect(x: -1.4, y: 19, width: 2.8, height: 2.8))
+        for _ in 0..<3 {
+            ctx.rotate(by: .degrees(120))
+            ctx.fill(slot, with: .color(.white.opacity(0.6)))
+            ctx.fill(pin, with: .color(.black.opacity(0.65)))
+        }
+        ctx.fill(disk(4.5), with: chrome)
+    }
+
+    private static func draw(in ctx: inout GraphicsContext, size: CGSize, fraction: Double, turns: Double) {
+        let k: CGFloat = min(size.width, size.height) / 100
+        guard k > 0 else { return }
+        ctx.translateBy(x: size.width / 2, y: size.height / 2)
+        ctx.scaleBy(x: k, y: k)
+        let chrome = GraphicsContext.Shading.conicGradient(steelGradient, center: .zero, angle: .degrees(15))
+        ctx.fill(disk(50), with: .color(darkColor))
+        ctx.fill(disk(48), with: chrome)
+        ring(in: &ctx, radius: 46, color: .white.opacity(0.7), width: 0.7)
+        ring(in: &ctx, radius: 45, color: darkColor.opacity(0.65), width: 0.7)
+
+        let clampedFraction = min(0.92, max(0.08, fraction))
+        let tape = CGFloat(sqrt(15.0 * 15.0 + clampedFraction * (43.0 * 43.0 - 15.0 * 15.0)))
+        let cut = cutoutPath()
+        for n in 0..<3 {
+            drawCutout(in: ctx, angleDegrees: Double(n) * 120.0 + turns, tape: tape, cut: cut)
+        }
+        drawHub(in: &ctx, turns: turns, chrome: chrome)
+    }
+
+    var body: some View {
+        let f = fraction
+        let t = turns
+        Canvas { ctx, size in
+            var context = ctx
+            Self.draw(in: &context, size: size, fraction: f, turns: t)
         }
         .aspectRatio(1, contentMode: .fit)
         .shadow(color: .black.opacity(0.8), radius: 3, x: 0, y: 3)
