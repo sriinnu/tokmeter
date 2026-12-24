@@ -1,15 +1,15 @@
-// AlmanacHub.swift — Celestial Hub header, rail, and brand mark using standalone AlmanacSeal.
+// AlmanacHub.swift — Celestial Hub header, rail, and brand mark (Sealed Ledger).
 
 import SwiftUI
 
 struct AlmanacBrand: View {
     let theme: AppTheme
+    var isLive: Bool = true
     @ObservedObject var clock: DayClock = .shared
 
     var body: some View {
         HStack(spacing: 10) {
-            AlmanacSeal(solar: theme == .surya, lunarPhase: clock.moon)
-                .frame(width: 44, height: 44)
+            SealedLedgerMark(theme: theme, size: 34, isLive: isLive)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Tokmeter")
                     .font(.system(size: 21, weight: .semibold, design: .serif))

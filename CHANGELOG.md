@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Unified TokmeterBar's macOS menu bar tray icon (`@1x`/`@2x` pixel-snapped cached `NSImage`), popover header readout mark, and Hub sidebar brand mark on Tokmeter's official Sealed Ledger mark (`logo.svg`) via `SealedLedgerMark.swift`.
+
 ## [1.30.0] - 2026-12-23
 
 ### Added

@@ -562,4 +562,144 @@ final class BarFixesTests: XCTestCase {
         XCTAssertEqual(h?.unpricedModelsTotal, 142)
         XCTAssertEqual(h?.unpricedModelsTruncated, true)
     }
+
+    @MainActor
+    func testStatusBarLedgerIconPixelRepresentationsCachingAndLiveState() throws {
+        let liveTemplate = StatusBarLedgerIcon.image(isLive: true, band: nil, isDarkAppearance: true)
+        let offlineTemplate = StatusBarLedgerIcon.image(isLive: false, band: nil, isDarkAppearance: true)
+
+        XCTAssertEqual(liveTemplate.size, NSSize(width: 16, height: 16))
+        XCTAssertEqual(offlineTemplate.size, NSSize(width: 16, height: 16))
+        XCTAssertTrue(liveTemplate.isTemplate)
+        XCTAssertTrue(offlineTemplate.isTemplate)
+
+        // Exact cache identity on repeated lookup and distinct objects for distinct keys.
+        XCTAssertTrue(liveTemplate === StatusBarLedgerIcon.image(isLive: true, band: nil, isDarkAppearance: true))
+        XCTAssertFalse(liveTemplate === offlineTemplate)
+
+        let bands: [HealthBand] = [.ok, .warn, .high, .critical]
+        var seen: [NSImage] = [liveTemplate, offlineTemplate]
+        for band in bands {
+            let liveBandDark = StatusBarLedgerIcon.image(isLive: true, band: band, isDarkAppearance: true)
+            let liveBandLight = StatusBarLedgerIcon.image(isLive: true, band: band, isDarkAppearance: false)
+            let offlineBandDark = StatusBarLedgerIcon.image(isLive: false, band: band, isDarkAppearance: true)
+            XCTAssertFalse(liveBandDark.isTemplate, "band \(band) dark icon must keep semantic tint")
+            XCTAssertFalse(liveBandLight.isTemplate, "band \(band) light icon must keep semantic tint")
+            XCTAssertFalse(offlineBandDark.isTemplate, "band \(band) offline icon must keep semantic tint")
+            XCTAssertTrue(liveBandDark === StatusBarLedgerIcon.image(isLive: true, band: band, isDarkAppearance: true))
+            XCTAssertFalse(liveBandDark === liveBandLight, "band \(band) cache must separate light and dark appearances")
+            XCTAssertFalse(liveBandDark === offlineBandDark)
+            XCTAssertFalse(seen.contains(where: { $0 === liveBandDark }))
+            seen.append(liveBandDark)
+            seen.append(liveBandLight)
+            seen.append(offlineBandDark)
+
+            // Verify band-tinted @2x center dot actually carries non-black semantic hue.
+            let bandRep2x = try XCTUnwrap(
+                liveBandDark.representations.compactMap { $0 as? NSBitmapImageRep }
+                    .first(where: { $0.pixelsWide == 32 && $0.pixelsHigh == 32 })
+            )
+            let tintedDot = try XCTUnwrap(bandRep2x.colorAt(x: 26, y: 26))
+            XCTAssertGreaterThan(tintedDot.redComponent + tintedDot.greenComponent + tintedDot.blueComponent, 0.2)
+        }
+
+        // Verify both @1x (16x16) and @2x (32x32) bitmap reps exist with 16x16 point size.
+        let reps = liveTemplate.representations.compactMap { $0 as? NSBitmapImageRep }
+        let rep1x = try XCTUnwrap(reps.first(where: { $0.pixelsWide == 16 && $0.pixelsHigh == 16 }))
+        let rep2x = try XCTUnwrap(reps.first(where: { $0.pixelsWide == 32 && $0.pixelsHigh == 32 }))
+        XCTAssertEqual(rep1x.size, NSSize(width: 16, height: 16))
+        XCTAssertEqual(rep2x.size, NSSize(width: 16, height: 16))
+
+        // Verify live center dot pixel alpha differs from offline hollow frame in both @1x and @2x.
+        let offlineReps = offlineTemplate.representations.compactMap { $0 as? NSBitmapImageRep }
+        let offlineRep1x = try XCTUnwrap(offlineReps.first(where: { $0.pixelsWide == 16 && $0.pixelsHigh == 16 }))
+        let offlineRep2x = try XCTUnwrap(offlineReps.first(where: { $0.pixelsWide == 32 && $0.pixelsHigh == 32 }))
+        let liveCenter1x = try XCTUnwrap(rep1x.colorAt(x: 13, y: 13))
+        let offlineCenter1x = try XCTUnwrap(offlineRep1x.colorAt(x: 13, y: 13))
+        // At @1x the 2×2 cavity sits around vertex (13, 13), so a radius-0.75 dot distributes ~0.43 alpha per pixel.
+        XCTAssertGreaterThan(liveCenter1x.alphaComponent, 0.35, "live @1x 9th cell interior must carry dot ink")
+        XCTAssertLessThan(offlineCenter1x.alphaComponent, 0.1, "offline @1x 9th cell center must be hollow")
+
+        let liveCenter2x = try XCTUnwrap(rep2x.colorAt(x: 26, y: 26))
+        let offlineCenter2x = try XCTUnwrap(offlineRep2x.colorAt(x: 26, y: 26))
+        XCTAssertGreaterThan(liveCenter2x.alphaComponent, 0.9, "live @2x 9th cell center must have solid dot")
+        XCTAssertLessThan(offlineCenter2x.alphaComponent, 0.05, "offline @2x 9th cell center must be hollow")
+    }
+
+    @MainActor
+    func testSealedLedgerMarkRendersAcrossThemesAndStates() throws {
+        for theme in AppTheme.allCases {
+            var renderedReps: [Bool: NSBitmapImageRep] = [:]
+            for isLive in [true, false] {
+                let renderer = ImageRenderer(content: SealedLedgerMark(theme: theme, size: 22, isLive: isLive))
+                renderer.scale = 2
+                let cgImage = try XCTUnwrap(renderer.cgImage, "\(theme.rawValue) isLive=\(isLive)")
+                let rep = NSBitmapImageRep(cgImage: cgImage)
+                var hasOpaquePixel = false
+                for y in stride(from: 0, to: rep.pixelsHigh, by: 2) {
+                    for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                        if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.1 {
+                            hasOpaquePixel = true
+                            break
+                        }
+                    }
+                    if hasOpaquePixel { break }
+                }
+                XCTAssertTrue(hasOpaquePixel, "SealedLedgerMark rendered blank for \(theme.rawValue) isLive=\(isLive)")
+                renderedReps[isLive] = rep
+            }
+
+            // Confirm live and offline renders differ at the 9th cell center.
+            if let liveRep = renderedReps[true], let offlineRep = renderedReps[false] {
+                let cx = Int((Double(liveRep.pixelsWide) * (50.0 / 64.0)).rounded())
+                let cy = Int((Double(liveRep.pixelsHigh) * (50.0 / 64.0)).rounded())
+                let lc = try XCTUnwrap(liveRep.colorAt(x: cx, y: cy))
+                let oc = try XCTUnwrap(offlineRep.colorAt(x: cx, y: cy))
+                let diff = abs(lc.redComponent - oc.redComponent)
+                    + abs(lc.greenComponent - oc.greenComponent)
+                    + abs(lc.blueComponent - oc.blueComponent)
+                XCTAssertGreaterThan(diff, 0.1, "\(theme.rawValue) live vs offline mark did not differ at 9th cell center")
+            }
+        }
+
+        let loader = TokmeterLoader(startPolling: false)
+        loader.isDaemonAlive = true
+        loader.hasFreshData = true
+        loader.todayTokens = 123_456
+        loader.todayCost = 1.23
+
+        let customReadoutThemes: [AppTheme] = [.terminal, .nocturne, .index, .surya, .soma]
+        for theme in customReadoutThemes {
+            let heroHost = NSHostingView(
+                rootView: HeroHeader(
+                    loader: loader,
+                    theme: theme,
+                    breathToggle: false,
+                    isVisible: true,
+                    showCachePanel: .constant(false)
+                )
+                .frame(width: 400)
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)
+            )
+            heroHost.frame = NSRect(x: 0, y: 0, width: 400, height: 260)
+            heroHost.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(heroHost.fittingSize.width, 401, "\(theme.rawValue) HeroHeader overflowed 400pt")
+            XCTAssertGreaterThan(heroHost.fittingSize.height, 0, "\(theme.rawValue) HeroHeader had zero height")
+
+            let sidebarHost = NSHostingView(
+                rootView: HubSidebar(
+                    selection: .constant(.overview),
+                    loader: loader,
+                    theme: theme,
+                    isVisible: true
+                )
+                .frame(width: 232, height: 640)
+                .environment(\.colorScheme, theme.backgroundMode.isLight ? .light : .dark)
+            )
+            sidebarHost.frame = NSRect(x: 0, y: 0, width: 232, height: 640)
+            sidebarHost.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(sidebarHost.fittingSize.width, 233, "\(theme.rawValue) HubSidebar overflowed 232pt")
+            XCTAssertGreaterThan(sidebarHost.fittingSize.height, 0, "\(theme.rawValue) HubSidebar had zero height")
+        }
+    }
 }

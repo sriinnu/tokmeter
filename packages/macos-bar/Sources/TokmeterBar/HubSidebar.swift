@@ -124,7 +124,7 @@ struct HubSidebar: View {
     private var brand: some View {
         if theme.celestial {
             HStack(spacing: 8) {
-                AlmanacBrand(theme: theme)
+                AlmanacBrand(theme: theme, isLive: loader.daemonPhase == .live)
                 Spacer(minLength: 0)
                 ConnectionDot(
                     status: connection,
@@ -255,20 +255,7 @@ struct HubSidebar: View {
 
     private var standardBrand: some View {
         HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: theme.selectedFill,
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 30, height: 30)
-                    .shadow(color: c.primary.opacity(0.35), radius: 6, y: 2)
-                Image(systemName: "infinity")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(theme.onSelectedInk)
-            }
+            SealedLedgerMark(theme: theme, size: 30, isLive: loader.daemonPhase == .live)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Tokmeter")
                     .font(.system(size: 14, weight: .bold, design: theme.fonts.labelDesign))

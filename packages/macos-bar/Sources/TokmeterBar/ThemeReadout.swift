@@ -43,25 +43,19 @@ extension HeroHeader {
 
     private var readoutMark: some View {
         HStack(spacing: 7) {
+            SealedLedgerMark(theme: theme, size: 22, isLive: loader.daemonPhase == .live)
             switch theme {
             case .terminal:
-                Text(">_ tokmeter").font(.system(size: 15, weight: .bold, design: .monospaced))
+                Text("tokmeter").font(.system(size: 15, weight: .bold, design: .monospaced))
             case .nocturne:
-                HStack(spacing: 2) {
-                    ForEach(0..<4, id: \.self) { _ in Rectangle().frame(width: 3, height: 13) }
-                }.transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.3, d: 1, tx: 3, ty: 0)).foregroundStyle(theme.costInk)
                 Text("TOKMETER").font(.system(size: 12, weight: .black)).tracking(2.2)
             case .index:
-                IndexMark().frame(width: 19, height: 19).foregroundStyle(theme.colors.accent)
-                Text("Tokmeter").font(.system(size: 21, weight: .black)).tracking(-1)
+                Text("Tokmeter").font(.system(size: 20, weight: .black)).tracking(-0.8)
             case .surya, .soma:
-                AlmanacSeal(solar: theme == .surya, lunarPhase: DayClock.shared.moon)
-                    .frame(width: 23, height: 23)
                 Text("TOKMETER")
                     .font(.system(size: 13, weight: .bold, design: .serif))
                     .tracking(2.4)
             default:
-                Image(systemName: theme.icon).foregroundStyle(theme.colors.accent)
                 Text("TOKMETER").font(theme.fonts.label(size: 12, weight: .bold)).tracking(2.5)
             }
         }

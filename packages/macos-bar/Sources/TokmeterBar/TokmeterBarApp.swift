@@ -50,13 +50,13 @@ struct TokmeterBarApp: App {
             TokmeterBarView(loader: loader, updater: updater, demoOptions: demoOptions.isDemo ? demoOptions : nil)
                 .defaultAppStorage(appStorageDefaults)
         } label: {
-            Label {
-                Text(costLabel)
-            } icon: {
-                Image(systemName: "infinity")
-            }
-            .foregroundStyle(menubarTint)
-            .accessibilityLabel(accessibilityLabel)
+            MenuBarTrayLabel(
+                costLabel: costLabel,
+                isLive: labelState == .live,
+                band: menubarBand,
+                tint: menubarTint,
+                accessibilityLabel: accessibilityLabel
+            )
         }
         .menuBarExtraStyle(.window)
 
@@ -144,5 +144,30 @@ struct TokmeterBarApp: App {
         default: sourceName = "usage"
         }
         return "\(base). \(sourceName) \(Int(pct.rounded())) percent, \(band.accessibilityName)."
+    }
+}
+
+private struct MenuBarTrayLabel: View {
+    let costLabel: String
+    let isLive: Bool
+    let band: HealthBand?
+    let tint: Color
+    let accessibilityLabel: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Label {
+            Text(costLabel)
+        } icon: {
+            Image(
+                nsImage: StatusBarLedgerIcon.image(
+                    isLive: isLive,
+                    band: band,
+                    isDarkAppearance: colorScheme == .dark
+                )
+            )
+        }
+        .foregroundStyle(tint)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
