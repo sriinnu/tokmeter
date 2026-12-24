@@ -46,6 +46,7 @@ For optional synthetic UI captures, create an output directory and set `TOKMETER
 ## Architecture
 
 - `TokmeterBarView.swift` and `UsageOverview.swift`: popup layout and disclosure.
+- `SealedLedgerMark.swift`: official Sealed Ledger mark (`logo.svg`) unifying the menu bar tray (`@1x`/`@2x` cached `NSImage`), popover header, and Hub sidebar.
 - `TokmeterLoader.swift`: observable usage data, refresh, and connection state.
 - `NodeToolchain.swift` and `SubprocessRunner.swift`: Node discovery and bounded startup commands.
 - `DaemonClient.swift`: version-checked REST client.

@@ -9,8 +9,8 @@ import SwiftUI
 struct HeroHeader: View {
     @ObservedObject var loader: TokmeterLoader
     let theme: AppTheme
-    /// Shared slow breathing flag driven by the parent — syncs the ♾️ scale
-    /// with the hero glow and any shimmer placeholders.
+    /// Shared slow breathing flag driven by the parent — syncs the hero glow
+    /// and any shimmer placeholders when visible.
     let breathToggle: Bool
     /// Whether the popover is actually on screen right now — see
     /// PanelVisibility.swift. Passed down to the always-on ECG trace so it
@@ -31,59 +31,12 @@ struct HeroHeader: View {
             SkinHero(skin: skin, header: self)
         } else if theme == .paper {
             paperMasthead
-        } else if theme.hasCustomReadout {
-            themeReadout
         } else {
-            standardHero
+            themeReadout
         }
     }
 
-    var standardHero: some View {
-        // The hero content dictates the height — background paints behind via
-        // .background(), so HeroBackground's unbounded fills (Color.black,
-        // LinearGradient, etc) don't stretch the hero vertically. Previously
-        // the background was a sibling ZStack layer and ate all available
-        // space the VStack parent gave it.
-        VStack(alignment: .leading, spacing: 0) {
-            topRow
-            valueRow
-            tokenBreakdownRow
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 18)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(
-            HeroBackground(theme: theme, breathToggle: breathToggle, isVisible: isVisible)
-                .clipShape(notchShape)
-                .overlay(innerHighlight)
-                .overlay(borderOverlay)
-        )
-        // Layered shadow — tight contact + soft ambient = real depth.
-        .shadow(color: ambientShadow, radius: 18, x: 0, y: 10)
-        .shadow(color: contactShadow, radius: 3,  x: 0, y: 1)
-    }
-
-    // MARK: - Rows
-
-    /// Wordmark + status badge row. The ECG trace replaces a static pill
-    /// when data is fresh and the daemon is alive.
-    private var topRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            TokFace(theme: theme, size: 24, isVisible: isVisible)
-                .scaleEffect(shouldAnimate && breathToggle ? 1.06 : 1.0)
-                .animation(shouldAnimate ? .easeInOut(duration: 4).repeatForever(autoreverses: true) : nil, value: breathToggle)
-            Text("TOKMETER")
-                .font(.system(size: 10, weight: .heavy, design: theme.fonts.labelDesign))
-                .tracking(2.5)
-                .foregroundColor(foreground.opacity(0.88))
-                .lineLimit(1)
-                .fixedSize()
-            Spacer()
-            cacheWalletToggle
-            statusIndicator
-        }
-    }
+    // MARK: - Shared controls & rows
 
     /// Cache "wallet" toggle — opens the slide-out CACHE & CONTEXT drawer.
     /// Only surfaces when there's cache/context telemetry to show. When
@@ -136,23 +89,6 @@ struct HeroHeader: View {
         }
     }
 
-    /// Both headline values describe today; estimates remain separate from tool reports.
-    private var valueRow: some View {
-        HStack(alignment: .top, spacing: 16) {
-            switch loader.daemonPhase {
-            case .warming:
-                skeletonHero
-            case .offline, .needsNode:
-                offlineHero
-            case .live:
-                headline(Fmt.number(loader.todayTokens), label: "Tokens today", color: foreground)
-                headline(estimatedCostText, label: "Estimated API cost today", color: theme.costInk)
-                    .help("Usage valued at model API rates. Tool-reported costs are listed separately below.")
-            }
-        }
-        .padding(.top, 5)
-    }
-
     /// Shown in place of the headline numbers when the daemon is down — a plain
     /// statement plus where to fix it, instead of a shimmer that implies loading.
     var offlineHero: some View {
@@ -173,22 +109,6 @@ struct HeroHeader: View {
         guard let basis = loader.statbarSignals?.costBasisToday,
               basis.estimatedRecords > 0 else { return "—" }
         return Fmt.cost(basis.estimatedCost)
-    }
-
-    private func headline(_ value: String, label: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(theme.fonts.hero(size: heroFontSize))
-                .foregroundColor(color)
-                .contentTransition(.numericText())
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-            Text(label)
-                .font(.system(size: 10, weight: .medium, design: theme.fonts.bodyDesign))
-                .foregroundColor(foreground.opacity(0.85))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -452,77 +372,5 @@ struct HeroHeader: View {
             if let skin = theme.skin, skin.spec.isLight { return Color.black.opacity(0.92) }
             return Color.white
         }
-    }
-
-    /// Paper goes a hair larger for display effect.
-    /// Most themes sit at 32pt — enough to dominate without inflating the hero.
-    private var heroFontSize: CGFloat {
-        switch theme {
-        case .paper: return 34
-        default:     return 32
-        }
-    }
-
-    private var ambientShadow: Color {
-        switch theme {
-        case .terminal: return c.secondary.opacity(0.40)
-        case .paper:    return Color.black.opacity(0.08)
-        default:        return Color.clear
-        }
-    }
-
-    private var contactShadow: Color {
-        return theme.backgroundMode.isLight ? Color.black.opacity(0.08) : Color.black.opacity(0.30)
-    }
-
-    // MARK: - Shapes + overlays
-
-    /// Bottom-rounded "notch" shape — the popover's top corners stay square
-    /// to match the menubar chrome; bottom corners tuck inward.
-    private var heroCornerRadius: CGFloat {
-        switch theme {
-        case .nocturne: return 6
-        case .surya:    return 8
-        case .soma:     return 16
-        default:        return 26
-        }
-    }
-
-    private var notchShape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            cornerRadii: .init(topLeading: 0, bottomLeading: heroCornerRadius,
-                              bottomTrailing: heroCornerRadius, topTrailing: 0),
-            style: .continuous
-        )
-    }
-
-    /// Inner glossy highlight — flat-aesthetic themes opt out.
-    @ViewBuilder
-    private var innerHighlight: some View {
-        switch theme {
-        case .terminal, .paper, .nocturne, .index, .surya:
-            EmptyView()
-        default:
-            notchShape.strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.35), Color.white.opacity(0.0)],
-                    startPoint: .top, endPoint: .center
-                ),
-                lineWidth: 1
-            )
-        }
-    }
-
-    private var borderOverlay: some View {
-        let strokeColor: Color = {
-            switch theme {
-            case .terminal: return c.secondary.opacity(0.40)
-            case .paper:    return Color.black.opacity(0.18)
-            case .surya:    return c.accent.opacity(0.35)
-            case .soma:     return c.accent.opacity(0.28)
-            default:        return Color.white.opacity(0.10)
-            }
-        }()
-        return notchShape.stroke(strokeColor, lineWidth: 1)
     }
 }
