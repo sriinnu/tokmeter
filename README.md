@@ -6,7 +6,7 @@
 
 **Every AI coding agent you run, on one ledger.**
 
-Tokmeter reads the session files your agents already write to disk and turns them into token and cost totals by project, model, provider, and day — across 25 agents and editors, including Claude Code, Codex, Gemini CLI, Cursor, Muse, Cline, Augment, Copilot CLI, Kimi Code, DeepSeek Harness and Ribhu. An agent it has no built-in parser for can register a path and emit a simple usage line to show up too. No API keys, no telemetry, no analytics, no crash reports, no account. Your usage data never leaves your machine.
+Tokmeter reads the session files your agents already write to disk and turns them into token and cost totals by project, model, provider, and day — across 25 built-in agents and editors, including Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Kilo CLI, Copilot CLI, Cline, Augment, Kimi Code, DeepSeek Harness, and Ribhu. An agent it has no built-in parser for can register a path and emit a simple usage line to show up too. No API keys, no telemetry, no analytics, no crash reports, no account. Your usage data never leaves your machine.
 
 [![release](https://img.shields.io/badge/release-v1.30.1-8b5cf6)](https://github.com/sriinnu/tokmeter/releases)
 [![npm](https://img.shields.io/npm/v/%40sriinnu%2Ftokmeter?color=cb3837&label=npm)](https://www.npmjs.com/package/@sriinnu/tokmeter)
@@ -95,10 +95,12 @@ tokmeter daily --week
 tokmeter projects
 tokmeter stats --month
 tokmeter digest --period week
+tokmeter routes --project my-app
+tokmeter quota
 tokmeter pricing sonnet
 ```
 
-Filters include `--project`, `--claude`, `--codex`, `--week`, `--month`, and `--since YYYY-MM-DD --until YYYY-MM-DD`. Use `--json` for machine-readable output and `--light` for token-only reports.
+Filters include `--project`, `--claude`, `--codex`, `--antigravity`, `--ribhu`, `--opencode`, `--cursor`, `--gemini`, `--week`, `--month`, and `--since YYYY-MM-DD --until YYYY-MM-DD`. Use `--json` for machine-readable output and `--light` for token-only reports. Opt-in `tokmeter cursor sync` pulls your own Cursor usage export using the Cursor app's existing session.
 
 - [Aliases](docs/aliases.md): merge display names, tag projects, or hide them from lists.
 - [Backup and restore](docs/backup-restore.md): portable snapshots, cleanup preview, restore. Cleanup deletes source files; keep the confirmation and backup steps.
@@ -133,7 +135,7 @@ tokmeter-mcp statusline        # one statusline tick
 tokmeter-mcp live              # live terminal UI
 ```
 
-The daemon uses local HTTP port `9877` for queries and WebSocket port `9876` for live registration. Private reads and WebSocket connections require the per-user token in `~/.tokmeter/daemon/daemon.token`; `/api/ready` is the public health check. The macOS app, statusline, and MCP server read that credential at use time. Daemon commands belong to `@sriinnu/tokmeter-mcp`; install it for these surfaces.
+The daemon uses local HTTP port `9877` for queries and HTTP-first live session pushes (`POST /api/session-push`, falling back to WebSocket port `9876` on older daemons). Private reads, pushes, and WebSocket connections require the per-user token in `~/.tokmeter/daemon/daemon.token`; `/api/ready` is the public health check. `tokmeter bar` queries the warm daemon in a single direct request, and `GET /api/agents` serves strictly attested parent/subagent attribution trees. The macOS app, statusline, and MCP server read that credential at use time. Daemon commands belong to `@sriinnu/tokmeter-mcp`; install it for these surfaces.
 
 MCP tools use the `tokmeter_` prefix and cover usage queries, comparisons, receipts, git-branch cost attribution, forecasts, export, and cleanup previews. All 24 are read-only: deleting and restoring sessions stays in the CLI and TUI, where you confirm it. See the [MCP tool reference](docs/mcp-tools.md) for every tool grouped by purpose, and the [package MCP README](packages/mcp/README.md) for configuration and programmatic exports.
 
@@ -158,7 +160,7 @@ bun install
 bun run dev:web
 ```
 
-Vite opens the dashboard in your browser on `127.0.0.1:3000` with a per-launch session link; a plain request to that port can't read your usage. See [web setup and data sources](packages/web/README.md).
+Vite opens the dashboard in your browser on `127.0.0.1:3000` with a per-launch session link; a plain request to that port can't read your usage. From `TokmeterBar`, **Settings → Open web dashboard** starts a local server on port `8888` (configurable via `bar.dashboardPort`). During background SQLite scans, the dashboard keeps serving the last completed snapshot with a stale-while-refresh banner. See [web setup and data sources](packages/web/README.md).
 
 ## macOS app
 
@@ -166,7 +168,7 @@ Release builds target Apple silicon and macOS 14+. Node.js 22+ with npx is also 
 
 Install it with `brew install --cask sriinnu/homebrew-tap/tokmeterbar`, or download `TokmeterBar-<version>.zip` from [GitHub Releases](https://github.com/sriinnu/tokmeter/releases) and move it to `/Applications`. The app starts the version-matched `@sriinnu/tokmeter-mcp` daemon itself when none is running, and updates through Sparkle.
 
-The popup gives today's tokens and estimated API cost equal prominence, with models and projects below. Chart hover cards show exact daily tokens and cost. **Usage details** expands lifetime totals, trends, and signals. The Hub adds **Agents** Mission Control (strictly attested parent/subagent attribution trees, cache efficiency, and cost per response), project drilldowns, and settings. Themes are curated into eight flagship choices in four pairs: Pro Dark (Terminal, Carbon), Editorial Light (Paper, Index), Instruments (Deck, Rams), and Celestial (Surya, Soma, with optional sunrise/sunset Auto Day/Night). Previously saved retired themes migrate automatically to the closest flagship theme. A **$/M** button in the models header shows each model's list price per million tokens (input, output, cache read, cache write) and where that price came from, and the dashboard port is configurable. Settings → **Open web dashboard** starts its local server on demand; **Stop web dashboard** or quitting the app stops it.
+The app unifies its brand on Tokmeter's **Sealed Ledger** mark (`logo.svg`, `1.30.1+`): a pixel-snapped `16×16pt` dual `@1x`/`@2x` menu bar tray icon (live center dot when connected, hollow when offline, appearance-aware health-band tinting) matched across popover headers and Hub sidebars. The popup gives today's tokens and estimated API cost equal prominence, with models and projects below. Chart hover cards show exact daily tokens and cost, and **Usage details** expands lifetime totals, trends, and signals. The Hub (`⌘H`) adds an interactive **365-day activity heatmap** with single-day drilldown, **Agents** Mission Control (strictly attested parent/subagent attribution trees, cache efficiency, and cost per response), project drilldowns, and settings. Themes are curated into eight flagship choices in four pairs: Pro Dark (Terminal, Carbon), Editorial Light (Paper, Index), Instruments (Deck with active-burn spinning reels, Rams with a 5-hour billing-window bezel arc and sunset dial flip), and Celestial (Surya, Soma, with optional sunrise/sunset Auto Day/Night). Previously saved retired themes migrate automatically. A **$/M** button in the models header shows each model's list price per million tokens (input, output, cache read, cache write) and where that price came from, a late-night rest nudge only triggers during active keyboard hours, and `TokmeterBar --demo` opens an isolated offline preview with synthetic fixtures. Settings → **Open web dashboard** starts its local server on demand; **Stop web dashboard** or quitting the app stops it.
 
 See [macOS build and runtime details](packages/macos-bar/README.md), [first-use checks](docs/macos/first-use.md), and [popover validation](docs/macos/popover-usability.md). The [completion tracker](docs/macos-completion.md) records remaining fresh-machine, reliability, update, accounting, accessibility, and trial gates.
 
