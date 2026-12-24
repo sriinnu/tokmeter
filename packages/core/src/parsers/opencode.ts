@@ -42,6 +42,11 @@ export class OpenCodeParser implements SessionParser {
     return [this.sessionRoots(homeDir)[0]];
   }
 
+  /** Ignore non-usage DB writes (e.g. project.time_active / kv.time_updated). */
+  databaseActiveBetween(dbPath: string, startMs: number, endMs: number): Promise<boolean> {
+    return this.database.activeBetween(dbPath, startMs, endMs);
+  }
+
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const [dbPath, storageDir] = this.sessionRoots(homeDir);
     const records: TokenRecord[] = [];

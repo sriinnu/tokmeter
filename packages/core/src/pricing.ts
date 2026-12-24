@@ -133,6 +133,7 @@ export function withServedBy(model: string, servedBy: string | undefined | null)
 // Covers -20260402, -2026-04-02, -26-04-02, and -04-02. Providers are
 // inconsistent (Claude uses -YYYYMMDD, Qwen proxies use -MM-DD, etc).
 const DATE_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2}|\d{2}-\d{2})$/;
+const PREVIEW_SUFFIX_RE = /-(?:eap|preview|exp)(?:-\d{2,4})*$/;
 
 /** An id that names a free route: "beam-free", "kimi-k2-6:free". */
 const FREE_TAG_RE = /[-:]free$/i;
@@ -735,6 +736,24 @@ export class PricingService {
     });
     if (normalizedMatches.length > 0) {
       const winner = normalizedMatches.find(isDirect) ?? normalizedMatches[0];
+      const eff = pickUsablePricing(winner, { inputOnly: true });
+      const pricing = eff ? this.roundPricing(eff) : null;
+      return pricing ? { pricing, matchedId: winner.modelId } : null;
+    }
+
+    // Some newly released models appear in Kosha's manifest as an unpriced base
+    // row (e.g. google:gemini-4-helium) while their EAP/preview sibling carries
+    // the published direct rate (google:gemini-4-helium-eap). Match only a
+    // trailing preview/EAP suffix — never cross-match -lite/-fast/-flash/-pro.
+    const previewMatches = manifestModels.filter((e) => {
+      const raw = (e.modelId ?? "").toLowerCase();
+      if (!raw || /:(?:free|batch|exacto)$/.test(raw)) return false;
+      const base = raw.replace(/\./g, "-");
+      if (!PREVIEW_SUFFIX_RE.test(base)) return false;
+      return base.replace(PREVIEW_SUFFIX_RE, "") === normalized && isPriced(e);
+    });
+    if (previewMatches.length > 0) {
+      const winner = previewMatches.find(isDirect) ?? previewMatches[0];
       const eff = pickUsablePricing(winner, { inputOnly: true });
       const pricing = eff ? this.roundPricing(eff) : null;
       return pricing ? { pricing, matchedId: winner.modelId } : null;

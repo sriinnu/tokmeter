@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Resolved `gemini-4-helium` pricing through Kosha's published `gemini-4-helium-eap` manifest row when the bare model entry has no rates, and added `helium` to Antigravity orchestrator codename normalization.
+- Parsed Claude Code `2.1.355+` background `<sessionId>/precompact.json` compaction usage (`CACHE_VERSION` `40` → `41`) as `kind: "compaction"` with `threadKey` carry protection, without double-counting `thinking_tokens` on top of Anthropic `output_tokens`.
+- Eliminated `tokmeter coverage` false positives by skipping duplicate `.receipts/` directories and checking `OpenCodeDatabase.activeBetween` before flagging quiet `opencode.db`/`kilo.db` metadata writes.
+- Made `BarFixesTests.testRefreshColorSignalsSkipsPublishingWhenUnchanged` hermetic with an offline `URLProtocol` stub so local `swift test` never queries a live daemon.
+
 ## [1.30.1] - 2026-12-24
 
 ### Changed

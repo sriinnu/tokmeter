@@ -813,6 +813,9 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     expect(canonicalizeAntigravityModel("gemini-pro-orchestrator-hydrogen-tiered-high", "")).toBe(
       "gemini-4-hydrogen"
     );
+    expect(canonicalizeAntigravityModel("gemini-pro-orchestrator-helium", "")).toBe(
+      "gemini-4-helium"
+    );
   });
 
   it("tags subagent cascades via metadata and clears isSubagent if also seen on a root cascade", async () => {

@@ -416,6 +416,35 @@ export function dedupAcrossFiles(records: TokenRecord[]): TokenRecord[] {
   return out;
 }
 
+interface ClaudePrecompactFile {
+  sessionId?: string;
+  model?: string;
+  createdAt?: string;
+  precomputedAtUuid?: string;
+  preCompactTokens?: number;
+  readyDurationMs?: number;
+  attempt?: number;
+  cwd?: string;
+  totalUsage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_creation?: {
+      ephemeral_1h_input_tokens?: number;
+    };
+  };
+}
+
+function isPrecompactFilePath(filePath: string): boolean {
+  return basename(filePath) === "precompact.json";
+}
+
+function familyKeyFor(filePath: string): string {
+  if (isPrecompactFilePath(filePath)) return `${dirname(filePath)}.jsonl`;
+  if (isSubagentTranscriptPath(filePath)) return rootTranscriptFor(filePath);
+  return filePath;
+}
 const SUBAGENT_SEGMENT_RE = /[\\/]subagents[\\/]/;
 const SUBAGENT_PARENT_RE = /^(.*)[\\/]subagents[\\/][^\\/]+$/;
 const SUBAGENT_ROOT_RE = /^(.+?)[\\/]subagents[\\/].+$/;
@@ -457,8 +486,13 @@ export class ClaudeCodeParser implements SessionParser {
   ): Promise<void> {
     const [projectsDir] = this.sessionRoots(homeDir);
     // Depth 9: main sessions `<slug>/<sessionId>.jsonl` (depth 2),
-    // subagents (depth 4), and nested sub-sub-agents (depth 6+).
-    const allFiles = await findFiles(projectsDir, (f) => f.endsWith(".jsonl"), 9);
+    // `<slug>/<sessionId>/precompact.json` (depth 3), subagents (depth 4),
+    // and nested sub-sub-agents (depth 6+).
+    const allFiles = await findFiles(
+      projectsDir,
+      (f) => f.endsWith(".jsonl") || basename(f) === "precompact.json",
+      9
+    );
     const allFilesSet = new Set(allFiles);
     const files =
       opts?.modifiedSinceMs !== undefined
@@ -468,16 +502,17 @@ export class ClaudeCodeParser implements SessionParser {
     const includedSet = new Set(files);
 
     // Group included files by their root session transcript so nested
-    // sub-sub-agents share a family and fork-dedup against every ancestor.
+    // sub-sub-agents share a family and fork-dedup against every ancestor,
+    // and `<sessionId>/precompact.json` inherits sibling cwd/project context.
     const families = new Map<string, string[]>();
     for (const file of files) {
-      const key = isSubagentTranscriptPath(file) ? rootTranscriptFor(file) : file;
+      const key = familyKeyFor(file);
       const list = families.get(key);
       if (list) list.push(file);
       else families.set(key, [file]);
     }
 
-    for (const [, familyFiles] of families) {
+    for (const [familyKey, familyFiles] of families) {
       const ancestorIdsCache = new Map<string, Set<string>>();
       const loadAncestorIds = async (ancestor: string): Promise<Set<string>> => {
         const cached = ancestorIdsCache.get(ancestor);
@@ -491,8 +526,17 @@ export class ClaudeCodeParser implements SessionParser {
       };
 
       const familyRecords: TokenRecord[] = [];
+      const precompactFiles: string[] = [];
+      let siblingCwd: string | undefined;
       for (const file of familyFiles) {
+        if (isPrecompactFilePath(file)) {
+          precompactFiles.push(file);
+          continue;
+        }
         const parsed = await this.parseFile(file, homeDir, opts);
+        if (!siblingCwd && file === familyKey) {
+          siblingCwd = parsed.find((r) => r.cwd)?.cwd;
+        }
         if (!isSubagentTranscriptPath(file)) {
           for (const item of parsed) familyRecords.push(item);
           continue;
@@ -519,8 +563,131 @@ export class ClaudeCodeParser implements SessionParser {
         }
       }
 
+      if (precompactFiles.length > 0 && !siblingCwd && allFilesSet.has(familyKey)) {
+        const parentRecords = await this.parseFile(familyKey, homeDir, opts);
+        siblingCwd = parentRecords.find((r) => r.cwd)?.cwd;
+      }
+      for (const file of precompactFiles) {
+        const parsed = await this.parsePrecompactFile(file, homeDir, siblingCwd, opts);
+        for (const item of parsed) familyRecords.push(item);
+      }
+
       const deduped = dedupAcrossFiles(familyRecords);
       if (deduped.length > 0) await onFile(deduped);
+    }
+  }
+
+  private async parsePrecompactFile(
+    file: string,
+    homeDir: string,
+    siblingCwd: string | undefined,
+    opts?: ScanFilterOptions
+  ): Promise<TokenRecord[]> {
+    const cacheResult = await getCachedRecords(file, homeDir, this.providerId);
+    if (cacheResult.hit) {
+      if (siblingCwd && cacheResult.records.some((r) => !r.cwd)) {
+        const updated = cacheResult.records.map((r) =>
+          r.cwd
+            ? r
+            : {
+                ...r,
+                cwd: siblingCwd,
+                project: canonicalizeProjectName(siblingCwd, extractProjectFromPath(file)),
+              }
+        );
+        await setCachedRecords(file, updated, cacheResult.entryStat, homeDir, this.providerId);
+        return updated;
+      }
+      return cacheResult.records;
+    }
+
+    try {
+      const [raw, st] = await Promise.all([readFile(file, "utf-8"), stat(file)]);
+      const parsed = JSON.parse(raw) as ClaudePrecompactFile | null;
+      const records: TokenRecord[] = [];
+      const u = parsed?.totalUsage;
+      if (parsed && typeof parsed === "object" && u && typeof u === "object") {
+        // Anthropic output_tokens already includes thinking_tokens; never add them again.
+        const inputTokens = typeof u.input_tokens === "number" ? u.input_tokens : 0;
+        const outputTokens = typeof u.output_tokens === "number" ? u.output_tokens : 0;
+        const cacheReadTokens =
+          typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0;
+        const cacheWriteTokens =
+          typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : 0;
+        if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0) {
+          const raw1h = u.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+          const write1h = Math.max(0, Math.min(raw1h, cacheWriteTokens));
+          const fallbackProject = extractProjectFromPath(file);
+          const resolvedCwd = cleanOptionalLabel(parsed.cwd, 4096) ?? siblingCwd;
+          const project = resolvedCwd
+            ? canonicalizeProjectName(resolvedCwd, fallbackProject)
+            : fallbackProject;
+          const sessionId = cleanOptionalLabel(parsed.sessionId);
+          const stamp =
+            cleanOptionalLabel(parsed.precomputedAtUuid) ??
+            cleanOptionalLabel(parsed.createdAt) ??
+            "0";
+          const attempt =
+            typeof parsed.attempt === "number" && Number.isFinite(parsed.attempt)
+              ? parsed.attempt
+              : 0;
+          const apiCallId = `precompact:${sessionId ?? "unknown"}:${stamp}:${attempt}`;
+          const parsedTs = parsed.createdAt ? new Date(parsed.createdAt).getTime() : NaN;
+          const timestamp = Number.isFinite(parsedTs) ? parsedTs : st.mtimeMs;
+          const compaction = {
+            source: "tool_json" as const,
+            ...(typeof parsed.readyDurationMs === "number"
+              ? { durationMs: parsed.readyDurationMs }
+              : {}),
+            ...(typeof parsed.preCompactTokens === "number"
+              ? { preTokens: parsed.preCompactTokens }
+              : {}),
+          };
+          records.push(
+            createRecord({
+              timestamp,
+              provider: "claude-code",
+              model: cleanOptionalLabel(parsed.model) ?? "unknown",
+              project,
+              ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
+              sourceFile: file,
+              apiCallId,
+              threadKey: apiCallId,
+              kind: "compaction",
+              compaction,
+              ...(sessionId ? { agentId: sessionId } : {}),
+              inputTokens,
+              outputTokens,
+              cacheReadTokens,
+              cacheWriteTokens,
+              ...(write1h > 0 ? { cacheWrite1hTokens: write1h } : {}),
+              cost: 0,
+              usage: { source: "tool_json", cost: "calculated" },
+            })
+          );
+        }
+      }
+      recordReaderBytes(this.providerId, st.size);
+      await setCachedRecords(
+        file,
+        records,
+        {
+          mtimeMs: st.mtimeMs,
+          sizeBytes: st.size,
+          dev: st.dev,
+          ino: st.ino,
+          ctimeMs: st.ctimeMs,
+        },
+        homeDir,
+        this.providerId
+      );
+      return records;
+    } catch (error) {
+      opts?.onWarning?.(
+        `failed read of ${file}: ${error instanceof Error ? error.message : error}`,
+        { file }
+      );
+      return [];
     }
   }
 

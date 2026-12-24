@@ -347,3 +347,71 @@ describe("parseUserOverrides", () => {
     }
   });
 });
+
+describe("manifest preview/EAP suffix fallback", () => {
+  it("resolves unpriced base model via its direct EAP/preview sibling without cross-matching tiers", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tokmeter-pricing-eap-"));
+    try {
+      mkdirSync(join(home, ".kosha"), { recursive: true });
+      writeFileSync(
+        join(home, ".kosha", "registry.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          models: [
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-helium",
+              pricing: null,
+              originPricing: null,
+            },
+            {
+              providerId: "openrouter",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-helium-eap",
+              pricing: { inputPerMillion: 9, outputPerMillion: 99 },
+              originPricing: null,
+            },
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-helium-eap",
+              pricing: { inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075 },
+              originPricing: null,
+            },
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-helium-eap:batch",
+              pricing: { inputPerMillion: 0.75, outputPerMillion: 3.75 },
+              originPricing: null,
+            },
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-argon-fast",
+              pricing: { inputPerMillion: 6, outputPerMillion: 30 },
+              originPricing: null,
+            },
+          ],
+        })
+      );
+      const pricing = new PricingService(join(home, ".kosha", "cache"), home);
+      // Lookup via manifest directly (skipping external kosha network/registry).
+      const resolved = await pricing.getPricingWithSource("gemini-4-helium");
+      expect(resolved.pricing).toMatchObject({
+        inputPerMillion: 1.5,
+        outputPerMillion: 7.5,
+        cacheReadPerMillion: 0.075,
+      });
+      expect(resolved.source).toEqual({ tier: "manifest", matchedId: "gemini-4-helium-eap" });
+
+      // Must never cross-match distinct tier suffixes like -fast.
+      const miss = await pricing.getPricingWithSource("gemini-4-argon");
+      expect(miss.pricing).toBeNull();
+      expect(miss.source.tier).toBe("unpriced");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
