@@ -418,4 +418,36 @@ describe("KiloCliParser", () => {
     expect(records[0]).toMatchObject({ apiCallId: "m_old", agentId: "s_old", inputTokens: 11 });
     expect(records[0]?.isSubagent).toBeUndefined();
   });
+
+  it("reports databaseActiveBetween accurately for metadata-only, active, and unknown schemas", async () => {
+    const dir = join(home, ".local/share/opencode");
+    mkdirSync(dir, { recursive: true });
+    const dbPath = join(dir, "opencode.db");
+    const dayStart = new Date("2026-12-23T00:00:00").getTime();
+    const dayEnd = new Date("2026-12-24T00:00:00").getTime();
+    execSql(
+      dbPath,
+      [
+        "CREATE TABLE session_v2 (id text PRIMARY KEY, directory text);",
+        "CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, time_created int, data text);",
+        "CREATE TABLE kv (k text PRIMARY KEY, time_updated int);",
+        `INSERT INTO kv VALUES ('ui', ${dayStart + 1000});`,
+        `INSERT INTO session_message VALUES ('m_old', 's1', 'assistant', ${dayStart - 86_400_000}, '{"model":{"id":"gpt-5"},"tokens":{"input":1,"output":1}}');`,
+        `INSERT INTO session_message VALUES ('m_user', 's1', 'user', ${dayStart + 5000}, '{}');`,
+      ].join("\n")
+    );
+    const parser = new OpenCodeParser();
+    expect(await parser.databaseActiveBetween(dbPath, dayStart, dayEnd)).toBe(false);
+
+    execSql(
+      dbPath,
+      `INSERT INTO session_message VALUES ('m_new', 's1', 'assistant', ${dayStart + 5000}, '{"model":{"id":"gpt-5"},"tokens":{"input":1,"output":1}}');`
+    );
+    expect(await parser.databaseActiveBetween(dbPath, dayStart, dayEnd)).toBe(true);
+
+    // Unrecognized schema must still return true so coverage warns on upstream migrations.
+    const unknownDb = join(dir, "unknown.db");
+    execSql(unknownDb, "CREATE TABLE future_events (id text PRIMARY KEY);");
+    expect(await parser.databaseActiveBetween(unknownDb, dayStart, dayEnd)).toBe(true);
+  });
 });

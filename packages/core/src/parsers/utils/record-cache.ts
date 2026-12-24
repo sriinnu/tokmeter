@@ -258,7 +258,7 @@ function cacheHomeKey(homeDir?: string): string {
  *      `customSources` dedup) plus `cost_basis` (`local_no_provider_charge`,
  *      `provider_reported`) and `input_reported`/`output_reported` provenance.
  */
-export const CACHE_VERSION = 40;
+export const CACHE_VERSION = 41;
 // Invalidate today's estimates without discarding parsed records or reopening sealed days.
 const PRICING_VERSION = 1;
 

@@ -609,7 +609,7 @@ function slugFromDisplay(display: string): string {
 
 const INTERNAL_ROUTING_ID_RE = /(?:-default|-worker-agy)$/i;
 const ORCHESTRATOR_CODENAME_RE =
-  /^gemini-(?:pro|flash)-orchestrator-(hydrogen|neon|argon|carbon)$/i;
+  /^gemini-(?:pro|flash)-orchestrator-(hydrogen|helium|neon|argon|carbon)$/i;
 const EFFORT_TIER_SUFFIX_RE =
   /(?:-tiered-(?:minimal|low|medium|high|xhigh)|-(?:minimal|low|medium|high|xhigh)|-thinking)$/i;
 const VENDOR_DISPLAY_RE = /^(?:gemini\s+\d|gemini\s+(?:pro|flash)|claude\s+|gpt-\d)/i;

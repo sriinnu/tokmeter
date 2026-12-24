@@ -56,6 +56,13 @@ describe("findUnreadFiles", () => {
     expect(report.homes).toEqual([join(home, ".codex")]);
   });
 
+  test("skips duplicate .receipts/ directories under custom usage roots", async () => {
+    const custom = parser("custom", (h) => [join(h, ".chitragupta/usage")]);
+    put(".chitragupta/usage/.receipts/abc123/record.json", USAGE);
+    const report = await check([], [custom]);
+    expect(report.unread).toEqual([]);
+  });
+
   describe("declared databases", () => {
     const opencode = () =>
       ({

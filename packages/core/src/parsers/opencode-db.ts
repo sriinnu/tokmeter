@@ -236,6 +236,67 @@ export class OpenCodeDatabase {
     }
     return records;
   }
+
+  /**
+   * True when the database contains an assistant usage row in `[startMs, endMs)`.
+   * Returns `true` if the database cannot be opened or has an unrecognized schema
+   * so genuine upstream migrations still surface a coverage warning.
+   */
+  async activeBetween(path: string, startMs: number, endMs: number): Promise<boolean> {
+    let db: ReadonlySqlite;
+    try {
+      db = await openReadonlySqlite(path);
+    } catch {
+      return true;
+    }
+    try {
+      const hasV2 =
+        hasTable(db, "session_message") &&
+        ["data", "type", "session_id", "time_created"].every((c) =>
+          hasColumn(db, "session_message", c)
+        );
+      const hasV1 = hasTable(db, "message") && hasColumn(db, "message", "data");
+      const hasFlat = hasTable(db, "messages");
+      if (!hasV2 && !hasV1 && !hasFlat) return true;
+
+      if (hasV2) {
+        const row = db.get<{ hit: number }>(
+          "SELECT 1 AS hit FROM session_message WHERE type = 'assistant' AND time_created >= ? AND time_created < ? LIMIT 1",
+          startMs,
+          endMs
+        );
+        if (row) return true;
+      }
+      if (hasV1) {
+        const rows = db.all<{ data: string }>(
+          "SELECT data FROM message WHERE time_created >= ? AND time_created < ?",
+          startMs,
+          endMs
+        );
+        for (const r of rows) {
+          try {
+            const msg = JSON.parse(r.data) as OpenCodeMessageData | null;
+            if (msg?.role === "assistant" && msg.tokens && typeof msg.tokens === "object") {
+              return true;
+            }
+          } catch {
+            return true;
+          }
+        }
+      }
+      if (hasFlat) {
+        const row = db.get<{ hit: number }>(
+          "SELECT 1 AS hit FROM messages WHERE role = 'assistant' AND created_at >= ? AND created_at < ? LIMIT 1",
+          startMs,
+          endMs
+        );
+        if (row) return true;
+      }
+      return false;
+    } finally {
+      db.close();
+    }
+  }
 }
 
 async function readOpenCodeDb(

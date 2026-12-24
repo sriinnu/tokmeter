@@ -980,4 +980,85 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
       agentRole: "verifier",
     });
   });
+
+  it("parses <sessionId>/precompact.json without double-counting thinking_tokens and inherits sibling cwd", async () => {
+    const slugDir = join(home, ".claude", "projects", "-work-demo");
+    const sessionDir = join(slugDir, "sess-pre");
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(
+      join(slugDir, "sess-pre.jsonl"),
+      `${JSON.stringify({
+        type: "assistant",
+        cwd: "/work/demo",
+        timestamp: "2026-12-23T21:48:00.000Z",
+        message: {
+          id: "msg_parent",
+          model: "claude-opus-5-6",
+          usage: { input_tokens: 10, output_tokens: 20 },
+        },
+      })}\n`
+    );
+    writeFileSync(
+      join(sessionDir, "precompact.json"),
+      JSON.stringify({
+        sessionId: "sess-pre",
+        model: "claude-opus-5-6",
+        createdAt: "2026-12-23T21:49:26.117Z",
+        precomputedAtUuid: "uuid-abc",
+        preCompactTokens: 238392,
+        readyDurationMs: 4200,
+        attempt: 1,
+        totalUsage: {
+          input_tokens: 3837,
+          output_tokens: 5355,
+          cache_read_input_tokens: 226248,
+          cache_creation_input_tokens: 1000,
+          output_tokens_details: { thinking_tokens: 1234 },
+          cache_creation: { ephemeral_1h_input_tokens: 1000, ephemeral_5m_input_tokens: 0 },
+        },
+      })
+    );
+
+    const parser = new ClaudeCodeParser();
+    const records = await parser.scan(home);
+    const pre = records.find((r) => r.kind === "compaction");
+    expect(pre).toMatchObject({
+      provider: "claude-code",
+      model: "claude-opus-5-6",
+      cwd: "/work/demo",
+      agentId: "sess-pre",
+      apiCallId: "precompact:sess-pre:uuid-abc:1",
+      threadKey: "precompact:sess-pre:uuid-abc:1",
+      inputTokens: 3837,
+      outputTokens: 5355,
+      cacheReadTokens: 226248,
+      cacheWriteTokens: 1000,
+      cacheWrite1hTokens: 1000,
+      compaction: {
+        source: "tool_json",
+        durationMs: 4200,
+        preTokens: 238392,
+      },
+      usage: { source: "tool_json", cost: "calculated" },
+    });
+
+    // Cached repeat scan returns identical single compaction record.
+    const repeat = await parser.scan(home);
+    expect(repeat.filter((r) => r.kind === "compaction")).toHaveLength(1);
+  });
+
+  it("skips precompact.json files with zero token usage", async () => {
+    const sessionDir = join(home, ".claude", "projects", "-work-empty", "sess-zero");
+    mkdirSync(sessionDir, { recursive: true });
+    writeFileSync(
+      join(sessionDir, "precompact.json"),
+      JSON.stringify({
+        sessionId: "sess-zero",
+        model: "claude-opus-5-6",
+        totalUsage: { input_tokens: 0, output_tokens: 0 },
+      })
+    );
+    const records = await new ClaudeCodeParser().scan(home);
+    expect(records).toEqual([]);
+  });
 });

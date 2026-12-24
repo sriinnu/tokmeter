@@ -542,7 +542,22 @@ final class BarFixesTests: XCTestCase {
 
     @MainActor
     func testRefreshColorSignalsSkipsPublishingWhenUnchanged() async {
-        let loader = TokmeterLoader(startPolling: false)
+        final class BarFixesOfflineURLProtocol: URLProtocol {
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            }
+            override func stopLoading() {}
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [BarFixesOfflineURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: session)
+
+        let loader = TokmeterLoader(client: client, startPolling: false)
         var changes = 0
         let sub = loader.objectWillChange.sink { _ in changes += 1 }
         defer { sub.cancel() }

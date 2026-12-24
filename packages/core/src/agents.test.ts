@@ -587,8 +587,8 @@ describe("TokmeterCore.getAgentMission & cache/worker lifecycle", () => {
     expect(sub.group).toBe("core-team");
   });
 
-  it("bumps CACHE_VERSION to 40 and flushes in-flight saveRecordCacheAsync writes", async () => {
-    expect(CACHE_VERSION).toBe(40);
+  it("bumps CACHE_VERSION to 41 and flushes in-flight saveRecordCacheAsync writes", async () => {
+    expect(CACHE_VERSION).toBe(41);
     const file = join(home, "sample.jsonl");
     writeFileSync(file, "{}");
     await setCachedRecords(

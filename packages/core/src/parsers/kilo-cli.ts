@@ -28,6 +28,10 @@ export class KiloCliParser implements SessionParser {
     return this.sessionRoots(homeDir);
   }
 
+  databaseActiveBetween(dbPath: string, startMs: number, endMs: number): Promise<boolean> {
+    return this.database.activeBetween(dbPath, startMs, endMs);
+  }
+
   async scan(homeDir: string, opts?: ScanFilterOptions): Promise<TokenRecord[]> {
     const [dbPath] = this.sessionRoots(homeDir);
 

@@ -65,6 +65,7 @@ export interface CoverageReport {
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
+  ".receipts",
   "worktrees",
   // Codex keeps copies of task repos here — 1.57M files on one machine.
   "task-preservation",
