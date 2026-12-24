@@ -151,6 +151,7 @@ function seedConversation(
   const blob = msg(bf(7, opts.workspace ?? "file:///work/demo-app"));
   const sql = [
     "PRAGMA journal_mode=WAL;",
+    "BEGIN;",
     "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, metadata blob);",
     "CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer);",
     "CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob);",
@@ -160,6 +161,7 @@ function seedConversation(
     ),
     ...gens.map((g, i) => `INSERT INTO gen_metadata VALUES (${i}, ${hex(g)}, ${g.length});`),
     `INSERT INTO trajectory_metadata_blob VALUES ('main', ${hex(blob)});`,
+    "COMMIT;",
   ].join("\n");
   execSql(dbPath, sql);
   // As Antigravity leaves a conversation once it's closed: no -shm, no -wal.

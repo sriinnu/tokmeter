@@ -84,6 +84,7 @@ Paths below are relative to `packages/macos-bar/Sources/TokmeterBar/`.
 
 | File | Responsibility |
 | --- | --- |
+| `SealedLedgerMark.swift` | Unified Sealed Ledger brand mark (`logo.svg`) across the menu bar tray (`@1x`/`@2x` appearance-aware template icon), popover headers, and Hub sidebars |
 | `Theme.swift` | Persisted identity, picker names/order, mode selection, typography, semantic status and monetary ink |
 | `ThemeCatalog.swift` | Shared picker sections and swatches |
 | `ThemeReadout.swift` | Layouts for Dark and Illustrated, with shared usage and service states |

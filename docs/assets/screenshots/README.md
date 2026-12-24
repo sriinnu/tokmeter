@@ -6,8 +6,8 @@ Visual assets for the main `README.md` gallery and per-surface sections.
 
 | File | Surface | What to show | Status |
 |------|---------|--------------|--------|
-| `cli-overview.png` | CLI | `tokmeter` top-level table with 4+ projects, mixed providers | ☐ |
-| `cli-digest.png` | CLI | `tokmeter digest --period week` — full report card | ☐ |
+| `cli-overview.png` | CLI | `tokmeter` top-level table with 4+ projects, mixed providers | ✅ |
+| `cli-digest.png` | CLI | `tokmeter digest --period week` — full report card | ✅ |
 | `tui-overview.png` | TUI | View `1` — bar charts + sparklines + provider breakdown | ☐ |
 | `tui-models.png` | TUI | View `2` — sortable model table with inline charts | ☐ |
 | `tui-daily.png` | TUI | View `3` — sparkline + heatmap | ☐ |
