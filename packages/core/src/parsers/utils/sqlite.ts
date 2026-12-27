@@ -8,7 +8,7 @@ import { setImmediate } from "node:timers/promises";
 /** Minimal read-only SQLite handle shared by the available runtime drivers. */
 export interface ReadonlySqlite {
   beginRead(): void;
-  iterate<T>(sql: string): Iterable<T>;
+  iterate<T>(sql: string, ...params: unknown[]): Iterable<T>;
   get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T | undefined;
   all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T[];
   close(): void;
@@ -18,11 +18,12 @@ export interface ReadonlySqlite {
 export async function visitRows<T>(
   db: ReadonlySqlite,
   sql: string,
-  visit: (row: T) => void
+  visit: (row: T) => void,
+  ...params: unknown[]
 ): Promise<void> {
   const sliceMs = 4;
   let deadline = performance.now() + sliceMs;
-  for (const row of db.iterate<T>(sql)) {
+  for (const row of db.iterate<T>(sql, ...params)) {
     visit(row);
     if (performance.now() >= deadline) {
       await setImmediate();
@@ -100,9 +101,9 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
         },
         get: (sql, ...params) => db.query(sql).get(...params) as never,
         all: (sql, ...params) => db.query(sql).all(...params) as never,
-        iterate: (sql) => {
+        iterate: (sql, ...params) => {
           const stmt = db.query(sql);
-          return (stmt.iterate?.() ?? stmt.all()) as never;
+          return (stmt.iterate?.(...params) ?? stmt.all(...params)) as never;
         },
         close: () => db.close(),
       });
@@ -121,7 +122,7 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
         prepare(sql: string): {
           get(...p: unknown[]): unknown;
           all(...p: unknown[]): unknown[];
-          iterate?(): Iterable<unknown>;
+          iterate?(...p: unknown[]): Iterable<unknown>;
         };
         close(): void;
       })
@@ -144,9 +145,9 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
         },
         get: (sql, ...params) => db.prepare(sql).get(...params) as never,
         all: (sql, ...params) => db.prepare(sql).all(...params) as never,
-        iterate: (sql) => {
+        iterate: (sql, ...params) => {
           const stmt = db.prepare(sql);
-          return (stmt.iterate?.() ?? stmt.all()) as never;
+          return (stmt.iterate?.(...params) ?? stmt.all(...params)) as never;
         },
         close: () => db.close(),
       });
@@ -166,7 +167,7 @@ export async function openReadonlySqlite(path: string): Promise<ReadonlySqlite> 
       },
       get: (sql, ...params) => db.prepare(sql).get(...params),
       all: (sql, ...params) => db.prepare(sql).all(...params),
-      iterate: (sql) => db.prepare(sql).iterate(),
+      iterate: (sql, ...params) => db.prepare(sql).iterate(...params),
       close: () => db.close(),
     });
   } catch (error) {

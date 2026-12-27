@@ -44,7 +44,7 @@ export class KiloCliParser implements SessionParser {
     }
 
     try {
-      return await this.database.read(dbPath);
+      return await this.database.read(dbPath, { sinceMs: opts?.modifiedSinceMs });
     } catch (error) {
       opts?.onWarning?.(
         `kilo-cli: failed read of ${dbPath}: ${error instanceof Error ? error.message : error}`,

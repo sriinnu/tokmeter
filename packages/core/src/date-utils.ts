@@ -28,6 +28,24 @@ export function localDateKey(timestamp = Date.now()): string {
   return `${year}-${month}-${day}`;
 }
 
+/**
+ * Half-open `[startMs, endMs)` epoch bounds for a local YYYY-MM-DD calendar day.
+ * DST-safe (handles 23h and 25h days). Returns null if `date` is not valid YYYY-MM-DD.
+ */
+export function localDayBounds(date: string): [number, number] | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const start = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (start.getFullYear() !== year || start.getMonth() !== month - 1 || start.getDate() !== day) {
+    return null;
+  }
+  const end = new Date(year, month - 1, day + 1, 0, 0, 0, 0);
+  return [start.getTime(), end.getTime()];
+}
+
 /** Local YYYY-MM-DD key for yesterday relative to the reference timestamp. */
 export function yesterdayDateKey(referenceTimestamp = Date.now()): string {
   return localDateKey(startOfLocalDay(referenceTimestamp) - 1);

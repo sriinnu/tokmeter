@@ -60,7 +60,7 @@ import {
   computeCrossToolComparison,
   projectModelCosts,
 } from "./cross-tool.js";
-import { localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
+import { localDateKey, localDayBounds, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, priceCardsFor } from "./day-prices.js";
 import { computeHubActivity, type HubActivity, type HubActivityScope } from "./hub-activity.js";
 import { writeKoshaWishlist } from "./kosha-wishlist.js";
@@ -715,8 +715,12 @@ export class TokmeterCore {
       return this.lastPricedCards?.date === prev.date ? this.lastPricedCards.prices : undefined;
     }
     const models = new Set(Object.keys(prev.toAggregate().models));
+    const prevBounds = localDayBounds(prev.date);
     for (const r of [...this.recentRecords, ...stragglers]) {
-      if (localDateKey(r.timestamp) === prev.date) models.add(r.model);
+      const inPrev = prevBounds
+        ? r.timestamp >= prevBounds[0] && r.timestamp < prevBounds[1]
+        : localDateKey(r.timestamp) === prev.date;
+      if (inPrev) models.add(r.model);
     }
     try {
       return await priceCardsFor(models, this.pricing);
@@ -794,9 +798,14 @@ export class TokmeterCore {
       // the outgoing day's held price cards first (then current pricing for any
       // brand-new model) while keeping recentRecords first so already-priced
       // pre-midnight records retain their frozen costs.
-      const recentForDate = this.recentRecords.filter((r) => localDateKey(r.timestamp) === date);
+      const dateBounds = localDayBounds(date);
+      const inDate = (r: TokenRecord) =>
+        dateBounds
+          ? r.timestamp >= dateBounds[0] && r.timestamp < dateBounds[1]
+          : localDateKey(r.timestamp) === date;
+      const recentForDate = this.recentRecords.filter(inDate);
       const stragglersForDate = stragglers
-        .filter((r) => localDateKey(r.timestamp) === date)
+        .filter(inDate)
         .map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
       if (stragglersForDate.length > 0) {
         if (this.skipPricing) {
@@ -1071,8 +1080,13 @@ export class TokmeterCore {
       }
 
       const retainedRates = existing?.prices ?? readRateSnapshot(this.homeDir, date);
+      const dateBounds = localDayBounds(date);
       const diskForDate = allRaw
-        .filter((r) => localDateKey(r.timestamp) === date)
+        .filter((r) =>
+          dateBounds
+            ? r.timestamp >= dateBounds[0] && r.timestamp < dateBounds[1]
+            : localDateKey(r.timestamp) === date
+        )
         .map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
 
       if (!this.skipPricing && diskForDate.length > 0) {
@@ -1450,6 +1464,10 @@ export class TokmeterCore {
 
   getBlockElapsedPct(now: number = Date.now()): number | undefined {
     return activeBillingBlock(this.recentRecords, now)?.elapsedPct;
+  }
+
+  getActiveBillingBlockStart(now: number = Date.now()): number | null {
+    return activeBillingBlock(this.recentRecords, now)?.blockStart ?? null;
   }
 
   getStatuslineSignals(now: number = Date.now()): Pick<StatbarSignals, "pace" | "subagentToday"> {

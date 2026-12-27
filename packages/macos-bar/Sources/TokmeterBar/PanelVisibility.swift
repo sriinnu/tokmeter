@@ -140,6 +140,7 @@ final class PanelVisibility: ObservableObject {
     /// panel's own height, keeping the top edge under the menu bar fixed.
     func fitWindow() {
         guard managesWindowFrame,
+              isVisible,
               let window,
               !window.styleMask.contains(.titled),
               contentHeight > 0 else { return }

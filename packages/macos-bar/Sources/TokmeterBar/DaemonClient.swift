@@ -13,6 +13,7 @@ enum DaemonError: Error, LocalizedError {
     case versionMismatch(Int)
     case httpError(Int)
     case decodingError(String)
+    case timedOut
     case networkError(String)
 
     var errorDescription: String? {
@@ -25,6 +26,8 @@ enum DaemonError: Error, LocalizedError {
             return "HTTP \(code) from daemon API"
         case .decodingError(let msg):
             return "Decode error: \(msg)"
+        case .timedOut:
+            return "Usage service is busy — request timed out."
         case .networkError(let msg):
             return "Network: \(msg)"
         }
@@ -487,6 +490,8 @@ final class DaemonClient {
             }
         } catch let err as DaemonError {
             throw err
+        } catch let err as URLError where err.code == .timedOut {
+            throw DaemonError.timedOut
         } catch let err as URLError where Self.meansNothingListening(err) {
             throw DaemonError.daemonNotRunning
         } catch {
@@ -547,6 +552,8 @@ final class DaemonClient {
             }
         } catch let err as DaemonError {
             throw err
+        } catch let err as URLError where err.code == .timedOut {
+            throw DaemonError.timedOut
         } catch let err as URLError where Self.meansNothingListening(err) {
             throw DaemonError.daemonNotRunning
         } catch {

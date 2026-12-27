@@ -84,11 +84,13 @@ struct FooterBar: View {
     private var pricingRow: some View {
         let hasPartialStale = loader.isDaemonAlive && (!loader.partialStaleSections.isEmpty || loader.dailyRefreshFailed)
         if loader.pricingMtime > 0 || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
-            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale || loader.isRefreshingHistory {
+            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale || loader.isRefreshingHistory
+            || loader.isDaemonDelayed {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     pricingFreshnessBadge
                     Spacer(minLength: 0)
+                    delayedBadge
                     refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
@@ -96,6 +98,7 @@ struct FooterBar: View {
                 }
                 InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
                     pricingFreshnessBadge
+                    delayedBadge
                     refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
@@ -106,6 +109,15 @@ struct FooterBar: View {
             .foregroundStyle(printColor)
             .lineLimit(1)
             .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var delayedBadge: some View {
+        if loader.isDaemonAlive && loader.isDaemonDelayed {
+            Label("Service busy…", systemImage: "clock.arrow.circlepath")
+                .foregroundStyle(theme.statusWarning)
+                .help("Usage service is running but slow to respond — showing last reading.")
         }
     }
 
@@ -186,13 +198,14 @@ struct FooterBar: View {
     private var controlsRow: some View {
         HStack(spacing: theme.skin != nil ? 6 : 10) {
             if let skin = theme.skin {
-                skin.footer.lamp(isAlive: loader.isDaemonAlive, isVisible: isVisible)
+                skin.footer.lamp(isAlive: loader.isDaemonAlive && !loader.isDaemonDelayed, isVisible: isVisible)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(loader.isDaemonAlive
-                        ? "Usage service live"
+                        ? (loader.isDaemonDelayed ? "Usage service busy" : "Usage service live")
                         : (loader.isStartingDaemon ? "Starting usage service" : "Usage service offline"))
             } else {
                 LiveHeartbeat(isAlive: loader.isDaemonAlive, isStarting: loader.isStartingDaemon,
+                              isDelayed: loader.isDaemonDelayed,
                               theme: theme, isVisible: isVisible)
             }
 
@@ -218,14 +231,17 @@ struct FooterBar: View {
                 }
             }
 
+            let isRefreshSpinning = loader.isLoading && isVisible && !reduceMotion
             Button(action: { Task { await loader.userRefresh() } }) {
                 if let skin = theme.skin {
                     skin.footer.refreshKey(label: loader.isLoading ? "Sync…" : "Refresh",
                                            angle: refreshAngle, busy: loader.isLoading)
+                        .id(isRefreshSpinning)
                 } else {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.clockwise")
                             .rotationEffect(.degrees(refreshAngle))
+                            .id(isRefreshSpinning)
                         Text(loader.isLoading ? "Refreshing…" : "Refresh")
                             .lineLimit(1)
                             .fixedSize()
@@ -238,7 +254,7 @@ struct FooterBar: View {
             .foregroundColor(theme.backgroundMode.secondaryTextColor)
             .disabled(loader.isLoading)
             .keyboardShortcut("r", modifiers: [.command])
-            .onChange(of: loader.isLoading && isVisible && !reduceMotion, initial: true) { _, spinning in
+            .onChange(of: isRefreshSpinning, initial: true) { _, spinning in
                 if spinning {
                     // Continuous 0.9s/rev linear spin — `repeatForever` on a
                     // rotationEffect angle is the cheapest spinner SwiftUI offers.
@@ -318,13 +334,18 @@ func collapseAnomalies(_ anomalies: [PricingAnomaly]) -> [AnomalyGroup] {
 struct LiveHeartbeat: View {
     let isAlive: Bool
     var isStarting: Bool = false
+    var isDelayed: Bool = false
     let theme: AppTheme
     var isVisible: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var shouldPulse: Bool {
+        isVisible && !reduceMotion && isAlive && !isDelayed
+    }
+
     var body: some View {
-        if isVisible && !reduceMotion && isAlive {
+        if shouldPulse {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 dot(at: timeline.date)
             }
@@ -338,12 +359,12 @@ struct LiveHeartbeat: View {
         // 2-second-period sine wave normalized to [0, 1]. We sample analytically
         // every frame instead of holding @State that triggers re-renders.
         let t = date.timeIntervalSinceReferenceDate
-        let phase = (isVisible && !reduceMotion && isAlive) ? (CGFloat(sin(t * .pi)) * 0.5 + 0.5) : 0
-        let dotColor = isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger)
-        let statusText = isAlive ? "Live" : (isStarting ? "Starting…" : "Offline")
+        let phase = shouldPulse ? (CGFloat(sin(t * .pi)) * 0.5 + 0.5) : 0
+        let dotColor = (isAlive && !isDelayed) ? theme.statusSuccess : ((isStarting || isDelayed) ? theme.statusWarning : theme.statusDanger)
+        let statusText = isAlive ? (isDelayed ? "Busy" : "Live") : (isStarting ? "Starting…" : "Offline")
         HStack(spacing: 4) {
             ZStack {
-                if isAlive && !reduceMotion {
+                if isAlive && !isDelayed && !reduceMotion {
                     // Expanding ring — fades as it scales outward
                     Circle()
                         .stroke(theme.statusSuccess.opacity(0.8 - 0.8 * Double(phase)), lineWidth: 1)
@@ -353,17 +374,17 @@ struct LiveHeartbeat: View {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 7, height: 7)
-                    .shadow(color: isAlive ? theme.statusSuccess.opacity(0.6) : .clear, radius: 4)
-                    .scaleEffect(isAlive ? (1.0 + phase * 0.3) : 1.0)
+                    .shadow(color: (isAlive && !isDelayed) ? theme.statusSuccess.opacity(0.6) : .clear, radius: 4)
+                    .scaleEffect((isAlive && !isDelayed) ? (1.0 + phase * 0.3) : 1.0)
             }
             .frame(width: 24, height: 24)
             Text(statusText)
                 .font(.system(size: 9, weight: .semibold, design: theme.fonts.bodyDesign))
                 .lineLimit(1)
                 .fixedSize()
-                .foregroundColor(theme.backgroundMode.isLight ? theme.backgroundMode.primaryTextColor : (isAlive ? theme.statusSuccess : (isStarting ? theme.statusWarning : theme.statusDanger.opacity(0.8))))
+                .foregroundColor(theme.backgroundMode.isLight ? theme.backgroundMode.primaryTextColor : ((isAlive && !isDelayed) ? theme.statusSuccess : ((isStarting || isDelayed) ? theme.statusWarning : theme.statusDanger.opacity(0.8))))
         }
-        .accessibilityLabel(isAlive ? "Daemon running" : (isStarting ? "Starting daemon" : "Daemon offline"))
+        .accessibilityLabel(isAlive ? (isDelayed ? "Daemon busy" : "Daemon running") : (isStarting ? "Starting daemon" : "Daemon offline"))
     }
 }
 

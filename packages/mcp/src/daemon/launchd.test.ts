@@ -9,11 +9,12 @@ const plist = renderAgentPlist({
 });
 
 describe("renderAgentPlist", () => {
-  test("the daemon runs at a normal priority, not launchd's throttled Background tier", () => {
-    // Background starved the daemon to ~2% CPU under load and the statusline
-    // went blank waiting on it.
-    expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Standard<\/string>/);
+  test("the daemon runs at Interactive priority, not launchd's throttled Background or Standard tiers", () => {
+    // Both Background and Standard LaunchAgents get throttled to Utility QoS
+    // (PRI 20T) under load, starving /api/ready, statusline, and TokmeterBar.
+    expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
     expect(plist).not.toContain("<string>Background</string>");
+    expect(plist).not.toContain("<string>Standard</string>");
   });
 
   test("a clean exit is not respawned, so a port collision can't loop", () => {
