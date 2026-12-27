@@ -65,7 +65,9 @@ export class OpenCodeParser implements SessionParser {
         (await fileMtimeWithWal(dbPath)) >= opts.modifiedSinceMs)
     ) {
       try {
-        for (const rec of await this.database.read(dbPath)) add(rec);
+        for (const rec of await this.database.read(dbPath, { sinceMs: opts?.modifiedSinceMs })) {
+          add(rec);
+        }
       } catch (error) {
         opts?.onWarning?.(
           `opencode: failed read of ${dbPath}: ${error instanceof Error ? error.message : error}`,

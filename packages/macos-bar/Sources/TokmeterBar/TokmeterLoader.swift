@@ -99,6 +99,10 @@ final class TokmeterLoader: ObservableObject {
     /// Whether the daemon process is currently alive. Updated on each
     /// `loadData()` call so the view never does sync I/O in its body.
     @Published var isDaemonAlive: Bool = false
+    /// True when the daemon is running but requests are timing out under load.
+    /// Keeps last-known numbers visible instead of flipping to "offline".
+    @Published var isDaemonDelayed: Bool = false
+    var consecutiveTimeouts: Int = 0
     /// Section names that failed or returned partial errors in the latest refresh.
     @Published var partialStaleSections: [String] = []
     /// True while the daemon is refreshing daily history in the background (`X-Tokmeter-Refreshing`).
@@ -113,7 +117,7 @@ final class TokmeterLoader: ObservableObject {
     /// Attested agent / subagent mission payload for the `"recent"` multi-day tail.
     @Published var recentAgentMission: AgentMissionPayload?
 
-    private let client: DaemonClient
+    let client: DaemonClient
     private let pollingEnabled: Bool
     var isPollingEnabled: Bool { pollingEnabled }
     private var timer: Timer?
@@ -159,7 +163,7 @@ final class TokmeterLoader: ObservableObject {
     }
 
     func shouldReloadOnPopoverOpen(now: Date = Date()) -> Bool {
-        if isWarming || !isDaemonAlive || lastError != nil || !partialStaleSections.isEmpty {
+        if isWarming || !isDaemonAlive || isDaemonDelayed || lastError != nil || !partialStaleSections.isEmpty {
             return true
         }
         guard let lastFetch = lastSuccessfulFetchAt else { return true }
@@ -371,19 +375,32 @@ final class TokmeterLoader: ObservableObject {
         guard !isSystemAsleep else { return }
         switch HubConfigStore.shared.config.colorSource {
         case .context:
-            // On a failed fetch, clear rather than keep a stale reading — a
-            // wrong-but-confident color is worse than a brief neutral tint. A
-            // successful fetch with no live session also (correctly) clears it.
-            let next: Double? = (try? await client.fetchQuick())?.liveContextFillPct
-            if self.liveContextFillPct != next {
-                self.liveContextFillPct = next
+            // On a transient timeout, preserve the last reading while the live
+            // daemon finishes work; on other failures, clear rather than lie.
+            do {
+                let next = try await client.fetchQuick().liveContextFillPct
+                if self.liveContextFillPct != next {
+                    self.liveContextFillPct = next
+                }
+            } catch DaemonError.timedOut {
+                break
+            } catch {
+                if self.liveContextFillPct != nil {
+                    self.liveContextFillPct = nil
+                }
             }
         case .block:
-            // Same live daemon round-trip as .context, same clear-on-failure
-            // rule — a stale % surviving a daemon restart would be a "live" lie.
-            let next: Double? = (try? await client.fetchQuick())?.blockElapsedPct
-            if self.blockPct != next {
-                self.blockPct = next
+            do {
+                let next = try await client.fetchQuick().blockElapsedPct
+                if self.blockPct != next {
+                    self.blockPct = next
+                }
+            } catch DaemonError.timedOut {
+                break
+            } catch {
+                if self.blockPct != nil {
+                    self.blockPct = nil
+                }
             }
         case .budget, .off:
             break  // budget uses today's cost (full-refresh cadence); off = no poll
@@ -506,6 +523,8 @@ final class TokmeterLoader: ObservableObject {
                 if self.lastError != nil { self.lastError = nil }
                 // HTTP answered, so the daemon is up whatever the pidfile says.
                 if !self.isDaemonAlive { self.isDaemonAlive = true }
+                if self.isDaemonDelayed { self.isDaemonDelayed = false }
+                self.consecutiveTimeouts = 0
                 self.daemonStartAttempts = 0
                 self.nextDaemonStartAllowedAt = .distantPast
                 if self.daemonStartError != nil { self.daemonStartError = nil }
@@ -522,6 +541,15 @@ final class TokmeterLoader: ObservableObject {
             // Instead we start the singleton daemon once (debounced) and show
             // the warming skeleton; the next poll tick reads from HTTP.
             await handleDaemonOffline()
+            syncColorTimer()
+            if needsNodeSetup {
+                cancelRecoveryRetry()
+            } else {
+                scheduleRecoveryRetry()
+            }
+            return
+        } catch DaemonError.timedOut {
+            await handleDaemonTimeout()
             syncColorTimer()
             if needsNodeSetup {
                 cancelRecoveryRetry()

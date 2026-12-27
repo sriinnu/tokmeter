@@ -476,19 +476,24 @@ export async function buildBarSnapshot(
     }
   };
 
+  const yieldTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
   const daily = readDailyFloored(core, opts.applyFloor === true);
   const models = core.getModelCosts();
   const todayModels = core.getModelCosts({
     today: true,
     ...(opts.todayDate !== undefined ? { todayDate: opts.todayDate } : {}),
   });
+  await yieldTurn();
   const sessions = readSessionsPayload(core, false);
   const todayProjects = readSessionsPayload(core, true, opts.todayDate);
+  await yieldTurn();
   const pricingStatus = capture("pricingStatus", () => readPricingStatusPayload(home));
   const cronStatus = capture("cronStatus", () => readCronStatusPayload(home));
   const health = capture("health", () => readHealthPayload(core));
   const anomalies = capture("anomalies", () => readAnomaliesPayload(home));
   const statbarSignals = capture("statbarSignals", () => core.getStatbarSignals());
+  await yieldTurn();
   const agents =
     typeof core.getAgentMission === "function"
       ? capture("agents", () =>

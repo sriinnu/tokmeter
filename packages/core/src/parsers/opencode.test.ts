@@ -8,6 +8,7 @@
  */
 
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -450,4 +451,93 @@ describe("KiloCliParser", () => {
     execSql(unknownDb, "CREATE TABLE future_events (id text PRIMARY KEY);");
     expect(await parser.databaseActiveBetween(unknownDb, dayStart, dayEnd)).toBe(true);
   });
+
+  it("filters session_message, message, and flat schemas by modifiedSinceMs with a 2h lookback without poisoning full scans", async () => {
+    const dir = join(home, ".local/share/opencode");
+    mkdirSync(dir, { recursive: true });
+    const dbPath = join(dir, "opencode.db");
+    const watermark = 1_795_000_000_000;
+    const hour = 60 * 60 * 1000;
+    const oldTs = watermark - 3 * hour;
+    const lookbackTs = watermark - 1 * hour;
+    const newTs = watermark + 1 * hour;
+    execSql(
+      dbPath,
+      [
+        "CREATE TABLE session_v2 (id text PRIMARY KEY, directory text);",
+        "CREATE TABLE session_message (id text PRIMARY KEY, session_id text, type text, time_created int, data text);",
+        "CREATE TABLE session (id text PRIMARY KEY, project_id text, directory text);",
+        "CREATE TABLE project (id text PRIMARY KEY, worktree text);",
+        "CREATE TABLE message (id text PRIMARY KEY, session_id text, time_created int, time_updated int, data text);",
+        "INSERT INTO session_v2 VALUES ('s2', '/work/v2');",
+        "INSERT INTO session VALUES ('s1', 'p1', '/work/v1');",
+        "INSERT INTO project VALUES ('p1', '/work/v1');",
+        `INSERT INTO session_message VALUES ('v2_old', 's2', 'assistant', ${oldTs}, ${sq(JSON.stringify({ model: { id: "gpt-5", providerID: "openai" }, tokens: { input: 10, output: 1 }, time: { created: oldTs } }))});`,
+        `INSERT INTO session_message VALUES ('v2_lookback', 's2', 'assistant', ${lookbackTs}, ${sq(JSON.stringify({ model: { id: "gpt-5", providerID: "openai" }, tokens: { input: 20, output: 2 }, time: { created: lookbackTs } }))});`,
+        `INSERT INTO session_message VALUES ('v2_new', 's2', 'assistant', ${newTs}, ${sq(JSON.stringify({ model: { id: "gpt-5", providerID: "openai" }, tokens: { input: 30, output: 3 }, time: { created: newTs } }))});`,
+        `INSERT INTO message VALUES ('v1_old', 's1', ${oldTs}, ${oldTs}, ${sq(JSON.stringify(assistant("v1_old", { time: { created: oldTs } })))});`,
+        `INSERT INTO message VALUES ('v1_updated', 's1', ${oldTs}, ${newTs}, ${sq(JSON.stringify(assistant("v1_updated", { time: { created: newTs } })))});`,
+        `INSERT INTO message VALUES ('v1_new', 's1', ${newTs}, ${newTs}, ${sq(JSON.stringify(assistant("v1_new", { time: { created: newTs } })))});`,
+      ].join("\n")
+    );
+
+    const parser = new OpenCodeParser();
+    const filtered = await parser.scan(home, { modifiedSinceMs: watermark });
+    expect(filtered.map((r) => r.apiCallId).sort()).toEqual([
+      "v1_new",
+      "v1_updated",
+      "v2_lookback",
+      "v2_new",
+    ]);
+
+    // Subsequent full scan must NOT reuse the filtered cache entry.
+    const full = await parser.scan(home);
+    expect(full.map((r) => r.apiCallId).sort()).toEqual([
+      "v1_new",
+      "v1_old",
+      "v1_updated",
+      "v2_lookback",
+      "v2_new",
+      "v2_old",
+    ]);
+  });
+
+  // Runs the compiled Node worker without a TS loader, matching production dist/.
+  const workerModule = new URL("../../dist/parsers/opencode-reader.js", import.meta.url);
+  it.skipIf(!existsSync(workerModule))(
+    "reads OpenCode databases and surfaces errors in a real Node worker thread",
+    async () => {
+      const { readOpenCodeInWorker }: typeof import("./opencode-reader.js") = await import(
+        workerModule.href
+      );
+      const dir = join(home, ".local/share/opencode");
+      mkdirSync(dir, { recursive: true });
+      const dbPath = join(dir, "opencode.db");
+      const watermark = 1_795_000_000_000;
+      const oldTs = watermark - 5 * 60 * 60 * 1000;
+      const newTs = watermark + 1000;
+      seedDb(dbPath, [
+        { id: "m_old", session: "s1", data: assistant("m_old", { time: { created: oldTs } }) },
+        { id: "m_new", session: "s1", data: assistant("m_new", { time: { created: newTs } }) },
+      ]);
+      execSql(
+        dbPath,
+        `UPDATE message SET time_created = ${oldTs}, time_updated = ${oldTs} WHERE id = 'm_old';` +
+          `UPDATE message SET time_created = ${newTs}, time_updated = ${newTs} WHERE id = 'm_new';`
+      );
+      const workerFiltered = readOpenCodeInWorker(dbPath, "opencode", watermark);
+      expect(workerFiltered).toBeDefined();
+      expect((await workerFiltered!).map((r) => r.apiCallId)).toEqual(["m_new"]);
+
+      const workerFull = readOpenCodeInWorker(dbPath, "opencode");
+      expect(workerFull).toBeDefined();
+      expect((await workerFull!).map((r) => r.apiCallId).sort()).toEqual(["m_new", "m_old"]);
+
+      const broken = join(home, "broken.db");
+      writeFileSync(broken, "not a database");
+      const workerErr = readOpenCodeInWorker(broken, "opencode");
+      expect(workerErr).toBeDefined();
+      await expect(workerErr!).rejects.toThrow();
+    }
+  );
 });

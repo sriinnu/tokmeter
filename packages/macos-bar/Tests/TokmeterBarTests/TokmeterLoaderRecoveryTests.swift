@@ -289,4 +289,85 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
         XCTAssertFalse(loader.isRefreshingHistory)
         XCTAssertFalse(loader.dailyRefreshFailed)
     }
+
+    func testDaemonClientMapsURLErrorTimedOutToDaemonErrorTimedOut() async {
+        SequenceURLProtocol.reset()
+        SequenceURLProtocol.handler = { _, _ in
+            (0, [:], nil, URLError(.timedOut))
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SequenceURLProtocol.self]
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: URLSession(configuration: cfg))
+
+        do {
+            _ = try await client.fetchQuick()
+            XCTFail("Expected DaemonError.timedOut")
+        } catch DaemonError.timedOut {
+            // Expected
+        } catch {
+            XCTFail("Expected DaemonError.timedOut, got \(error)")
+        }
+    }
+
+    @MainActor
+    func testTimeoutWithFreshDataKeepsLiveStateAndShowsDelayedHeroPill() async {
+        let quickJSON = """
+        {
+          "ready": true,
+          "stats": {
+            "totalTokens": 12000, "totalCost": 3.25, "inputTokens": 3000, "outputTokens": 900,
+            "cacheReadTokens": 7500, "cacheWriteTokens": 400, "reasoningTokens": 200,
+            "totalRecords": 14, "projects": 1, "models": 1, "providers": 1,
+            "activeDays": 1, "longestStreak": 1, "firstUsed": 1763300000000, "lastUsed": 1764003600000
+          }
+        }
+        """
+        var shouldTimeOut = false
+        SequenceURLProtocol.reset()
+        SequenceURLProtocol.handler = { request, _ in
+            if shouldTimeOut {
+                return (0, [:], nil, URLError(.timedOut))
+            }
+            if request.url?.path == "/api/quick" {
+                return (200, [:], Data(quickJSON.utf8), nil)
+            }
+            return (404, [:], Data("{}".utf8), nil)
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SequenceURLProtocol.self]
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: URLSession(configuration: cfg))
+        let loader = TokmeterLoader(client: client, startPolling: false)
+
+        // Initial healthy load
+        await loader.loadData()
+        XCTAssertTrue(loader.isDaemonAlive)
+        XCTAssertTrue(loader.hasFreshData)
+        XCTAssertFalse(loader.isDaemonDelayed)
+
+        // Timeout should preserve live state & fresh data, marking delayed instead of offline
+        shouldTimeOut = true
+        await loader.loadData()
+        XCTAssertTrue(loader.isDaemonAlive)
+        XCTAssertTrue(loader.hasFreshData)
+        XCTAssertTrue(loader.isDaemonDelayed)
+        XCTAssertEqual(loader.consecutiveTimeouts, 1)
+        XCTAssertNil(loader.lastError)
+        XCTAssertEqual(loader.daemonPhase, .live)
+
+        let header = HeroHeader(
+            loader: loader,
+            theme: .terminal,
+            breathToggle: false,
+            isVisible: true,
+            showCachePanel: .constant(false)
+        )
+        XCTAssertEqual(header.resolvedStatusKind, .delayed)
+
+        // Recovery clears delayed flag and timeout counter
+        shouldTimeOut = false
+        await loader.loadData()
+        XCTAssertFalse(loader.isDaemonDelayed)
+        XCTAssertEqual(loader.consecutiveTimeouts, 0)
+        XCTAssertEqual(loader.daemonPhase, .live)
+    }
 }

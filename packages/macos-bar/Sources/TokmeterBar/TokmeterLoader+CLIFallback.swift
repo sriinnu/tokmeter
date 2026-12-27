@@ -17,6 +17,8 @@ extension TokmeterLoader {
 
     func recordConnectionFailure(_ error: Error) {
         isDaemonAlive = false
+        isDaemonDelayed = false
+        consecutiveTimeouts = 0
         needsNodeSetup = false
         isWarming = false
         hasFreshData = false
@@ -24,6 +26,28 @@ extension TokmeterLoader {
         blockPct = nil
         partialStaleSections = []
         lastError = error.localizedDescription
+    }
+
+    /// Called when `/api/quick` hits its HTTP timeout. A live daemon stalled
+    /// under heavy load is NOT offline — keep cached numbers visible and mark
+    /// the service busy instead of wiping to "Usage service offline".
+    func handleDaemonTimeout() async {
+        consecutiveTimeouts += 1
+        if hasFreshData || client.isDaemonRunning {
+            if !isDaemonAlive { isDaemonAlive = true }
+            if !isDaemonDelayed { isDaemonDelayed = true }
+            if needsNodeSetup { needsNodeSetup = false }
+            if hasFreshData {
+                if lastError != nil { lastError = nil }
+            } else {
+                isWarming = consecutiveTimeouts < 3
+                if consecutiveTimeouts >= 3 {
+                    lastError = DaemonError.timedOut.localizedDescription
+                }
+            }
+        } else {
+            await handleDaemonOffline()
+        }
     }
 
     // ─── Daemon offline handler (no CLI scan, ever) ──────────────────
@@ -35,6 +59,8 @@ extension TokmeterLoader {
     /// is still surfaced so the badges stay honest while the daemon warms.
     func handleDaemonOffline() async {
         self.isDaemonAlive = false
+        self.isDaemonDelayed = false
+        self.consecutiveTimeouts = 0
         self.hasFreshData = false
         self.partialStaleSections = []
         // Keep a failed start's reason on screen. Clearing it every tick made

@@ -136,6 +136,7 @@ export {
   isBeforeToday,
   isSameLocalDay,
   localDateKey,
+  localDayBounds,
   startOfLocalDay,
   yesterdayDateKey,
 } from "./date-utils.js";

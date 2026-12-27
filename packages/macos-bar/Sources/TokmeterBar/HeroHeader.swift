@@ -152,7 +152,7 @@ struct HeroHeader: View {
     }
 
     enum StatusKind: Equatable {
-        case warming, offline, needsNode, stale, liveSession, liveHud, liveTerminal, liveIdle, hidden
+        case warming, offline, needsNode, delayed, stale, liveSession, liveHud, liveTerminal, liveIdle, hidden
     }
 
     var resolvedStatusKind: StatusKind {
@@ -164,6 +164,9 @@ struct HeroHeader: View {
         case .needsNode:
             return .needsNode
         case .live:
+            if loader.isDaemonDelayed {
+                return .delayed
+            }
             if loader.lastError != nil && loader.hasFreshData {
                 return .stale
             }
@@ -190,6 +193,8 @@ struct HeroHeader: View {
             // "WARMING" shimmer — a clear OFFLINE badge, with the footer's ▶
             // Start control as the fix.
             offlinePill
+        case .delayed:
+            delayedPill
         case .stale:
             stalePill
         case .liveSession:
@@ -317,6 +322,20 @@ struct HeroHeader: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .background(Capsule().fill(foreground.opacity(0.18)))
+    }
+
+    private var delayedPill: some View {
+        HStack(spacing: 4) {
+            Circle().fill(theme.statusWarning).frame(width: 6, height: 6)
+            Text("BUSY")
+                .font(.system(size: 9, weight: .heavy, design: .rounded))
+                .tracking(1)
+                .foregroundColor(theme.statusWarning)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(theme.statusWarning.opacity(0.18)))
+        .help("Usage service is running but slow to respond — showing last reading.")
     }
 
     private var stalePill: some View {

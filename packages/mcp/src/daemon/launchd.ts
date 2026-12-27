@@ -140,14 +140,15 @@ ${Object.entries(DAEMON_CHILD_ENV)
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <!--
-    Standard, not Background: Background puts the daemon in the lowest CPU and
-    I/O tier. Under load (a Swift build, a busy agent host) it got ~2% CPU and
-    sat in open(2) on its own state file for minutes while the statusline and
-    bar timed out against it. It serves interactive readers, so it needs a
-    normal share; it idles at near-zero CPU anyway.
+    Interactive, not Background or Standard: macOS schedules Background and
+    even Standard LaunchAgents at throttled Utility QoS (PRI 20T). Under heavy
+    host load that starved the daemon to 1-7% CPU so /api/ready, statusline,
+    and TokmeterBar timed out waiting on it. Interactive gives normal
+    user-interactive scheduling (PRI 31+) for local HTTP readers while idling
+    at near-zero CPU.
   -->
   <key>ProcessType</key>
-  <string>Standard</string>
+  <string>Interactive</string>
   <key>StandardOutPath</key>
   <string>${xmlEscape(outLog)}</string>
   <key>StandardErrorPath</key>

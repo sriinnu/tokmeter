@@ -52,7 +52,7 @@ import {
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { isValidRecord, recordFingerprint } from "./aggregates.js";
-import { endOfLocalDay, localDateKey, startOfLocalDay } from "./date-utils.js";
+import { endOfLocalDay, localDateKey, localDayBounds, startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
 import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
 import {
@@ -401,7 +401,12 @@ export function peekTodayJournalRecords(homeDir: string, date: string): TokenRec
     if (!journal) return [];
     const seen = [...toMap(journal.seen).values()].flat();
     const carried = [...toMap(journal.carried).values()].flat();
-    return withCarried(seen, carried).filter((r) => localDateKey(r.timestamp) === date);
+    const bounds = localDayBounds(date);
+    return bounds
+      ? withCarried(seen, carried).filter(
+          (r) => r.timestamp >= bounds[0] && r.timestamp < bounds[1]
+        )
+      : withCarried(seen, carried).filter((r) => localDateKey(r.timestamp) === date);
   } catch {
     return [];
   }
@@ -422,8 +427,17 @@ export function carriedRecordsFor(homeDir: string, date: string): TokenRecord[] 
     if (!existsSync(records[0]!.sourceFile!)) carried.set(unit, records);
   }
   const out: TokenRecord[] = [];
+  const bounds = localDayBounds(date);
   for (const records of carried.values()) {
-    for (const r of records) if (localDateKey(r.timestamp) === date) out.push(r);
+    for (const r of records) {
+      if (
+        bounds
+          ? r.timestamp >= bounds[0] && r.timestamp < bounds[1]
+          : localDateKey(r.timestamp) === date
+      ) {
+        out.push(r);
+      }
+    }
   }
   return out;
 }
@@ -577,8 +591,17 @@ export class TodayJournal {
   }
 
   private *carriedRecords(): Generator<TokenRecord> {
+    const bounds = this.date ? localDayBounds(this.date) : null;
     for (const records of this.carried.values()) {
-      for (const r of records) if (localDateKey(r.timestamp) === this.date) yield r;
+      for (const r of records) {
+        if (
+          bounds
+            ? r.timestamp >= bounds[0] && r.timestamp < bounds[1]
+            : localDateKey(r.timestamp) === this.date
+        ) {
+          yield r;
+        }
+      }
     }
   }
 

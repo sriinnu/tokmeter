@@ -39,6 +39,7 @@ import {
 } from "./scoped-routes.js";
 import type { Session, SessionManager } from "./session.js";
 import {
+  type BarSnapshotResponse,
   buildBarSnapshot,
   buildStatuslineContext,
   getCachedQuota,
@@ -104,6 +105,8 @@ const API_VERSION = 1;
 const TODAY_REFRESH_TTL = 12_000;
 const REFRESH_FAILURE_BACKOFF_MS = 15_000;
 const DEEP_RESCAN_WINDOW_DAYS = 30;
+const BILLING_WINDOW_MS = 5 * 60 * 60 * 1000;
+const BAR_SNAPSHOT_CACHE_TTL_MS = 5_000;
 
 export interface HttpCoreEntry {
   core: TokmeterCore;
@@ -113,6 +116,13 @@ export interface HttpCoreEntry {
   // The core mutates in place during a rescan. Publish a detached daily
   // snapshot only after success, never half a scan or a disk-only warmup.
   daily?: ReturnType<typeof readDailyFloored>;
+  quickStats?: { date: string; stats: ReturnType<TokmeterCore["getStats"]> };
+  activeBlockStart?: number | null;
+  barSnapshotCache?: {
+    date: string;
+    at: number;
+    promise: Promise<BarSnapshotResponse>;
+  };
   statuslineSignals?: {
     paceMultiple: number | null;
     subagentToday: StatuslineContextResponse["subagentToday"];
@@ -271,12 +281,22 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
       } catch {
         cachedStatuslineSignals = undefined;
       }
+      const quickStats =
+        typeof core.getStats === "function"
+          ? { date: todayKey, stats: applyStatsFloor(core.getStats()) }
+          : undefined;
+      const activeBlockStart =
+        typeof core.getActiveBillingBlockStart === "function"
+          ? core.getActiveBillingBlockStart(finishedAt)
+          : undefined;
       _httpCore = {
         core,
         ts: finishedAt,
         lastScanDurationMs: finishedAt - startedAt,
         hydratedOnly: false,
         daily: readDailyFloored(core, true),
+        ...(quickStats ? { quickStats } : {}),
+        activeBlockStart,
         ...(cachedStatuslineSignals ? { statuslineSignals: cachedStatuslineSignals } : {}),
       };
       _httpCoreReady = true;
@@ -358,7 +378,23 @@ export function warmHttpCore(): void {
     const core = new TokmeterCore();
     if (typeof core.hydrateFromDiskCache === "function" && core.hydrateFromDiskCache()) {
       const hydratedAt = computeHydratedTimestamp(core.getHomeDir?.() ?? homedir());
-      _httpCore = { core, ts: hydratedAt, lastScanDurationMs: 0, hydratedOnly: true };
+      const hydratedDate = localDateKey();
+      const quickStats =
+        typeof core.getStats === "function"
+          ? { date: hydratedDate, stats: core.getStats() }
+          : undefined;
+      const activeBlockStart =
+        typeof core.getActiveBillingBlockStart === "function"
+          ? core.getActiveBillingBlockStart()
+          : undefined;
+      _httpCore = {
+        core,
+        ts: hydratedAt,
+        lastScanDurationMs: 0,
+        hydratedOnly: true,
+        ...(quickStats ? { quickStats } : {}),
+        activeBlockStart,
+      };
       _httpCoreReady = true;
       hydrated = true;
       console.log("【♾️】 HTTP core hydrated from disk cache — warming live scan");
@@ -580,9 +616,26 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
         if (pathname === "/api/quick") {
           const liveContextFillPct = sessionManager?.getAggregated().maxContextFillPct;
           if (_httpCore) {
-            const rawStats = _httpCore.core.getStats();
-            const stats = isLiveScanned() ? applyStatsFloor(rawStats) : rawStats;
-            const blockElapsedPct = _httpCore.core.getBlockElapsedPct();
+            const entry = _httpCore;
+            const todayKey = localDateKey();
+            let stats: ReturnType<TokmeterCore["getStats"]>;
+            if (entry.quickStats && entry.quickStats.date === todayKey) {
+              stats = entry.quickStats.stats;
+            } else {
+              const rawStats = entry.core.getStats();
+              stats = isLiveScanned() ? applyStatsFloor(rawStats) : rawStats;
+              entry.quickStats = { date: todayKey, stats };
+            }
+            let blockElapsedPct: number | undefined;
+            if (typeof entry.activeBlockStart === "number") {
+              const now = Date.now();
+              const blockEnd = entry.activeBlockStart + BILLING_WINDOW_MS;
+              if (now >= entry.activeBlockStart && blockEnd - now >= 1000) {
+                blockElapsedPct = ((now - entry.activeBlockStart) / BILLING_WINDOW_MS) * 100;
+              }
+            } else if (entry.activeBlockStart === undefined) {
+              blockElapsedPct = entry.core.getBlockElapsedPct();
+            }
             json(res, { ready: true, stats, liveContextFillPct, blockElapsedPct });
           } else {
             void getHttpCore().catch(() => {});
@@ -718,17 +771,46 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
 
         if (pathname === "/api/bar-snapshot") {
           const warm = await getHttpCoreNoWait();
-          json(
-            res,
-            await buildBarSnapshot(warm, {
-              applyFloor: isLiveScanned(),
+          const entry = _httpCore;
+          const todayDate = localDateKey();
+          const now = Date.now();
+          let basePromise: Promise<BarSnapshotResponse>;
+          if (
+            entry?.barSnapshotCache &&
+            entry.barSnapshotCache.date === todayDate &&
+            now - entry.barSnapshotCache.at < BAR_SNAPSHOT_CACHE_TTL_MS
+          ) {
+            basePromise = entry.barSnapshotCache.promise;
+          } else {
+            const createdAt = now;
+            const liveScanned = isLiveScanned();
+            const computedAt = safeComputedAt();
+            const p = buildBarSnapshot(warm, {
+              applyFloor: liveScanned,
               homeDir: homedir(),
-              refreshing: isRefreshing(),
-              computedAt: safeComputedAt(),
-              todayDate: localDateKey(),
-              extraPartialErrors: _lastRefreshFailure ? ["refresh"] : undefined,
-            })
-          );
+              computedAt,
+              todayDate,
+            });
+            if (entry) {
+              entry.barSnapshotCache = { date: todayDate, at: createdAt, promise: p };
+              p.catch(() => {
+                if (entry.barSnapshotCache?.promise === p) {
+                  entry.barSnapshotCache = undefined;
+                }
+              });
+            }
+            basePromise = p;
+          }
+          const base = await basePromise;
+          const hasRefreshFailure = !!_lastRefreshFailure;
+          const partialErrors = base.partialErrors.filter((e) => e !== "refresh");
+          if (hasRefreshFailure) partialErrors.push("refresh");
+          json(res, {
+            ...base,
+            partialErrors,
+            refreshing: isRefreshing(),
+            computedAt: safeComputedAt(),
+          });
           return;
         }
 

@@ -596,6 +596,7 @@ struct ConnectionDot: View {
         .help(status.label)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(status.label)
+        .id(shouldPulse)
         .onChange(of: shouldPulse, initial: true) { _, animate in
             if animate {
                 withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {

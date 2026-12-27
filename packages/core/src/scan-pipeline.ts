@@ -1,4 +1,4 @@
-import { localDateKey } from "./date-utils.js";
+import { localDateKey, localDayBounds } from "./date-utils.js";
 import type { DayPrices } from "./day-prices.js";
 import { recordReaderFault } from "./parsers/utils/reader-metrics.js";
 import { saveRecordCacheAsync } from "./parsers/utils/record-cache.js";
@@ -194,6 +194,7 @@ export async function scanRawRecords(
     if (recordsToPrice.length > 0) {
       const historic = new Map<string, DayPrices | undefined>();
       const today = localDateKey(referenceTimestamp);
+      const todayBounds = localDayBounds(today);
       const enriched = await enrichCosts(
         recordsToPrice,
         ctx.pricing,
@@ -202,6 +203,9 @@ export async function scanRawRecords(
         unpricedTracker,
         warningScope === "history"
           ? (r) => {
+              if (todayBounds && r.timestamp >= todayBounds[0] && r.timestamp < todayBounds[1]) {
+                return;
+              }
               const date = localDateKey(r.timestamp);
               if (date >= today) return;
               if (!historic.has(date))
