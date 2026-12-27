@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.30.3] - 2026-12-27
+
+### Fixed
+
+- Moved OpenCode and Kilo CLI SQLite reads into a short-lived Node worker thread (`opencode-reader.ts`), added bound-parameter support to `ReadonlySqlite.iterate` / `visitRows`, and applied `modifiedSinceMs` with a 2-hour lookback (`OPENCODE_SINCE_LOOKBACK_MS`) plus `sinceMs`-aware cache keying so multi-GB `opencode.db` files no longer stall the daemon's HTTP event loop.
+- Cached `/api/quick` stats and 5-hour billing block start (`getActiveBillingBlockStart`) per scan for O(1) reads, added `setImmediate` yields and 5-second TTL coalesced caching on `/api/bar-snapshot` with live freshness overlays, and added DST-safe `localDayBounds()` to replace per-record `new Date()` filtering across `today-journal.ts`, `scan-pipeline.ts`, and `tokmeter-core.ts`.
+- Changed the macOS launchd daemon `ProcessType` from `Standard` (Utility QoS `PRI 20T`) to `Interactive` (`PRI 31+`) so heavy host load no longer starves local statusline and menubar reads.
+- Mapped `URLError(.timedOut)` to `DaemonError.timedOut` in `TokmeterBar` so a busy live daemon keeps cached figures visible with an amber `BUSY` pill and `Service busy…` footer badge (pausing the 30fps heartbeat ring) instead of wiping to `Usage service offline`, and added `.id(...)` animation resets (`FooterBar`, `HubSidebar`) plus an `isVisible` guard on `PanelVisibility.fitWindow()` to eliminate hidden SwiftUI layout CPU spin.
+
 ## [1.30.2] - 2026-12-24
 
 ### Fixed
