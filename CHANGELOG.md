@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.30.4] - 2026-12-28
+
+### Added
+
+- Added today-first startup with background streaming relay catch-up (`STREAMING_GAP_THRESHOLD_DAYS = 3`, `inspectRelayGap`, `loadExistingRelay`, `streamCatchUpGap`, `deferLargeRelayGap`, `TokmeterCore.catchUpRelayGap`) so 3+ day offline gaps seal chronologically oldest-first in batches via `foldRawIntoDays` with serialized per-batch disk commits, accurate `stableThrough` tracking, `heldFrom` provider fault gating, abort handling on `/api/rescan` & `/api/update-pricing`, and refreshed `summary-cache.json` and `statuslineSignals`.
+- Exposed live `catchup` progress on `/api/ready`, `/api/diagnostics`, and `/api/bar-snapshot`, added a `Catching up <sealed>/<total>d…` footer badge in `TokmeterBar`, and wired popover-open / follow-up polling while catch-up is active.
+
+### Fixed
+
+- Eliminated `TokmeterBar`'s sustained ~25% idle CPU spin while the `MenuBarExtra` popover is closed by structurally gating the 5 remaining un-gated `.animation(.repeatForever)` sites (`ShimmerBar` in `SharedViews.swift` plus `cacheWalletButton`, `standardLivePill`, `warmingPill`, and `terminalCursor` in `HeroHeader.swift`) behind `ActiveBreathingOpacity` / `ActiveBreathingScale`, and replaced non-KVO `NSWindow.isVisible` observation in `PanelVisibility.swift` with `NSApplication.didResignActiveNotification` plus a cancellable 50ms deferred recheck on key/active resign.
+- Fixed Claude Code oversized assistant line recovery (`CACHE_VERSION` `41` → `42`) to parse depth-0 `message.id` and `message.model` inside `message:{...}` (accepting UUID/non-`msg_` ids and 0-token `<synthetic>` lines while ignoring nested `container.id`/`tool_use.id`), preventing oversized synthetic lines from blocking daily relay seals.
+- Fixed Antigravity model canonicalization (`ENUM_CACHE_VERSION` `2` → `3`) for bare `gemini-{pro,flash}-orchestrator` and codename display names (`Orchestrator (Carbon)`, `Gemini Helium (Orchestrator)`, `Gemini Carbon (Medium)`), prioritizing each row's own id/display and dropping conflicting shared placeholder enums from both `ids` and `displays`.
+- Added trailing effort-suffix (`-minimal`/`-low`/`-medium`/`-high`/`-xhigh`/`-tiered-*`/`-thinking`) pricing fallback in `PricingService` manifest, route, and fuzzy lookups while preserving exact effort rows and distinct tiers (`-fast`, `-lite`, `-mini`, `-nano`, `-pro`, `-flash`, `-batch`).
+
 ## [1.30.3] - 2026-12-27
 
 ### Fixed
