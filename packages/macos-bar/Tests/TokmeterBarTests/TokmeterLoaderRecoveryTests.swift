@@ -386,6 +386,10 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
 
     @MainActor
     func testLoaderTracksAndClearsCatchupProgress() async {
+        let originalDelay = TokmeterLoader.dailyRefreshFollowUpDelay
+        TokmeterLoader.dailyRefreshFollowUpDelay = 0.05
+        defer { TokmeterLoader.dailyRefreshFollowUpDelay = originalDelay }
+
         let quickJSON = """
         {
           "ready": true,
@@ -397,14 +401,15 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
           }
         }
         """
-        var catchupActive = true
+        var snapCount = 0
         SequenceURLProtocol.reset()
         SequenceURLProtocol.handler = { request, _ in
             if request.url?.path == "/api/quick" {
                 return (200, [:], Data(quickJSON.utf8), nil)
             }
             if request.url?.path == "/api/bar-snapshot" {
-                let body = catchupActive
+                snapCount += 1
+                let body = snapCount == 1
                     ? #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[],"catchup":{"active":true,"sealed":2,"total":5,"gapStart":"2026-12-22","through":"2026-12-26"}}"#
                     : #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[]}"#
                 return (200, [:], Data(body.utf8), nil)
@@ -421,9 +426,13 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
             loader.catchupProgress,
             CatchupProgress(active: true, sealed: 2, total: 5, gapStart: "2026-12-22", through: "2026-12-26")
         )
+        XCTAssertTrue(loader.shouldReloadOnPopoverOpen())
 
-        catchupActive = false
-        await loader.loadData()
+        // Follow-up poll clears catchupProgress even without WS events.
+        for _ in 0..<20 where loader.catchupProgress != nil {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(snapCount, 2)
         XCTAssertNil(loader.catchupProgress)
     }
 

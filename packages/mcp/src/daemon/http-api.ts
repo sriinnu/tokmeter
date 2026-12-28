@@ -145,6 +145,7 @@ let _httpCoreReady = false;
 let _hasCompletedLiveScan = false;
 let _rescanInFlight = false;
 let _catchupInFlight = false;
+let _catchupGeneration = 0;
 let _catchupProgress: RelayCatchupProgress | null = null;
 let _onCoreEvent: DaemonEventListener | null = null;
 let _lastCompletedLocalDate: string | null = null;
@@ -229,6 +230,33 @@ function freshness() {
     lastRefreshFailed: !!_lastRefreshFailure,
   };
 }
+function computeCachedStatuslineSignals(core: TokmeterCore): HttpCoreEntry["statuslineSignals"] {
+  try {
+    const sig =
+      typeof core.getStatuslineSignals === "function" ? core.getStatuslineSignals() : null;
+    const unpricedModelsCount =
+      typeof core.getScanMeta === "function" ? core.getScanMeta().unpricedModels.length : 0;
+    const dailyCostThreshold = loadConfig(core.getHomeDir?.() ?? homedir()).alerts
+      .dailyCostThreshold;
+    return {
+      paceMultiple: sig?.pace?.multiple ?? null,
+      subagentToday: sig?.subagentToday
+        ? {
+            cost: sig.subagentToday.cost,
+            tokens: sig.subagentToday.tokens ?? 0,
+            share: sig.subagentToday.share,
+            ...(sig.subagentToday.shareBasis ? { shareBasis: sig.subagentToday.shareBasis } : {}),
+            records: sig.subagentToday.records,
+          }
+        : { cost: 0, tokens: 0, share: 0, records: 0 },
+      unpricedModelsCount,
+      dailyCostThreshold,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
   const epoch = _apiEpoch;
   if (_closing) {
@@ -257,33 +285,7 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
       lastReaders = { kind, providers: delta(before, getReaderMetrics()) };
       const finishedAt = Date.now();
       const todayKey = localDateKey(finishedAt);
-      let cachedStatuslineSignals: HttpCoreEntry["statuslineSignals"];
-      try {
-        const sig =
-          typeof core.getStatuslineSignals === "function" ? core.getStatuslineSignals() : null;
-        const unpricedModelsCount =
-          typeof core.getScanMeta === "function" ? core.getScanMeta().unpricedModels.length : 0;
-        const dailyCostThreshold = loadConfig(core.getHomeDir?.() ?? homedir()).alerts
-          .dailyCostThreshold;
-        cachedStatuslineSignals = {
-          paceMultiple: sig?.pace?.multiple ?? null,
-          subagentToday: sig?.subagentToday
-            ? {
-                cost: sig.subagentToday.cost,
-                tokens: sig.subagentToday.tokens ?? 0,
-                share: sig.subagentToday.share,
-                ...(sig.subagentToday.shareBasis
-                  ? { shareBasis: sig.subagentToday.shareBasis }
-                  : {}),
-                records: sig.subagentToday.records,
-              }
-            : { cost: 0, tokens: 0, share: 0, records: 0 },
-          unpricedModelsCount,
-          dailyCostThreshold,
-        };
-      } catch {
-        cachedStatuslineSignals = undefined;
-      }
+      const cachedStatuslineSignals = computeCachedStatuslineSignals(core);
       const quickStats =
         typeof core.getStats === "function"
           ? { date: todayKey, stats: applyStatsFloor(core.getStats()) }
@@ -315,7 +317,12 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
       _lastCompletedLocalDate = todayKey;
       const pendingGap =
         typeof core.getPendingRelayGap === "function" ? core.getPendingRelayGap() : null;
-      if (pendingGap && !_catchupInFlight && typeof core.catchUpRelayGap === "function") {
+      if (
+        kind === "full" &&
+        pendingGap &&
+        !_catchupInFlight &&
+        typeof core.catchUpRelayGap === "function"
+      ) {
         startBackgroundCatchup(core, pendingGap, epoch);
       }
       return core;
@@ -334,6 +341,7 @@ function startBackgroundCatchup(
   gap: { missingDaysCount: number; gapStart: string; yesterday: string },
   epoch: number
 ): void {
+  const gen = ++_catchupGeneration;
   _catchupInFlight = true;
   _catchupProgress = {
     active: true,
@@ -347,9 +355,9 @@ function startBackgroundCatchup(
       try {
         await core.catchUpRelayGap({
           batchSize: 3,
-          shouldAbort: () => _closing || epoch !== _apiEpoch,
+          shouldAbort: () => _closing || epoch !== _apiEpoch || gen !== _catchupGeneration,
           onBatchSealed: (progress) => {
-            if (_closing || epoch !== _apiEpoch) return;
+            if (_closing || epoch !== _apiEpoch || gen !== _catchupGeneration) return;
             _catchupProgress = progress;
             if (_httpCore && _httpCore.core === core) {
               _httpCore.daily = readDailyFloored(core, true);
@@ -359,20 +367,22 @@ function startBackgroundCatchup(
                   stats: applyStatsFloor(core.getStats()),
                 };
               }
+              _httpCore.statuslineSignals = computeCachedStatuslineSignals(core);
               _httpCore.barSnapshotCache = undefined;
             }
             emitCoreEvent("refresh_completed", Date.now());
           },
         });
       } catch (err) {
-        if (!_closing && epoch === _apiEpoch) {
+        if (!_closing && epoch === _apiEpoch && gen === _catchupGeneration) {
           console.error("Background relay catch-up failed:", toErrorMessage(err));
         }
       } finally {
-        if (epoch === _apiEpoch) {
+        if (epoch === _apiEpoch && gen === _catchupGeneration) {
           _catchupInFlight = false;
           _catchupProgress = null;
           if (!_closing && _httpCore && _httpCore.core === core) {
+            _httpCore.statuslineSignals = computeCachedStatuslineSignals(core);
             _httpCore.barSnapshotCache = undefined;
             emitCoreEvent("refresh_completed", Date.now());
           }
@@ -532,6 +542,7 @@ export async function closeHttpApi(): Promise<void> {
   _lastRefreshFailure = null;
   _rescanInFlight = false;
   _catchupInFlight = false;
+  _catchupGeneration = 0;
   _catchupProgress = null;
   const server = httpServer;
   httpServer = null;
@@ -1024,6 +1035,9 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
       if (req.method === "POST") {
         if (pathname === "/api/update-pricing") {
           try {
+            _catchupGeneration += 1;
+            _catchupInFlight = false;
+            _catchupProgress = null;
             await refreshKoshaRegistry();
             await rescanHttpCore();
             json(res, { ok: true });
@@ -1071,6 +1085,9 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               const force =
                 qi >= 0 && new URLSearchParams(url.slice(qi + 1)).get("force") === "true";
               const epoch = _apiEpoch;
+              _catchupGeneration += 1;
+              _catchupInFlight = false;
+              _catchupProgress = null;
               _rescanInFlight = true;
               void trackBackgroundTask(
                 core

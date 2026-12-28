@@ -130,6 +130,73 @@ function oversizedRole(line: OversizedLine): string | undefined {
   return inTail ?? /"type":"(assistant|user|system|summary)"/.exec(line.head)?.[1];
 }
 
+function readJsonString(text: string, startQuote: number): { value: string; next: number } | null {
+  if (text[startQuote] !== '"') return null;
+  let i = startQuote + 1;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === '"') {
+      try {
+        return { value: JSON.parse(text.slice(startQuote, i + 1)) as string, next: i + 1 };
+      } catch {
+        return null;
+      }
+    }
+    i++;
+  }
+  return null;
+}
+
+/**
+ * Scan only top-level (`depth === 0`) `"id"` and `"model"` string fields inside
+ * `"message":{...}` in an oversized line's head slice, skipping nested objects
+ * like `"container":{"id":"cntr_..."}` or `"content":[{"id":"toolu_..."}]`.
+ */
+function topLevelMessageFields(head: string): { id?: string; model?: string } {
+  const msgAt = head.indexOf('"message":{');
+  if (msgAt < 0) return {};
+  const out: { id?: string; model?: string } = {};
+  let depth = 0;
+  let i = msgAt + '"message":{'.length;
+  while (i < head.length) {
+    const c = head[i];
+    if (c === '"') {
+      const parsed = readJsonString(head, i);
+      if (!parsed) break;
+      i = parsed.next;
+      if (depth === 0) {
+        let j = i;
+        while (j < head.length && (head[j] === " " || head[j] === "\t")) j++;
+        if (head[j] === ":") {
+          j++;
+          while (j < head.length && (head[j] === " " || head[j] === "\t")) j++;
+          if (head[j] === '"') {
+            const val = readJsonString(head, j);
+            if (!val) break;
+            if (parsed.value === "id" && out.id === undefined) out.id = val.value;
+            else if (parsed.value === "model" && out.model === undefined) out.model = val.value;
+            i = val.next;
+          } else {
+            i = j;
+          }
+        }
+      }
+      continue;
+    }
+    if (c === "{" || c === "[") depth++;
+    else if (c === "}" || c === "]") {
+      depth--;
+      if (depth < 0) break;
+    }
+    i++;
+  }
+  return out;
+}
+
 function recoverOversizedAssistant(line: OversizedLine): ClaudeMessage | null {
   const { head, tail } = line;
   if (oversizedRole(line) !== "assistant") return null;
@@ -140,16 +207,32 @@ function recoverOversizedAssistant(line: OversizedLine): ClaudeMessage | null {
   // Claude Code's own key order puts usage after the content (tail); other
   // writers may put it first (head). Prefer the tail, fall back to the head.
   const usageJson = usageIn(tail, true) ?? usageIn(head, false);
-  const id =
-    /"id":"(msg_[A-Za-z0-9_-]+)"/.exec(head)?.[1] ?? /"id":"(msg_[A-Za-z0-9_-]+)"/.exec(tail)?.[1];
-  const model =
-    /"model":"([^"]{1,200})"/.exec(head)?.[1] ?? /"model":"([^"]{1,200})"/.exec(tail)?.[1];
   const stamps = [...tail.matchAll(/"timestamp":"([^"]{1,64})"/g)];
   const timestamp = stamps.at(-1)?.[1] ?? /"timestamp":"([^"]{1,64})"/.exec(head)?.[1];
-  if (!usageJson || !id || !timestamp) return null;
+  if (!usageJson || !timestamp) return null;
   try {
     const usage = JSON.parse(usageJson) as NonNullable<ClaudeMessage["message"]>["usage"];
-    return { type: "assistant", timestamp, message: { id, model, usage, content: [] } };
+    const msgFields = topLevelMessageFields(head);
+    const id =
+      (msgFields.id && msgFields.id.length > 0 ? msgFields.id : undefined) ??
+      /"id":"(msg_[A-Za-z0-9_-]+)"/.exec(head)?.[1] ??
+      /"id":"(msg_[A-Za-z0-9_-]+)"/.exec(tail)?.[1];
+    const model =
+      msgFields.model ??
+      /"model":"([^"]{1,200})"/.exec(head)?.[1] ??
+      /"model":"([^"]{1,200})"/.exec(tail)?.[1];
+    const hasUsageTokens =
+      (usage?.input_tokens ?? 0) +
+        (usage?.output_tokens ?? 0) +
+        (usage?.cache_read_input_tokens ?? 0) +
+        (usage?.cache_creation_input_tokens ?? 0) >
+      0;
+    if (!id && hasUsageTokens) return null;
+    return {
+      type: "assistant",
+      timestamp,
+      message: { ...(id ? { id } : {}), model, usage, content: [] },
+    };
   } catch {
     return null;
   }

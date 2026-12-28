@@ -5,16 +5,21 @@
 // keeps the pricing service out of the picture (stubbed). We seed the relay by
 // writing day files directly, then assert refreshFromRelay's branch behavior.
 
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { aggregateRecordsByDay } from "./aggregates.js";
 import { listDaysOnDisk, loadAggregates, writeDayFile } from "./aggregates-store.js";
 import { DEFAULT_CONFIG, saveConfig } from "./config-service.js";
 import { localDateKey, yesterdayDateKey } from "./date-utils.js";
 import type { PricingService } from "./pricing.js";
-import { inspectRelayGap, refreshFromRelay, STREAMING_GAP_THRESHOLD_DAYS } from "./relay-loader.js";
+import {
+  inspectRelayGap,
+  refreshFromRelay,
+  STREAMING_GAP_THRESHOLD_DAYS,
+  streamCatchUpGap,
+} from "./relay-loader.js";
 import type { ScanContext } from "./scan-pipeline.js";
 import { TokmeterCore } from "./tokmeter-core.js";
 import type { TokenRecord } from "./types.js";
@@ -397,7 +402,7 @@ describe("streaming multi-day relay catch-up and deferred today-first cold start
     rmSync(home, { recursive: true, force: true });
   });
 
-  test("inspectRelayGap reports null when current and exact missingDaysCount when behind", () => {
+  test("inspectRelayGap reports null when current and exact missingDaysCount when behind or retrying", () => {
     seedDay(home, REF - DAY, 1.0);
     expect(inspectRelayGap(home, REF)).toBeNull();
 
@@ -415,6 +420,34 @@ describe("streaming multi-day relay catch-up and deferred today-first cold start
       expect(STREAMING_GAP_THRESHOLD_DAYS).toBe(3);
     } finally {
       rmSync(home2, { recursive: true, force: true });
+    }
+
+    // Old single retry day followed by already-sealed days counts only 1 missing day.
+    const home3 = mkdtempSync(join(tmpdir(), "tokmeter-catchup-retry-"));
+    try {
+      for (const d of [
+        "2026-06-07",
+        "2026-06-08",
+        "2026-06-09",
+        "2026-06-10",
+        "2026-06-11",
+        "2026-06-12",
+        "2026-06-13",
+        "2026-06-14",
+      ]) {
+        seedDay(home3, Date.parse(`${d}T12:00:00`), 1.0);
+      }
+      const gap = inspectRelayGap(home3, REF, {
+        issues: new Map([["2026-06-06", "blocked"]]),
+      });
+      expect(gap).toMatchObject({
+        maxOnDisk: "2026-06-14",
+        gapStart: "2026-06-06",
+        retry: ["2026-06-06"],
+        missingDaysCount: 1,
+      });
+    } finally {
+      rmSync(home3, { recursive: true, force: true });
     }
   });
 
@@ -439,9 +472,10 @@ describe("streaming multi-day relay catch-up and deferred today-first cold start
       },
     });
     expect(state.historySource).toBe("extended");
+    // Exact multiple of batchSize still sends active: false on the final batch.
     expect(batches).toEqual([
       { sealed: 2, total: 5, active: true, dates: ["2026-06-10", "2026-06-11"] },
-      { sealed: 4, total: 5, active: true, dates: ["2026-06-12", "2026-06-13"] },
+      { sealed: 4, total: 5, active: false, dates: ["2026-06-12", "2026-06-13"] },
     ]);
     for (const d of ["2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13"]) {
       expect(state.aggregates.has(d)).toBe(true);
@@ -497,6 +531,7 @@ describe("streaming multi-day relay catch-up and deferred today-first cold start
     expect(pending).not.toBeNull();
     expect(pending?.maxOnDisk).toBe(oldDate);
     expect(pending?.missingDaysCount).toBe(5);
+    expect(core.getScanMeta().stableThrough).toBe(oldDate);
     // Deferred days are not yet in the core's aggregates during Phase 1.
     const before = new Set(core.getDailyAggregates().map((d) => d.date));
     expect(before.has(oldDate)).toBe(true);
@@ -506,7 +541,34 @@ describe("streaming multi-day relay catch-up and deferred today-first cold start
     expect(progress?.sealed).toBe(5);
     expect(progress?.active).toBe(false);
     expect(core.getPendingRelayGap()).toBeNull();
+    expect(core.getScanMeta().stableThrough).toBe(gapDates[gapDates.length - 1]);
     const after = new Set(core.getDailyAggregates().map((d) => d.date));
     for (const d of gapDates) expect(after.has(d)).toBe(true);
+  });
+
+  test("abort during commitBatch stops cleanly without emitting active:false or marking yesterday empty", async () => {
+    seedDay(home, Date.parse("2026-06-09T12:00:00"), 1.0);
+    writeCodexFixture(home, "2026-06-10", [100]);
+    writeCodexFixture(home, "2026-06-11", [200]);
+    writeCodexFixture(home, "2026-06-12", [300]);
+
+    let aborted = false;
+    const onBatch = vi.fn();
+    const gap = inspectRelayGap(home, REF)!;
+    const warnings: ScanWarning[] = [];
+    const result = await streamCatchUpGap(ctxFor(home), REF, gap, warnings, new Map(), {
+      batchSize: 3,
+      shouldAbort: () => aborted,
+      commitBatch: async () => {
+        aborted = true;
+        return [];
+      },
+      onBatchSealed: onBatch,
+    });
+    expect(result.aborted).toBe(true);
+    expect(onBatch).not.toHaveBeenCalled();
+    expect(
+      existsSync(join(home, ".cache", "tokmeter", "relay-state", "2026-06-14.state.json"))
+    ).toBe(false);
   });
 });

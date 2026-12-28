@@ -288,6 +288,18 @@ export class TokmeterCore {
       : null;
   }
 
+  private computeStableThrough(
+    referenceTimestamp: number,
+    activeGap: RelayGapInfo | null
+  ): string | null {
+    if (activeGap === null) return yesterdayDateKey(referenceTimestamp);
+    const beforeGap = yesterdayDateKey(new Date(`${activeGap.gapStart}T12:00:00`).getTime());
+    for (const date of this.aggregates.keys()) {
+      if (date <= beforeGap) return beforeGap;
+    }
+    return null;
+  }
+
   /**
    * Stream any deferred multi-day relay gap into disk aggregates in small
    * batches without holding `runSerialized` during the file-by-file fold, so
@@ -315,31 +327,90 @@ export class TokmeterCore {
       {
         batchSize: opts?.batchSize ?? 3,
         shouldAbort: opts?.shouldAbort,
-        onBatchSealed: async (progress, sealedDays) => {
-          await this.runSerialized(async () => {
-            const todayKey = localDateKey();
-            for (const day of sealedDays) {
-              if (day.date < todayKey && !this.aggregates.has(day.date)) {
+        commitBatch: async (chunk) =>
+          this.runSerialized(async () => {
+            if (opts?.shouldAbort?.()) return [];
+            const now = Date.now();
+            const todayKey = localDateKey(now);
+            const committed: DailyAggregate[] = [];
+            for (const day of chunk) {
+              if (day.date >= todayKey) continue;
+              if (this.aggregates.has(day.date)) continue;
+              if (dayFileMtime(this.homeDir, day.date) !== null) {
+                try {
+                  const onDisk = readDayFile(this.homeDir, day.date);
+                  if (onDisk) this.aggregates.set(day.date, onDisk);
+                } catch {
+                  /* keep quarantined file untouched */
+                }
+                continue;
+              }
+              try {
+                changeDay(this.homeDir, day.date, null, day);
                 this.aggregates.set(day.date, day);
+                committed.push(day);
+              } catch (error) {
+                markRelay(this.homeDir, day.date, "failed");
+                catchupWarnings.push({
+                  scope: "cache",
+                  message: `Failed to persist day ${day.date} to relay: ${toErrorMessage(error)}`,
+                });
               }
             }
-            this.scanMeta = { ...this.scanMeta, historySource: "extended" };
-          });
+            const remaining = inspectRelayGap(this.homeDir, now, {
+              aggregates: this.aggregates,
+            });
+            this.pendingRelayGap = remaining;
+            this.scanMeta = {
+              ...this.scanMeta,
+              historySource: "extended",
+              stableThrough: this.computeStableThrough(now, remaining),
+            };
+            return committed;
+          }),
+        onBatchSealed: async (progress) => {
           await opts?.onBatchSealed?.(progress);
         },
       }
     );
-    if (catchupWarnings.length > 0) {
-      await this.runSerialized(async () => {
+    await this.runSerialized(async () => {
+      const seen = new Set(
+        this.scanMeta.warnings.map((w) => `${w.scope}:${w.provider ?? ""}:${w.message}`)
+      );
+      const mergedWarnings = [...this.scanMeta.warnings];
+      for (const w of catchupWarnings) {
+        const key = `${w.scope}:${w.provider ?? ""}:${w.message}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          mergedWarnings.push(w);
+        }
+      }
+      if (!result.aborted) {
+        const now = Date.now();
+        const remaining = inspectRelayGap(this.homeDir, now, {
+          aggregates: this.aggregates,
+        });
+        // Clear pendingRelayGap even if some days stayed blocked or aged out so
+        // routine 12s refreshToday ticks never re-run a full-corpus catch-up.
+        // Next full scan / restart / rescan re-inspects the remaining gap, and
+        // stableThrough stays pinned before it.
+        this.pendingRelayGap = null;
         this.scanMeta = {
           ...this.scanMeta,
-          warnings: [...this.scanMeta.warnings, ...catchupWarnings],
+          warnings: mergedWarnings,
+          stableThrough: this.computeStableThrough(now, remaining),
         };
-      });
-    }
-    if (!result.aborted) {
-      this.pendingRelayGap = null;
-    }
+        const cacheWarns = saveSummaryCache(this.homeDir, this.getSummary());
+        if (cacheWarns.length > 0) {
+          this.scanMeta = {
+            ...this.scanMeta,
+            warnings: [...this.scanMeta.warnings, ...cacheWarns],
+          };
+        }
+      } else if (catchupWarnings.length > 0) {
+        this.scanMeta = { ...this.scanMeta, warnings: mergedWarnings };
+      }
+    });
     return result.progress;
   }
 
@@ -349,7 +420,6 @@ export class TokmeterCore {
     const referenceTimestamp = Date.now();
     const historyWarnings: ScanWarning[] = [];
     const todayWarnings: ScanWarning[] = [];
-    const stableThrough = yesterdayDateKey(referenceTimestamp);
     const isTodayOnlyScan =
       options?.today === true &&
       !options?.since &&
@@ -538,8 +608,14 @@ export class TokmeterCore {
       if (this.skipPricing) markPricingSkipped(returned);
     }
 
+    const activeGap = isTodayOnlyScan
+      ? null
+      : (this.pendingRelayGap ??
+        inspectRelayGap(this.homeDir, referenceTimestamp, { aggregates: this.aggregates }));
     this.scanMeta = {
-      stableThrough: isTodayOnlyScan ? null : stableThrough,
+      stableThrough: isTodayOnlyScan
+        ? null
+        : this.computeStableThrough(referenceTimestamp, activeGap),
       historySource: isTodayOnlyScan ? "none" : historySource,
       todayState: resolveTodayState(returned, todayWarnings, isTodayOnlyScan),
       lastScanAt: Date.now(),
@@ -1235,8 +1311,11 @@ export class TokmeterCore {
       const warnings: ScanWarning[] = [];
       const relay = await rebuildRecentWindow(this.ctx(), now, warnings, windowDays, force);
       this.aggregates = relay.aggregates;
+      const remaining = inspectRelayGap(this.homeDir, now, { aggregates: this.aggregates });
+      this.pendingRelayGap = remaining;
       this.scanMeta = {
         ...this.scanMeta,
+        stableThrough: this.computeStableThrough(now, remaining),
         lastScanAt: Date.now(),
         // The rebuild emits history AND provider warnings — replace both kinds
         // rather than stacking a fresh copy per rescan.

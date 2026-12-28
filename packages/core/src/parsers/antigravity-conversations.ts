@@ -368,7 +368,7 @@ export async function decodeDb(dbPath: string): Promise<DecodedDb> {
 // and its -wal sidecar. A persisted per-home enumNamesCache avoids decoding
 // unchanged historical DBs across daemon restarts simply to build the enum -> model map.
 const MAX_DECODED_CACHE_ENTRIES = 256;
-const ENUM_CACHE_VERSION = 2;
+const ENUM_CACHE_VERSION = 3;
 const ENUM_CACHE_STAT_CONCURRENCY = 32;
 const DECODE_CONCURRENCY = 16;
 const MAX_ENUM_CACHE_BYTES = 10 * 1024 * 1024;
@@ -504,12 +504,24 @@ function recordEnumMappingsToCache(
   decoded: DecodedDb
 ): void {
   const ids = new Map<string, string>();
+  const ambiguous = new Set<string>();
   const displays = new Map<string, string>();
   for (const g of decoded.gens) {
     if (!g.modelEnum) continue;
     const canonical = canonicalEnumId(g.modelId, g.display);
-    if (canonical && !ids.has(g.modelEnum)) ids.set(g.modelEnum, canonical);
-    if (g.display && !displays.has(g.modelEnum)) displays.set(g.modelEnum, g.display);
+    if (canonical && !ambiguous.has(g.modelEnum)) {
+      const existing = ids.get(g.modelEnum);
+      if (existing && existing !== canonical) {
+        ids.delete(g.modelEnum);
+        displays.delete(g.modelEnum);
+        ambiguous.add(g.modelEnum);
+      } else {
+        ids.set(g.modelEnum, canonical);
+      }
+    }
+    if (g.display && !ambiguous.has(g.modelEnum) && !displays.has(g.modelEnum)) {
+      displays.set(g.modelEnum, g.display);
+    }
   }
   cache.set(dbPath, { key, ids, displays });
   dirtyEnumHomes.add(resolve(homeDir));
@@ -530,6 +542,7 @@ export async function readEnumNamesOnly(dbPath: string): Promise<{
     const liveWal = walBytes(before) > 0;
     const db = await openConversationDb(dbPath, liveWal);
     const ids = new Map<string, string>();
+    const ambiguous = new Set<string>();
     const displays = new Map<string, string>();
     try {
       await visitRows<{ data: unknown }>(db, "SELECT data FROM gen_metadata ORDER BY idx", (r) => {
@@ -548,8 +561,19 @@ export async function readEnumNamesOnly(dbPath: string): Promise<{
         const modelId = text(one(g, 19));
         const display = text(one(g, 21));
         const canonical = canonicalEnumId(modelId, display);
-        if (canonical && !ids.has(modelEnum)) ids.set(modelEnum, canonical);
-        if (display && !displays.has(modelEnum)) displays.set(modelEnum, display);
+        if (canonical && !ambiguous.has(modelEnum)) {
+          const existing = ids.get(modelEnum);
+          if (existing && existing !== canonical) {
+            ids.delete(modelEnum);
+            displays.delete(modelEnum);
+            ambiguous.add(modelEnum);
+          } else {
+            ids.set(modelEnum, canonical);
+          }
+        }
+        if (display && !ambiguous.has(modelEnum) && !displays.has(modelEnum)) {
+          displays.set(modelEnum, display);
+        }
       });
     } finally {
       db.close();
@@ -607,15 +631,16 @@ function slugFromDisplay(display: string): string {
   return slug.startsWith("claude-") ? slug.replace(/(\d+)\.(\d+)/g, "$1-$2") : slug;
 }
 
-const INTERNAL_ROUTING_ID_RE = /(?:-default|-worker-agy)$/i;
+const INTERNAL_ROUTING_ID_RE = /(?:-default|-worker-agy|^gemini-(?:pro|flash)-orchestrator)$/i;
 const ORCHESTRATOR_CODENAME_RE =
   /^gemini-(?:pro|flash)-orchestrator-(hydrogen|helium|neon|argon|carbon)$/i;
+const DISPLAY_ORCHESTRATOR_CODENAME_RE =
+  /^orchestrator\s*\(\s*(hydrogen|helium|neon|argon|carbon)\s*\)$/i;
+const DISPLAY_GEMINI_CODENAME_RE =
+  /^gemini(?:\s+4)?\s+(hydrogen|helium|neon|argon|carbon)(?:\s*\([^)]*\))?$/i;
 const EFFORT_TIER_SUFFIX_RE =
   /(?:-tiered-(?:minimal|low|medium|high|xhigh)|-(?:minimal|low|medium|high|xhigh)|-thinking)$/i;
 const VENDOR_DISPLAY_RE = /^(?:gemini\s+\d|gemini\s+(?:pro|flash)|claude\s+|gpt-\d)/i;
-
-const isRealId = (id: string) =>
-  id !== "" && !INTERNAL_ROUTING_ID_RE.test(id) && !ORCHESTRATOR_CODENAME_RE.test(id);
 
 function stripEffortSuffixes(modelId: string): string {
   let stripped = modelId;
@@ -623,6 +648,20 @@ function stripEffortSuffixes(modelId: string): string {
     stripped = stripped.replace(EFFORT_TIER_SUFFIX_RE, "");
   }
   return stripped;
+}
+
+function canonicalModelFromDisplay(display: string): string {
+  const trimmed = display.trim();
+  if (!trimmed) return "";
+  const orchMatch = DISPLAY_ORCHESTRATOR_CODENAME_RE.exec(trimmed);
+  if (orchMatch) {
+    return `gemini-4-${orchMatch[1]!.toLowerCase()}`;
+  }
+  const codenameMatch = DISPLAY_GEMINI_CODENAME_RE.exec(trimmed);
+  if (codenameMatch) {
+    return `gemini-4-${codenameMatch[1]!.toLowerCase()}`;
+  }
+  return VENDOR_DISPLAY_RE.test(trimmed) ? slugFromDisplay(trimmed) : "";
 }
 
 /**
@@ -637,8 +676,8 @@ export function canonicalizeAntigravityModel(modelId: string, display: string): 
   if (orchMatch) {
     return `gemini-4-${orchMatch[1]!.toLowerCase()}`;
   }
-  if (!modelId || INTERNAL_ROUTING_ID_RE.test(modelId)) {
-    return display && VENDOR_DISPLAY_RE.test(display) ? slugFromDisplay(display) : "";
+  if (!stripped || INTERNAL_ROUTING_ID_RE.test(stripped)) {
+    return canonicalModelFromDisplay(display);
   }
   return stripped;
 }
@@ -682,6 +721,7 @@ async function modelNames(homeDir: string, reader?: ConversationReader): Promise
   });
 
   const names: ModelNames = { ids: new Map(), displays: new Map() };
+  const ambiguousIds = new Set<string>();
   for (let i = 0; i < dbs.length; i++) {
     const dbPath = dbs[i]!;
     const key = states[i];
@@ -705,10 +745,21 @@ async function modelNames(homeDir: string, reader?: ConversationReader): Promise
       }
     }
     if (!mapping) continue;
-    for (const [k, v] of mapping.ids) if (!names.ids.has(k)) names.ids.set(k, v);
+    for (const [k, v] of mapping.ids) {
+      if (ambiguousIds.has(k)) continue;
+      const existing = names.ids.get(k);
+      if (!existing) {
+        names.ids.set(k, v);
+      } else if (existing !== v) {
+        names.ids.delete(k);
+        names.displays.delete(k);
+        ambiguousIds.add(k);
+      }
+    }
     for (const [k, v] of mapping.displays) {
+      if (ambiguousIds.has(k)) continue;
       const existing = names.displays.get(k);
-      if (!existing || (!VENDOR_DISPLAY_RE.test(existing) && VENDOR_DISPLAY_RE.test(v))) {
+      if (!existing || (!canonicalModelFromDisplay(existing) && canonicalModelFromDisplay(v))) {
         names.displays.set(k, v);
       }
     }
@@ -719,20 +770,21 @@ async function modelNames(homeDir: string, reader?: ConversationReader): Promise
 }
 
 /**
- * The row's own canonicalized id, then the Canonical id its enum has elsewhere
- * (so a row can't come out as "claude-sonnet-4.6" beside "claude-sonnet-4-6"),
- * then a display name (own, then its enum's), then the raw alias.
+ * The row's own canonicalized id/display first (preventing shared placeholder
+ * enums from cross-poisoning), then the unambiguous canonical id its enum has
+ * elsewhere, then a display name (own, then its enum's), then the raw alias.
  */
 function modelOf(g: Generation, names: ModelNames): string {
-  if (ORCHESTRATOR_CODENAME_RE.test(g.modelId) || isRealId(g.modelId)) {
-    return canonicalizeAntigravityModel(g.modelId, g.display);
-  }
+  const own = canonicalizeAntigravityModel(g.modelId, g.display);
+  if (own) return own;
   const byEnum = g.modelEnum ? names.ids.get(g.modelEnum) : undefined;
   if (byEnum) return canonicalizeAntigravityModel(byEnum, g.display) || byEnum;
   const display = g.display || (g.modelEnum ? names.displays.get(g.modelEnum) : undefined);
   if (display) {
-    if (g.modelId && INTERNAL_ROUTING_ID_RE.test(g.modelId)) {
-      return VENDOR_DISPLAY_RE.test(display) ? slugFromDisplay(display) : g.modelId;
+    const fromDisplay = canonicalModelFromDisplay(display);
+    if (fromDisplay) return fromDisplay;
+    if (g.modelId && INTERNAL_ROUTING_ID_RE.test(stripEffortSuffixes(g.modelId))) {
+      return g.modelId;
     }
     return slugFromDisplay(display);
   }
@@ -909,7 +961,7 @@ async function scanWithReader(
     }
     const decoded = item.decoded!;
     const needsEnumNames = decoded.gens.some(
-      (g) => !isRealId(g.modelId) && !ORCHESTRATOR_CODENAME_RE.test(g.modelId)
+      (g) => !canonicalizeAntigravityModel(g.modelId, g.display)
     );
     if (needsEnumNames) names ??= await modelNames(homeDir, reader);
     const { records, undated } = recordsOf(

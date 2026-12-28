@@ -257,8 +257,15 @@ function cacheHomeKey(homeDir?: string): string {
  * 40 — first-class Ribhu parser (`~/.ribhu/usage` zero-config, legacy
  *      `customSources` dedup) plus `cost_basis` (`local_no_provider_charge`,
  *      `provider_reported`) and `input_reported`/`output_reported` provenance.
+ * 41 — Claude Code 2.1.355+ background `<sessionId>/precompact.json`
+ *      compaction usage (`kind: "compaction"` with `threadKey`).
+ * 42 — Claude oversized assistant recovery parses depth-0 `message.id` (UUID /
+ *      non-`msg_` ids) & `message.model` and allows 0-token lines; Antigravity
+ *      canonicalizes bare `gemini-{pro,flash}-orchestrator` and codename
+ *      displays (`Orchestrator (Carbon)`, `Gemini Helium (Orchestrator)`)
+ *      without shared placeholder enum cross-poisoning.
  */
-export const CACHE_VERSION = 41;
+export const CACHE_VERSION = 42;
 // Invalidate today's estimates without discarding parsed records or reopening sealed days.
 const PRICING_VERSION = 1;
 
