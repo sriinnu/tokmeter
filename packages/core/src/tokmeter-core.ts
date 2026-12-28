@@ -86,8 +86,13 @@ import {
 } from "./pricing-enrichment.js";
 import {
   backfillProviderIntoRelay,
+  inspectRelayGap,
+  loadExistingRelay,
+  type RelayGapInfo,
   rebuildRecentWindow,
   refreshFromRelay,
+  STREAMING_GAP_THRESHOLD_DAYS,
+  streamCatchUpGap,
 } from "./relay-loader.js";
 import {
   resolveTodayState,
@@ -106,6 +111,7 @@ import type {
   ModelSummary,
   ProjectSummary,
   ProviderId,
+  RelayCatchupProgress,
   ScanMeta,
   ScanOptions,
   ScanWarning,
@@ -165,6 +171,7 @@ export class TokmeterCore {
   private scanChain: Promise<unknown> = Promise.resolve();
   private hasCompletedLiveScan = false;
   private hydratedOnly = false;
+  private pendingRelayGap: RelayGapInfo | null = null;
 
   constructor(config?: TokmeterConfig) {
     this.homeDir = config?.homeDir || homedir();
@@ -275,6 +282,67 @@ export class TokmeterCore {
     return this.runSerialized(() => this.scanUnlocked(options));
   }
 
+  getPendingRelayGap(): RelayGapInfo | null {
+    return this.pendingRelayGap
+      ? { ...this.pendingRelayGap, retry: [...this.pendingRelayGap.retry] }
+      : null;
+  }
+
+  /**
+   * Stream any deferred multi-day relay gap into disk aggregates in small
+   * batches without holding `runSerialized` during the file-by-file fold, so
+   * `refreshToday()` keeps updating today's live numbers uninterrupted.
+   */
+  async catchUpRelayGap(opts?: {
+    batchSize?: number;
+    shouldAbort?: () => boolean;
+    onBatchSealed?: (progress: RelayCatchupProgress) => Promise<void> | void;
+  }): Promise<RelayCatchupProgress | null> {
+    const referenceTimestamp = Date.now();
+    const gap = this.pendingRelayGap ?? inspectRelayGap(this.homeDir, referenceTimestamp);
+    if (!gap) {
+      this.pendingRelayGap = null;
+      return null;
+    }
+    const catchupWarnings: ScanWarning[] = [];
+    const stagedAggregates = new Map<string, DailyAggregate>();
+    const result = await streamCatchUpGap(
+      this.ctx(),
+      referenceTimestamp,
+      gap,
+      catchupWarnings,
+      stagedAggregates,
+      {
+        batchSize: opts?.batchSize ?? 3,
+        shouldAbort: opts?.shouldAbort,
+        onBatchSealed: async (progress, sealedDays) => {
+          await this.runSerialized(async () => {
+            const todayKey = localDateKey();
+            for (const day of sealedDays) {
+              if (day.date < todayKey && !this.aggregates.has(day.date)) {
+                this.aggregates.set(day.date, day);
+              }
+            }
+            this.scanMeta = { ...this.scanMeta, historySource: "extended" };
+          });
+          await opts?.onBatchSealed?.(progress);
+        },
+      }
+    );
+    if (catchupWarnings.length > 0) {
+      await this.runSerialized(async () => {
+        this.scanMeta = {
+          ...this.scanMeta,
+          warnings: [...this.scanMeta.warnings, ...catchupWarnings],
+        };
+      });
+    }
+    if (!result.aborted) {
+      this.pendingRelayGap = null;
+    }
+    return result.progress;
+  }
+
   private async scanUnlocked(options?: ScanOptions): Promise<TokenRecord[]> {
     this.reloadAliases();
     await preloadRecordCache(this.homeDir);
@@ -319,14 +387,26 @@ export class TokmeterCore {
     let historySource: ScanMeta["historySource"] = "snapshot";
     if (!isTodayOnlyScan) {
       await this.consumePendingRestores(referenceTimestamp, historyWarnings);
-      const relay = await refreshFromRelay(
-        this.ctx(),
-        referenceTimestamp,
-        historyWarnings,
-        Boolean(options?.rescanHistory)
-      );
-      this.aggregates = relay.aggregates;
-      historySource = relay.historySource;
+      const deferredGap =
+        options?.deferLargeRelayGap && !options.rescanHistory
+          ? inspectRelayGap(this.homeDir, referenceTimestamp)
+          : null;
+      if (deferredGap && deferredGap.missingDaysCount >= STREAMING_GAP_THRESHOLD_DAYS) {
+        const loaded = loadExistingRelay(this.homeDir, historyWarnings);
+        this.aggregates = loaded.aggregates;
+        historySource = loaded.historySource;
+        this.pendingRelayGap = deferredGap;
+      } else {
+        const relay = await refreshFromRelay(
+          this.ctx(),
+          referenceTimestamp,
+          historyWarnings,
+          Boolean(options?.rescanHistory)
+        );
+        this.aggregates = relay.aggregates;
+        historySource = relay.historySource;
+        this.pendingRelayGap = null;
+      }
     }
 
     const scannedToday = await scanTodayRecordsWithStragglers(

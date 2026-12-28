@@ -250,6 +250,12 @@ export {
   renderReceiptText,
 } from "./receipt.js";
 export { relayIssues } from "./relay-integrity.js";
+export {
+  inspectRelayGap,
+  type RelayCatchupOptions,
+  type RelayGapInfo,
+  STREAMING_GAP_THRESHOLD_DAYS,
+} from "./relay-loader.js";
 export { UnsafeArchiveError } from "./restore-guard.js";
 export * from "./session-health.js";
 export { computeStatbarSignals } from "./signals.js";
@@ -296,6 +302,7 @@ export type {
   ProjectSummary,
   ProviderId,
   ProviderSummary,
+  RelayCatchupProgress,
   RestoreResult,
   ScanMeta,
   ScanOptions,

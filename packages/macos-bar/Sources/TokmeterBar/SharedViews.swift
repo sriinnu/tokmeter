@@ -15,12 +15,11 @@ struct ShimmerBar: View {
     let breathToggle: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shimmering = false
 
     private var shouldAnimate: Bool { breathToggle && !reduceMotion }
 
     var body: some View {
-        RoundedRectangle(cornerRadius: height / 3)
+        let bar = RoundedRectangle(cornerRadius: height / 3)
             .fill(
                 LinearGradient(
                     colors: [
@@ -33,20 +32,47 @@ struct ShimmerBar: View {
                 )
             )
             .frame(width: width, height: height)
-            .opacity(shouldAnimate ? (shimmering ? 0.7 : 0.3) : 0.45)
-            .animation(
-                shouldAnimate ? .easeInOut(duration: 1.5).repeatForever(autoreverses: true) : nil,
-                value: shimmering
-            )
-            .onChange(of: shouldAnimate, initial: true) { _, animate in
-                if animate {
-                    shimmering = true
-                } else {
-                    var t = Transaction()
-                    t.disablesAnimations = true
-                    withTransaction(t) { shimmering = false }
-                }
-            }
+        if shouldAnimate {
+            bar
+                .modifier(ActiveBreathingOpacity(minOpacity: 0.3, maxOpacity: 0.7, duration: 1.5))
+                .id(true)
+        } else {
+            bar
+                .opacity(0.45)
+                .id(false)
+        }
+    }
+}
+
+/// Structurally mounts a repeating opacity pulse ONLY while active; tearing
+/// down the view destroys SwiftUI's AnimatorState immediately instead of
+/// leaving RepeatAnimation ticking on an ordered-out MenuBarExtra window.
+struct ActiveBreathingOpacity: ViewModifier {
+    let minOpacity: Double
+    let maxOpacity: Double
+    let duration: Double
+    @State private var high = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(high ? maxOpacity : minOpacity)
+            .animation(.easeInOut(duration: duration).repeatForever(autoreverses: true), value: high)
+            .onAppear { high = true }
+    }
+}
+
+/// Structurally mounts a repeating scale pulse ONLY while active.
+struct ActiveBreathingScale: ViewModifier {
+    let fromScale: CGFloat
+    let toScale: CGFloat
+    let duration: Double
+    @State private var expanded = false
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(expanded ? toScale : fromScale)
+            .animation(.easeInOut(duration: duration).repeatForever(autoreverses: true), value: expanded)
+            .onAppear { expanded = true }
     }
 }
 

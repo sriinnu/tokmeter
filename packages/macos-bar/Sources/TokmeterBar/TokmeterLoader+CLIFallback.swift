@@ -19,6 +19,7 @@ extension TokmeterLoader {
         isDaemonAlive = false
         isDaemonDelayed = false
         consecutiveTimeouts = 0
+        catchupProgress = nil
         needsNodeSetup = false
         isWarming = false
         hasFreshData = false
@@ -61,6 +62,7 @@ extension TokmeterLoader {
         self.isDaemonAlive = false
         self.isDaemonDelayed = false
         self.consecutiveTimeouts = 0
+        self.catchupProgress = nil
         self.hasFreshData = false
         self.partialStaleSections = []
         // Keep a failed start's reason on screen. Clearing it every tick made

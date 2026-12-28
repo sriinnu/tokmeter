@@ -107,6 +107,8 @@ final class TokmeterLoader: ObservableObject {
     @Published var partialStaleSections: [String] = []
     /// True while the daemon is refreshing daily history in the background (`X-Tokmeter-Refreshing`).
     @Published var isRefreshingHistory: Bool = false
+    /// Active background relay catch-up progress when resuming after a multi-day gap.
+    @Published var catchupProgress: CatchupProgress? = nil
     /// Epoch ms when the daemon's daily payload was last computed (`X-Tokmeter-Computed-At`).
     @Published var dailyComputedAt: Double?
     /// True when the daemon's latest daily refresh attempt failed (`X-Tokmeter-Refresh-Failed` or `"refresh"` partial error).
@@ -715,6 +717,11 @@ final class TokmeterLoader: ObservableObject {
                 self.agentMission = agents
                 didChange = true
             }
+            let nextCatchup = (snapshot.catchup?.active == true) ? snapshot.catchup : nil
+            if self.catchupProgress != nextCatchup {
+                self.catchupProgress = nextCatchup
+                didChange = true
+            }
             let refreshing = snapshot.refreshing ?? false
             if self.isRefreshingHistory != refreshing {
                 self.isRefreshingHistory = refreshing
@@ -794,7 +801,8 @@ final class TokmeterLoader: ObservableObject {
             agents: agentsResult,
             partialErrors: nil,
             refreshing: dailyMetaResult?.refreshing ?? false,
-            computedAt: dailyMetaResult?.computedAt
+            computedAt: dailyMetaResult?.computedAt,
+            catchup: nil
         )
         return applySnapshot(
             snapshot,

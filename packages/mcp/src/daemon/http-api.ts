@@ -17,6 +17,7 @@ import {
   localDateKey,
   pollAntigravityLiveStatus,
   type QuotaWindow,
+  type RelayCatchupProgress,
   readCoverageReports,
   refreshKoshaRegistry,
   relayIssues,
@@ -143,6 +144,8 @@ let _activeCore: TokmeterCore | null = null;
 let _httpCoreReady = false;
 let _hasCompletedLiveScan = false;
 let _rescanInFlight = false;
+let _catchupInFlight = false;
+let _catchupProgress: RelayCatchupProgress | null = null;
 let _onCoreEvent: DaemonEventListener | null = null;
 let _lastCompletedLocalDate: string | null = null;
 let _lastRefreshFailure: { at: number; message: string } | null = null;
@@ -240,13 +243,13 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
       let core: TokmeterCore;
       if (_httpCore) {
         _activeCore = _httpCore.core;
-        if (full) await _httpCore.core.scan();
+        if (full) await _httpCore.core.scan({ deferLargeRelayGap: true });
         else await _httpCore.core.refreshToday();
         core = _httpCore.core;
       } else {
         core = new TokmeterCore();
         _activeCore = core;
-        await core.scan();
+        await core.scan({ deferLargeRelayGap: true });
       }
       if (_closing || epoch !== _apiEpoch) {
         return core;
@@ -310,6 +313,11 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
         emitCoreEvent("refresh_completed", finishedAt);
       }
       _lastCompletedLocalDate = todayKey;
+      const pendingGap =
+        typeof core.getPendingRelayGap === "function" ? core.getPendingRelayGap() : null;
+      if (pendingGap && !_catchupInFlight && typeof core.catchUpRelayGap === "function") {
+        startBackgroundCatchup(core, pendingGap, epoch);
+      }
       return core;
     } catch (err) {
       if (!_closing && epoch === _apiEpoch) {
@@ -320,6 +328,59 @@ const coreRefresh = new RefreshCoordinator<TokmeterCore>((full) => {
   })();
   return trackBackgroundTask(runPromise);
 });
+
+function startBackgroundCatchup(
+  core: TokmeterCore,
+  gap: { missingDaysCount: number; gapStart: string; yesterday: string },
+  epoch: number
+): void {
+  _catchupInFlight = true;
+  _catchupProgress = {
+    active: true,
+    sealed: 0,
+    total: gap.missingDaysCount,
+    gapStart: gap.gapStart,
+    through: gap.yesterday,
+  };
+  void trackBackgroundTask(
+    (async () => {
+      try {
+        await core.catchUpRelayGap({
+          batchSize: 3,
+          shouldAbort: () => _closing || epoch !== _apiEpoch,
+          onBatchSealed: (progress) => {
+            if (_closing || epoch !== _apiEpoch) return;
+            _catchupProgress = progress;
+            if (_httpCore && _httpCore.core === core) {
+              _httpCore.daily = readDailyFloored(core, true);
+              if (typeof core.getStats === "function") {
+                _httpCore.quickStats = {
+                  date: localDateKey(),
+                  stats: applyStatsFloor(core.getStats()),
+                };
+              }
+              _httpCore.barSnapshotCache = undefined;
+            }
+            emitCoreEvent("refresh_completed", Date.now());
+          },
+        });
+      } catch (err) {
+        if (!_closing && epoch === _apiEpoch) {
+          console.error("Background relay catch-up failed:", toErrorMessage(err));
+        }
+      } finally {
+        if (epoch === _apiEpoch) {
+          _catchupInFlight = false;
+          _catchupProgress = null;
+          if (!_closing && _httpCore && _httpCore.core === core) {
+            _httpCore.barSnapshotCache = undefined;
+            emitCoreEvent("refresh_completed", Date.now());
+          }
+        }
+      }
+    })()
+  );
+}
 
 async function ensureCoreFresh(forceFullRescan = false): Promise<TokmeterCore> {
   if (!forceFullRescan && !coreRefresh.busy && _httpCore && !isCoreStale(_httpCore)) {
@@ -470,6 +531,8 @@ export async function closeHttpApi(): Promise<void> {
   _hasCompletedLiveScan = false;
   _lastRefreshFailure = null;
   _rescanInFlight = false;
+  _catchupInFlight = false;
+  _catchupProgress = null;
   const server = httpServer;
   httpServer = null;
   let serverClosePromise: Promise<void> | undefined;
@@ -587,6 +650,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             warming: coreRefresh.busy,
             apiVersion: API_VERSION,
             ...freshness(),
+            ...(_catchupProgress ? { catchup: _catchupProgress } : {}),
           });
           return;
         }
@@ -596,6 +660,7 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           json(res, {
             ready: _httpCoreReady,
             ...freshness(),
+            ...(_catchupProgress ? { catchup: _catchupProgress } : {}),
             refresh: coreRefresh.diagnostics(),
             eventLoopDelayMs: loopDelay.count
               ? { p50: loopDelay.percentile(50) / 1e6, p95: loopDelay.percentile(95) / 1e6 }
@@ -805,11 +870,13 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
           const hasRefreshFailure = !!_lastRefreshFailure;
           const partialErrors = base.partialErrors.filter((e) => e !== "refresh");
           if (hasRefreshFailure) partialErrors.push("refresh");
+          const { catchup: _ignoredCatchup, ...baseRest } = base;
           json(res, {
-            ...base,
+            ...baseRest,
             partialErrors,
             refreshing: isRefreshing(),
             computedAt: safeComputedAt(),
+            ...(_catchupProgress ? { catchup: _catchupProgress } : {}),
           });
           return;
         }

@@ -299,6 +299,21 @@ export interface ScanOptions {
   project?: string;
   /** Force a rebuild of the frozen pre-today history snapshot. */
   rescanHistory?: boolean;
+  /**
+   * Defer large multi-day relay gap fills (`>= STREAMING_GAP_THRESHOLD_DAYS`)
+   * during cold start so today's live numbers publish immediately and the
+   * daemon backfills historical days via `TokmeterCore.catchUpRelayGap()`.
+   */
+  deferLargeRelayGap?: boolean;
+}
+
+/** Progress snapshot for background streaming relay catch-up. */
+export interface RelayCatchupProgress {
+  active: boolean;
+  sealed: number;
+  total: number;
+  gapStart: string;
+  through: string;
 }
 
 /** Non-fatal warning emitted during scan/cache composition. */

@@ -14,8 +14,9 @@ import { listDaysOnDisk, loadAggregates, writeDayFile } from "./aggregates-store
 import { DEFAULT_CONFIG, saveConfig } from "./config-service.js";
 import { localDateKey, yesterdayDateKey } from "./date-utils.js";
 import type { PricingService } from "./pricing.js";
-import { refreshFromRelay } from "./relay-loader.js";
+import { inspectRelayGap, refreshFromRelay, STREAMING_GAP_THRESHOLD_DAYS } from "./relay-loader.js";
 import type { ScanContext } from "./scan-pipeline.js";
+import { TokmeterCore } from "./tokmeter-core.js";
 import type { TokenRecord } from "./types.js";
 
 // skipPricing:true means none of these are called — a stub satisfies the type.
@@ -384,5 +385,128 @@ describe("refreshFromRelay — gap fill never seals days before the gap", () => 
     expect(state.aggregates.has("2026-06-09")).toBe(false); // interior hole stays open
     expect(state.aggregates.get("2026-06-14")?.totalTokens).toBe(700); // gap day sealed
     expect(state.aggregates.get("2026-06-10")?.cost).toBeCloseTo(1.0, 10); // untouched
+  });
+});
+
+describe("streaming multi-day relay catch-up and deferred today-first cold start", () => {
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "tokmeter-catchup-"));
+  });
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test("inspectRelayGap reports null when current and exact missingDaysCount when behind", () => {
+    seedDay(home, REF - DAY, 1.0);
+    expect(inspectRelayGap(home, REF)).toBeNull();
+
+    const home2 = mkdtempSync(join(tmpdir(), "tokmeter-catchup-gap-"));
+    try {
+      seedDay(home2, Date.parse("2026-06-09T12:00:00"), 1.0);
+      const gap = inspectRelayGap(home2, REF);
+      expect(gap).toMatchObject({
+        maxOnDisk: "2026-06-09",
+        trailingStart: "2026-06-10",
+        gapStart: "2026-06-10",
+        yesterday: "2026-06-14",
+        missingDaysCount: 5,
+      });
+      expect(STREAMING_GAP_THRESHOLD_DAYS).toBe(3);
+    } finally {
+      rmSync(home2, { recursive: true, force: true });
+    }
+  });
+
+  test("multi-day gap streams chronologically in batches and stops cleanly at a faulted day", async () => {
+    seedDay(home, Date.parse("2026-06-09T12:00:00"), 1.0);
+    writeCodexFixture(home, "2026-06-10", [100]);
+    writeCodexFixture(home, "2026-06-11", [200]);
+    writeCodexFixture(home, "2026-06-12", [300]);
+    writeCodexFixture(home, "2026-06-13", [400]);
+
+    const batches: Array<{ sealed: number; total: number; active: boolean; dates: string[] }> = [];
+    const warnings: ScanWarning[] = [];
+    const state = await refreshFromRelay(ctxFor(home), REF, warnings, false, {
+      batchSize: 2,
+      onBatchSealed: (progress, sealedDays) => {
+        batches.push({
+          sealed: progress.sealed,
+          total: progress.total,
+          active: progress.active,
+          dates: sealedDays.map((d) => d.date),
+        });
+      },
+    });
+    expect(state.historySource).toBe("extended");
+    expect(batches).toEqual([
+      { sealed: 2, total: 5, active: true, dates: ["2026-06-10", "2026-06-11"] },
+      { sealed: 4, total: 5, active: true, dates: ["2026-06-12", "2026-06-13"] },
+    ]);
+    for (const d of ["2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13"]) {
+      expect(state.aggregates.has(d)).toBe(true);
+    }
+
+    // Verify fault gating stops sealing at the first faulted day (no interior hole).
+    const faultHome = mkdtempSync(join(tmpdir(), "tokmeter-catchup-fault-"));
+    try {
+      seedDay(faultHome, Date.parse("2026-06-09T12:00:00"), 1.0);
+      const fakeParser = {
+        providerId: "claude-code" as const,
+        scan: async (_h: string, opts?: { onWarning?: (m: string, d?: object) => void }) => {
+          opts?.onWarning?.("partial read on 2026-06-12", {
+            file: "/tmp/bad.jsonl",
+            readThroughMs: Date.parse("2026-06-12T06:00:00"),
+          });
+          return [
+            r(Date.parse("2026-06-10T12:00:00"), 1),
+            r(Date.parse("2026-06-11T12:00:00"), 1),
+            r(Date.parse("2026-06-12T12:00:00"), 1),
+            r(Date.parse("2026-06-13T12:00:00"), 1),
+          ];
+        },
+      };
+      const faultWarnings: ScanWarning[] = [];
+      const faultState = await refreshFromRelay(
+        { ...ctxFor(faultHome), parsers: [fakeParser] },
+        REF,
+        faultWarnings,
+        false,
+        { batchSize: 2 }
+      );
+      expect(faultState.aggregates.has("2026-06-10")).toBe(true);
+      expect(faultState.aggregates.has("2026-06-11")).toBe(true);
+      expect(faultState.aggregates.has("2026-06-12")).toBe(false);
+      expect(faultState.aggregates.has("2026-06-13")).toBe(false);
+    } finally {
+      rmSync(faultHome, { recursive: true, force: true });
+    }
+  });
+
+  test("TokmeterCore.scan({ deferLargeRelayGap: true }) returns today first and catchUpRelayGap seals missed days", async () => {
+    const now = Date.now();
+    const daysAgo = (n: number) => now - n * DAY;
+    const oldDate = seedDay(home, daysAgo(6), 1.5);
+    const gapDates = [5, 4, 3, 2, 1].map((n) => localDateKey(daysAgo(n)));
+    for (const d of gapDates) {
+      writeCodexFixture(home, d, [250]);
+    }
+    const core = new TokmeterCore({ homeDir: home, skipPricing: true });
+    await core.scan({ deferLargeRelayGap: true });
+    const pending = core.getPendingRelayGap();
+    expect(pending).not.toBeNull();
+    expect(pending?.maxOnDisk).toBe(oldDate);
+    expect(pending?.missingDaysCount).toBe(5);
+    // Deferred days are not yet in the core's aggregates during Phase 1.
+    const before = new Set(core.getDailyAggregates().map((d) => d.date));
+    expect(before.has(oldDate)).toBe(true);
+    expect(before.has(gapDates[0]!)).toBe(false);
+
+    const progress = await core.catchUpRelayGap({ batchSize: 2 });
+    expect(progress?.sealed).toBe(5);
+    expect(progress?.active).toBe(false);
+    expect(core.getPendingRelayGap()).toBeNull();
+    const after = new Set(core.getDailyAggregates().map((d) => d.date));
+    for (const d of gapDates) expect(after.has(d)).toBe(true);
   });
 });
