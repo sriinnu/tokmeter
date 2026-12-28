@@ -336,6 +336,62 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("recovers oversized assistant lines with UUID message.id and synthetic zero usage without picking nested ids", async () => {
+    const bigPayload = "z".repeat(9 * 1024 * 1024);
+    const syntheticUuid = "94e7a5ef-f033-40ab-8c12-1234567890ab";
+    const syntheticLine = JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-12-27T14:00:00.000Z",
+      uuid: "outer-uuid-should-not-win",
+      message: {
+        diagnostics: null,
+        container: { id: "cntr_nested" },
+        id: syntheticUuid,
+        model: "<synthetic>",
+        role: "assistant",
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+        content: [{ type: "tool_use", id: "toolu_nested", name: "Read", input: bigPayload }],
+      },
+    });
+    const proxyUuid = "11111111-2222-3333-4444-555555555555";
+    const nonzeroLine = JSON.stringify({
+      type: "assistant",
+      timestamp: "2026-12-27T14:05:00.000Z",
+      message: {
+        diagnostics: null,
+        container: { id: "cntr_nested_2" },
+        id: proxyUuid,
+        model: "claude-opus-5-6",
+        role: "assistant",
+        usage: {
+          input_tokens: 120,
+          output_tokens: 45,
+          cache_read_input_tokens: 300,
+          cache_creation_input_tokens: 0,
+        },
+        content: [{ type: "tool_use", id: "toolu_nested_2", name: "Write", input: bigPayload }],
+      },
+    });
+    writeFileSync(file, `${syntheticLine}\n${nonzeroLine}\n`);
+    const warnings: string[] = [];
+    const records = await new ClaudeCodeParser().scan(home, { onWarning: (m) => warnings.push(m) });
+    expect(warnings).toEqual([]);
+    expect(records).toHaveLength(2);
+    expect(records[0]?.apiCallId).toBe(syntheticUuid);
+    expect(records[0]?.model).toBe("<synthetic>");
+    expect(records[0]?.outputTokens).toBe(0);
+    expect(records[1]?.apiCallId).toBe(proxyUuid);
+    expect(records[1]?.model).toBe("claude-opus-5-6");
+    expect(records[1]?.inputTokens).toBe(120);
+    expect(records[1]?.outputTokens).toBe(45);
+    expect(records[1]?.cacheReadTokens).toBe(300);
+  }, 30_000);
+
   it("keeps counting a session past 128 MiB, reading only the appended bytes", async () => {
     // A whole-file 128 MiB refusal used to freeze such sessions: on real data
     // a rebuild of 2026-10-21 lost 955 records (205M cache-read tokens).

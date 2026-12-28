@@ -677,7 +677,7 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     writeFileSync(
       join(cacheDir, "antigravity-enum-names.json"),
       JSON.stringify({
-        version: 2,
+        version: 3,
         entries: {
           [db]: { key: "fake", ids: { M55: 12345 }, displays: { M55: { bad: true } } },
         },
@@ -816,6 +816,64 @@ INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.trajectorySummaries',
     expect(canonicalizeAntigravityModel("gemini-pro-orchestrator-helium", "")).toBe(
       "gemini-4-helium"
     );
+    expect(canonicalizeAntigravityModel("gemini-pro-orchestrator", "Orchestrator (Carbon)")).toBe(
+      "gemini-4-carbon"
+    );
+    expect(canonicalizeAntigravityModel("", "Gemini Carbon (Medium)")).toBe("gemini-4-carbon");
+    expect(canonicalizeAntigravityModel("", "Gemini Neon (High)")).toBe("gemini-4-neon");
+    expect(canonicalizeAntigravityModel("", "Gemini Helium (Low)")).toBe("gemini-4-helium");
+    expect(canonicalizeAntigravityModel("", "Orchestrator (Neon)")).toBe("gemini-4-neon");
+  });
+
+  it("resolves bare orchestrator and avoids cross-poisoning shared placeholder enums", async () => {
+    const { clearAntigravityCaches } = await import("./antigravity-conversations.js");
+    clearAntigravityCaches();
+    seedConversation(
+      "cascade-shared-enum",
+      [
+        generation({
+          startMs: T0,
+          lastStep: 0,
+          modelId: "gemini-pro-orchestrator",
+          display: "Orchestrator (Carbon)",
+          modelEnum: "M667",
+          calls: [{ input: 10, thinking: 0, response: 2, id: "bare-orch" }],
+        }),
+        generation({
+          startMs: T0 + 1000,
+          lastStep: 0,
+          modelId: "gemini-flash-worker-agy",
+          display: "Gemini 4 Hydrogen (Orchestrator)",
+          modelEnum: "M669",
+          calls: [{ input: 11, thinking: 0, response: 2, id: "shared-h" }],
+        }),
+        generation({
+          startMs: T0 + 2000,
+          lastStep: 0,
+          modelId: "gemini-flash-worker-agy",
+          display: "Gemini Helium (Orchestrator)",
+          modelEnum: "M669",
+          calls: [{ input: 12, thinking: 0, response: 2, id: "shared-he" }],
+        }),
+        generation({
+          startMs: T0 + 3000,
+          lastStep: 0,
+          modelId: "gemini-flash-worker-agy",
+          display: "",
+          modelEnum: "M669",
+          calls: [{ input: 13, thinking: 0, response: 2, id: "shared-unlabeled" }],
+        }),
+      ],
+      [{ idx: 0, ms: T0 }],
+      { app: "antigravity-cli" }
+    );
+
+    const records = await new AntigravityParser().scan(home);
+    const byId = new Map(records.map((r) => [r.apiCallId, r.model]));
+    expect(byId.get("bare-orch")).toBe("gemini-4-carbon");
+    expect(byId.get("shared-h")).toBe("gemini-4-hydrogen");
+    expect(byId.get("shared-he")).toBe("gemini-4-helium");
+    expect(byId.get("shared-unlabeled")).not.toBe("gemini-4-hydrogen");
   });
 
   it("tags subagent cascades via metadata and clears isSubagent if also seen on a root cascade", async () => {

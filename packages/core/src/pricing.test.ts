@@ -414,4 +414,59 @@ describe("manifest preview/EAP suffix fallback", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("falls back across effort suffixes while preserving exact effort rows and distinct tiers", async () => {
+    const home = mkdtempSync(join(tmpdir(), "tokmeter-effort-pricing-"));
+    try {
+      mkdirSync(join(home, ".kosha"), { recursive: true });
+      writeFileSync(
+        join(home, ".kosha", "registry.json"),
+        JSON.stringify({
+          schemaVersion: 1,
+          models: [
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-neon",
+              pricing: { inputPerMillion: 2, outputPerMillion: 10 },
+              originPricing: null,
+            },
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-helium-eap",
+              pricing: { inputPerMillion: 1.5, outputPerMillion: 7.5 },
+              originPricing: null,
+            },
+            {
+              providerId: "google",
+              canonicalProviderId: "google",
+              modelId: "gemini-4-neon-xhigh",
+              pricing: { inputPerMillion: 9, outputPerMillion: 45 },
+              originPricing: null,
+            },
+          ],
+        })
+      );
+      const pricing = new PricingService(join(home, ".kosha", "cache"), home);
+
+      expect((await pricing.getPricingWithSource("gemini-4-neon-high")).pricing).toMatchObject({
+        inputPerMillion: 2,
+        outputPerMillion: 10,
+      });
+      expect((await pricing.getPricingWithSource("gemini-4-helium-high")).pricing).toMatchObject({
+        inputPerMillion: 1.5,
+        outputPerMillion: 7.5,
+      });
+      // Exact effort-named row wins over base fallback.
+      expect((await pricing.getPricingWithSource("gemini-4-neon-xhigh")).pricing).toMatchObject({
+        inputPerMillion: 9,
+        outputPerMillion: 45,
+      });
+      // Distinct tier suffixes like -fast are never stripped.
+      expect((await pricing.getPricingWithSource("gemini-4-neon-fast")).pricing).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

@@ -134,6 +134,7 @@ export function withServedBy(model: string, servedBy: string | undefined | null)
 // inconsistent (Claude uses -YYYYMMDD, Qwen proxies use -MM-DD, etc).
 const DATE_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2}|\d{2}-\d{2})$/;
 const PREVIEW_SUFFIX_RE = /-(?:eap|preview|exp)(?:-\d{2,4})*$/;
+const EFFORT_SUFFIX_RE = /(?:-(?:tiered-)?(?:minimal|low|medium|high|xhigh)|-thinking)+$/i;
 
 /** An id that names a free route: "beam-free", "kimi-k2-6:free". */
 const FREE_TAG_RE = /[-:]free$/i;
@@ -759,6 +760,13 @@ export class PricingService {
       return pricing ? { pricing, matchedId: winner.modelId } : null;
     }
 
+    if (EFFORT_SUFFIX_RE.test(normalized)) {
+      const stripped = normalized.replace(EFFORT_SUFFIX_RE, "");
+      if (stripped && stripped !== normalized) {
+        return this.lookupFromRegistryManifest(stripped);
+      }
+    }
+
     return null;
   }
 
@@ -883,6 +891,12 @@ export class PricingService {
         const raw = usable(hit.pricing) ? hit.pricing : hit.originPricing!;
         const pricing = this.roundPricing(raw);
         if (pricing) return { pricing, matchedId: `${provider}:${hit.modelId}` };
+      }
+    }
+    if (!FREE_TAG_RE.test(want) && EFFORT_SUFFIX_RE.test(want)) {
+      const stripped = want.replace(EFFORT_SUFFIX_RE, "");
+      if (stripped && stripped !== want) {
+        return this.matchRoute(models, stripped, provider);
       }
     }
     return null;
@@ -1104,34 +1118,40 @@ export class PricingService {
     const all: KoshaModel[] = this.registry.models();
 
     const baseOf = (id: string) => id.toLowerCase().replace(/\./g, "-").split("/").pop() ?? "";
-    const isPrefixMatchEligible = qBase.length >= 4 && /[-0-9]/.test(qBase);
     const hasDirectOrigin = (m: KoshaModel) =>
       !!m.originPricing &&
       (m.originPricing.inputPerMillion ?? 0) > 0 &&
       (m.originPricing.outputPerMillion ?? 0) > 0;
+    const findBest = (targetBase: string): KoshaModel | undefined => {
+      const isPrefixMatchEligible = targetBase.length >= 4 && /[-0-9]/.test(targetBase);
+      return all
+        .filter((m) => {
+          // Two-sided check: if EITHER side has usable pricing, the row is
+          // a candidate. Naive `originPricing ?? pricing` rejected proxy-only
+          // pricing rows whose origin had a zero stub.
+          if (!pickUsablePricing(m)) return false;
+          const lower = m.id.toLowerCase();
+          if (lower.includes(":free") || lower.includes(":exacto")) return false;
+          const mBase = baseOf(lower);
+          if (mBase === targetBase) return true;
+          return isPrefixMatchEligible && mBase.startsWith(`${targetBase}-`);
+        })
+        .sort((a, b) => {
+          const aBase = baseOf(a.id);
+          const bBase = baseOf(b.id);
+          const score = (base: string) => (base === targetBase ? 2 : 1);
+          const diff = score(bBase) - score(aBase);
+          if (diff !== 0) return diff;
+          const originDiff = (hasDirectOrigin(b) ? 1 : 0) - (hasDirectOrigin(a) ? 1 : 0);
+          if (originDiff !== 0) return originDiff;
+          return aBase.length - bBase.length;
+        })[0];
+    };
 
-    const best = all
-      .filter((m) => {
-        // Two-sided check: if EITHER side has usable pricing, the row is
-        // a candidate. Naive `originPricing ?? pricing` rejected proxy-only
-        // pricing rows whose origin had a zero stub.
-        if (!pickUsablePricing(m)) return false;
-        const lower = m.id.toLowerCase();
-        if (lower.includes(":free") || lower.includes(":exacto")) return false;
-        const mBase = baseOf(lower);
-        if (mBase === qBase) return true;
-        return isPrefixMatchEligible && mBase.startsWith(`${qBase}-`);
-      })
-      .sort((a, b) => {
-        const aBase = baseOf(a.id);
-        const bBase = baseOf(b.id);
-        const score = (base: string) => (base === qBase ? 2 : 1);
-        const diff = score(bBase) - score(aBase);
-        if (diff !== 0) return diff;
-        const originDiff = (hasDirectOrigin(b) ? 1 : 0) - (hasDirectOrigin(a) ? 1 : 0);
-        if (originDiff !== 0) return originDiff;
-        return aBase.length - bBase.length;
-      })[0];
+    const strippedBase = EFFORT_SUFFIX_RE.test(qBase) ? qBase.replace(EFFORT_SUFFIX_RE, "") : "";
+    const best =
+      findBest(qBase) ??
+      (strippedBase && strippedBase !== qBase ? findBest(strippedBase) : undefined);
 
     const eff = best ? pickUsablePricing(best) : null;
     const pricing = eff ? this.roundPricing(eff) : null;

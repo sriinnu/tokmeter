@@ -165,7 +165,7 @@ final class TokmeterLoader: ObservableObject {
     }
 
     func shouldReloadOnPopoverOpen(now: Date = Date()) -> Bool {
-        if isWarming || !isDaemonAlive || isDaemonDelayed || lastError != nil || !partialStaleSections.isEmpty {
+        if isWarming || !isDaemonAlive || isDaemonDelayed || lastError != nil || !partialStaleSections.isEmpty || catchupProgress?.active == true {
             return true
         }
         guard let lastFetch = lastSuccessfulFetchAt else { return true }
@@ -595,7 +595,7 @@ final class TokmeterLoader: ObservableObject {
             if self.lastSuccessfulFetchAt == nil || changed || snapshot.computedAt != prevComputedAt {
                 lastSuccessfulFetchAt = Date()
             }
-            if isRefreshingHistory {
+            if isRefreshingHistory || catchupProgress?.active == true {
                 cancelRecoveryRetry()
                 scheduleDailyRefreshFollowUp()
             } else {
@@ -615,7 +615,7 @@ final class TokmeterLoader: ObservableObject {
             if self.lastSuccessfulFetchAt == nil || changed {
                 lastSuccessfulFetchAt = Date()
             }
-            if isRefreshingHistory {
+            if isRefreshingHistory || catchupProgress?.active == true {
                 cancelRecoveryRetry()
                 scheduleDailyRefreshFollowUp()
             } else {

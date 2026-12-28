@@ -29,6 +29,7 @@ import {
   listDaysOnDisk,
   loadAggregates,
   migrateMonolithSnapshotIfNeeded,
+  readDayFile,
 } from "./aggregates-store.js";
 import { isBeforeToday, localDateKey, startOfLocalDay, yesterdayDateKey } from "./date-utils.js";
 import { attachDayPrices, type DayPrices, pricesForRebuild, priceWithCard } from "./day-prices.js";
@@ -77,6 +78,8 @@ export interface RelayGapInfo {
 export interface RelayCatchupOptions {
   batchSize?: number;
   shouldAbort?: () => boolean;
+  /** Optional serialized commit hook; returns days added/loaded for this batch. */
+  commitBatch?: (days: DailyAggregate[]) => Promise<DailyAggregate[]>;
   onBatchSealed?: (
     progress: RelayCatchupProgress,
     sealedDays: DailyAggregate[]
@@ -86,16 +89,6 @@ export interface RelayCatchupOptions {
 export interface RelayState {
   aggregates: Map<string, DailyAggregate>;
   historySource: ScanMeta["historySource"];
-}
-
-/** Count inclusive local calendar days from `startKey` through `endKey` (DST-safe). */
-function countDaysInclusive(startKey: string, endKey: string): number {
-  let count = 0;
-  for (let d = startKey; d <= endKey; d = nextDayKey(d)) {
-    count += 1;
-    if (count > 3660) break; // safety guard against malformed keys
-  }
-  return count;
 }
 
 /**
@@ -131,13 +124,25 @@ export function inspectRelayGap(
   if (maxOnDisk >= yesterday && retry.length === 0) return null;
   const trailingStart = nextDayKey(maxOnDisk);
   const gapStart = [trailingStart, ...retry].sort()[0]!;
+  const retrySet = new Set(retry);
+  const hasDay = (d: string) => (onDiskSet ? onDiskSet.has(d) : aggregates.has(d));
+  let missingDaysCount = 0;
+  let guard = 0;
+  for (let d = gapStart; d <= yesterday; d = nextDayKey(d)) {
+    if ((d >= trailingStart || retrySet.has(d)) && !hasDay(d)) {
+      missingDaysCount += 1;
+    }
+    guard += 1;
+    if (guard > 3660) break;
+  }
+  if (missingDaysCount === 0) return null;
   return {
     maxOnDisk,
     yesterday,
     trailingStart,
     gapStart,
     retry,
-    missingDaysCount: countDaysInclusive(gapStart, yesterday),
+    missingDaysCount,
   };
 }
 
@@ -149,6 +154,11 @@ export function inspectRelayGap(
 export function loadExistingRelay(homeDir: string, warnings: ScanWarning[]): RelayState {
   migrateV2IfNeeded(homeDir);
   const aggregates = loadRelay(homeDir, warnings);
+  for (const [d, state] of relayIssues(homeDir)) {
+    if (aggregates.has(d) && ["pending", "blocked", "failed"].includes(state)) {
+      markRelay(homeDir, d, undefined);
+    }
+  }
   warnings.push(...relayWarnings(homeDir));
   return {
     aggregates,
@@ -233,6 +243,18 @@ export async function streamCatchUpGap(
 
   const warnBefore = warnings.length;
   const days = await foldRawIntoDays(ctx, referenceTimestamp, warnings, floorMs, cardFor);
+  if (opts?.shouldAbort?.()) {
+    return {
+      aborted: true,
+      progress: {
+        active: false,
+        sealed: 0,
+        total: gap.missingDaysCount,
+        gapStart: gap.gapStart,
+        through: gap.yesterday,
+      },
+    };
+  }
   const gapWarnings = warnings.slice(warnBefore);
 
   let heldFrom: string | null = null;
@@ -252,16 +274,9 @@ export async function streamCatchUpGap(
 
   const batchSize = Math.max(1, opts?.batchSize ?? 3);
   const observed = new Set<string>();
-  let sealedCount = 0;
-  let aborted = false;
-  let pendingBatch: DailyAggregate[] = [];
-
+  const eligibleDays: DailyAggregate[] = [];
   const sortedDates = [...days.keys()].sort();
   for (const date of sortedDates) {
-    if (opts?.shouldAbort?.()) {
-      aborted = true;
-      break;
-    }
     const day = days.get(date);
     if (!day) continue;
     if (date >= todayKey || date < gap.gapStart || !requested(date) || onDiskSet.has(date)) {
@@ -272,49 +287,77 @@ export async function streamCatchUpGap(
       markRelay(ctx.homeDir, date, "blocked");
       continue;
     }
-    await withPrices(ctx, day, warnings, captured.get(date));
-    try {
-      changeDay(ctx.homeDir, date, null, day);
-      aggregates.set(date, day);
-      sealedCount += 1;
-      pendingBatch.push(day);
-      if (pendingBatch.length >= batchSize) {
-        const flushed = pendingBatch;
-        pendingBatch = [];
-        await opts?.onBatchSealed?.(
-          {
-            active: true,
-            sealed: sealedCount,
-            total: gap.missingDaysCount,
-            gapStart: gap.gapStart,
-            through: gap.yesterday,
-          },
-          flushed
-        );
-      }
-      await yieldToIO();
-    } catch (error) {
-      markRelay(ctx.homeDir, date, "failed");
-      warnings.push({
-        scope: "cache",
-        message: `Failed to persist day ${date} to relay: ${toErrorMessage(error)}`,
-      });
-    }
+    eligibleDays.push(day);
   }
 
-  if (pendingBatch.length > 0 && !opts?.shouldAbort?.()) {
-    const flushed = pendingBatch;
-    pendingBatch = [];
-    await opts?.onBatchSealed?.(
-      {
-        active: false,
-        sealed: sealedCount,
-        total: gap.missingDaysCount,
-        gapStart: gap.gapStart,
-        through: gap.yesterday,
-      },
-      flushed
-    );
+  let sealedCount = 0;
+  let aborted = false;
+  for (let offset = 0; offset < eligibleDays.length; offset += batchSize) {
+    if (opts?.shouldAbort?.()) {
+      aborted = true;
+      break;
+    }
+    const chunk = eligibleDays.slice(offset, offset + batchSize);
+    for (const day of chunk) {
+      await withPrices(ctx, day, warnings, captured.get(day.date));
+    }
+    if (opts?.shouldAbort?.()) {
+      aborted = true;
+      break;
+    }
+    let committed: DailyAggregate[] = [];
+    if (opts?.commitBatch) {
+      committed = await opts.commitBatch(chunk);
+      if (opts?.shouldAbort?.()) {
+        aborted = true;
+        break;
+      }
+    } else {
+      for (const day of chunk) {
+        if (opts?.shouldAbort?.()) {
+          aborted = true;
+          break;
+        }
+        try {
+          let existingOnDisk: DailyAggregate | null = null;
+          try {
+            existingOnDisk = readDayFile(ctx.homeDir, day.date);
+          } catch {
+            existingOnDisk = null;
+          }
+          if (existingOnDisk) {
+            aggregates.set(day.date, existingOnDisk);
+            committed.push(existingOnDisk);
+            continue;
+          }
+          changeDay(ctx.homeDir, day.date, null, day);
+          aggregates.set(day.date, day);
+          committed.push(day);
+        } catch (error) {
+          markRelay(ctx.homeDir, day.date, "failed");
+          warnings.push({
+            scope: "cache",
+            message: `Failed to persist day ${day.date} to relay: ${toErrorMessage(error)}`,
+          });
+        }
+      }
+      if (aborted) break;
+    }
+    sealedCount += committed.length;
+    const isLastBatch = offset + batchSize >= eligibleDays.length;
+    if (committed.length > 0 || isLastBatch) {
+      await opts?.onBatchSealed?.(
+        {
+          active: !isLastBatch,
+          sealed: sealedCount,
+          total: gap.missingDaysCount,
+          gapStart: gap.gapStart,
+          through: gap.yesterday,
+        },
+        committed
+      );
+    }
+    await yieldToIO();
   }
 
   if (!aborted) {
