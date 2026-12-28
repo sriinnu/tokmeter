@@ -1,6 +1,6 @@
 {
   "name": "@sriinnu/tokmeter-web",
-  "version": "1.30.3",
+  "version": "1.30.4",
   "private": true,
   "description": "Token usage tracking web dashboard — React, shadcn/ui, Recharts, three.js",
   "type": "module",
