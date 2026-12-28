@@ -69,16 +69,17 @@ struct HeroHeader: View {
                     showCachePanel = true
                 }
             } label: {
-                Image(systemName: "tray.full.fill")
+                let icon = Image(systemName: "tray.full.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(tint)
-                    .scaleEffect(pressured && shouldAnimate && breathToggle ? 1.12 : 1.0)
-                    .animation(
-                        pressured && shouldAnimate
-                            ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
-                            : nil,
-                        value: breathToggle
-                    )
+                if pressured && shouldAnimate {
+                    icon
+                        .modifier(ActiveBreathingScale(fromScale: 1.0, toScale: 1.12, duration: 1.1))
+                        .id(true)
+                } else {
+                    icon
+                        .id(false)
+                }
             }
             .buttonStyle(.plain)
             .help(
@@ -265,15 +266,18 @@ struct HeroHeader: View {
         let dotColor = theme.statusSuccess
         let project = Fmt.projectBasename(live.project)
         return HStack(spacing: 5) {
-            Circle()
+            let dot = Circle()
                 .fill(dotColor)
                 .frame(width: 6, height: 6)
                 .shadow(color: dotColor.opacity(0.7), radius: 3)
-                .scaleEffect(shouldAnimate && breathToggle ? 1.0 : 0.75)
-                .animation(
-                    shouldAnimate ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : nil,
-                    value: breathToggle
-                )
+            if shouldAnimate {
+                dot
+                    .modifier(ActiveBreathingScale(fromScale: 0.75, toScale: 1.0, duration: 1.2))
+                    .id(true)
+            } else {
+                dot
+                    .id(false)
+            }
             HStack(spacing: 0) {
                 Text(project)
                     .lineLimit(1)
@@ -309,11 +313,18 @@ struct HeroHeader: View {
 
     private var warmingPill: some View {
         HStack(spacing: 4) {
-            Circle()
+            let dot = Circle()
                 .fill(foreground)
                 .frame(width: 6, height: 6)
-                .opacity(shouldAnimate && breathToggle ? 1 : 0.5)
-                .animation(shouldAnimate ? .easeInOut(duration: 1.5).repeatForever(autoreverses: true) : nil, value: breathToggle)
+            if shouldAnimate {
+                dot
+                    .modifier(ActiveBreathingOpacity(minOpacity: 0.5, maxOpacity: 1.0, duration: 1.5))
+                    .id(true)
+            } else {
+                dot
+                    .opacity(0.5)
+                    .id(false)
+            }
             Text("WARMING")
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .tracking(1)
@@ -360,12 +371,19 @@ struct HeroHeader: View {
         .overlay(RoundedRectangle(cornerRadius: 3).stroke(c.secondary.opacity(0.6), lineWidth: 0.8))
     }
 
+    @ViewBuilder
     private var terminalCursor: some View {
-        Text("READY_")
+        let label = Text("READY_")
             .font(.system(size: 9, weight: .regular, design: .monospaced))
             .foregroundColor(c.secondary)
-            .opacity(shouldAnimate && breathToggle ? 1.0 : (shouldAnimate ? 0.4 : 1.0))
-            .animation(shouldAnimate ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true) : nil, value: breathToggle)
+        if shouldAnimate {
+            label
+                .modifier(ActiveBreathingOpacity(minOpacity: 0.4, maxOpacity: 1.0, duration: 0.7))
+                .id(true)
+        } else {
+            label
+                .id(false)
+        }
     }
 
     var skeletonHero: some View {

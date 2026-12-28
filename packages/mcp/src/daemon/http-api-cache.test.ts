@@ -217,3 +217,182 @@ test("/api/quick caches stats and billing block start per scan; /api/bar-snapsho
   expect(getModelCostsCalls).toBe(6);
   expect(getStatbarSignalsCalls).toBe(3);
 });
+
+test("deferred relay catch-up exposes live progress on /api/ready and /api/bar-snapshot and clears when done", async () => {
+  let resolveCatchup!: () => void;
+  const catchupGate = new Promise<void>((resolve) => {
+    resolveCatchup = resolve;
+  });
+  let onBatch: ((p: unknown) => void) | undefined;
+  let pendingGap: {
+    maxOnDisk: string;
+    yesterday: string;
+    trailingStart: string;
+    gapStart: string;
+    retry: string[];
+    missingDaysCount: number;
+  } | null = {
+    maxOnDisk: "2026-12-20",
+    yesterday: "2026-12-26",
+    trailingStart: "2026-12-21",
+    gapStart: "2026-12-21",
+    retry: [],
+    missingDaysCount: 6,
+  };
+
+  vi.doMock("./http-auth.js", () => ({
+    checkAuth: () => true,
+    isAllowedHttpHost: () => true,
+    isValidAuthHeader: () => true,
+  }));
+  vi.doMock("@sriinnu/tokmeter", async () => {
+    const actual = await vi.importActual<typeof import("@sriinnu/tokmeter")>("@sriinnu/tokmeter");
+    return {
+      ...actual,
+      getReaderMetrics: () => ({}),
+      readCoverageReports: async () => [],
+      relayIssues: () => new Map(),
+      loadConfig: () => ({ alerts: { dailyCostThreshold: null } }),
+      loadAliases: () => ({}),
+      localDateKey: () => "2026-12-27",
+      pollAntigravityLiveStatus: vi.fn(),
+      refreshKoshaRegistry: vi.fn(),
+      getQuota: async () => [],
+      computeCreditsUsedToday: () => 0,
+      readLatestAntigravitySnapshot: () => null,
+      TokmeterCore: class {
+        async scan(opts?: { deferLargeRelayGap?: boolean }) {
+          expect(opts?.deferLargeRelayGap).toBe(true);
+          return [];
+        }
+        async refreshToday() {
+          return [];
+        }
+        getPendingRelayGap() {
+          return pendingGap;
+        }
+        async catchUpRelayGap(opts?: { onBatchSealed?: (p: unknown) => void }) {
+          onBatch = opts?.onBatchSealed;
+          await catchupGate;
+          pendingGap = null;
+          return {
+            active: false,
+            sealed: 6,
+            total: 6,
+            gapStart: "2026-12-21",
+            through: "2026-12-26",
+          };
+        }
+        getHomeDir() {
+          return "/tmp/tokmeter-catchup-test";
+        }
+        getStats() {
+          return { totalCost: 1, totalTokens: 10, activeDays: 1, projects: 1, longestStreak: 1 };
+        }
+        getActiveBillingBlockStart() {
+          return null;
+        }
+        getDailyBreakdown() {
+          return [];
+        }
+        getTodayAggregate() {
+          return null;
+        }
+        getModelCosts() {
+          return [];
+        }
+        getAllProjects() {
+          return [];
+        }
+        getScanMeta() {
+          return { unpricedModels: [], unpricedRecords: 0, warnings: [], lastScanAt: Date.now() };
+        }
+        getStatbarSignals() {
+          return { pace: { multiple: null }, subagentToday: { cost: 0, share: 0, records: 0 } };
+        }
+        async getCrossToolComparison() {
+          return null;
+        }
+      },
+    };
+  });
+
+  let handler: Handler | undefined;
+  vi.doMock("node:http", () => ({
+    createServer: (h: Handler) => {
+      handler = h;
+      const server = new EventEmitter() as EventEmitter & {
+        listen: (...args: unknown[]) => void;
+        close: (cb?: () => void) => void;
+      };
+      server.listen = (...args) => (args.at(-1) as () => void)();
+      server.close = (cb) => cb?.();
+      return server;
+    },
+  }));
+
+  const httpApi = await import("./http-api.js");
+  cleanups.push(() => httpApi.closeHttpApi());
+  httpApi.startHttpApi({
+    getSessionManager: () => null,
+    onListening: () => {},
+    onBindError: (err) => {
+      throw err;
+    },
+  });
+
+  const get = async (url: string) => {
+    let body = "";
+    await handler?.(
+      { method: "GET", url, headers: { host: "127.0.0.1:9877" } },
+      {
+        setHeader: () => {},
+        writeHead: () => {},
+        end: (value?: string) => {
+          body = value ?? "";
+        },
+      }
+    );
+    return JSON.parse(body);
+  };
+
+  httpApi.warmHttpCore();
+  for (let i = 0; i < 40 && !onBatch; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  expect(onBatch).toBeDefined();
+
+  const readyBefore = await get("/api/ready");
+  expect(readyBefore.catchup).toEqual({
+    active: true,
+    sealed: 0,
+    total: 6,
+    gapStart: "2026-12-21",
+    through: "2026-12-26",
+  });
+
+  onBatch?.({
+    active: true,
+    sealed: 3,
+    total: 6,
+    gapStart: "2026-12-21",
+    through: "2026-12-26",
+  });
+  const snapDuring = await get("/api/bar-snapshot");
+  expect(snapDuring.catchup).toEqual({
+    active: true,
+    sealed: 3,
+    total: 6,
+    gapStart: "2026-12-21",
+    through: "2026-12-26",
+  });
+
+  resolveCatchup();
+  for (let i = 0; i < 40 && (await get("/api/ready")).catchup; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const readyAfter = await get("/api/ready");
+  expect(readyAfter.catchup).toBeUndefined();
+  const snapAfter = await get("/api/bar-snapshot");
+  expect(snapAfter.catchup).toBeUndefined();
+});

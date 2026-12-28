@@ -19,6 +19,7 @@ import {
   localDateKey,
   peekLoadedCachedRecords,
   type QuotaWindow,
+  type RelayCatchupProgress,
   type TokmeterCore,
 } from "@sriinnu/tokmeter";
 import { applyTodayFloor, computeTodayTotals, type TodayTotals } from "./floors.js";
@@ -434,6 +435,7 @@ export interface BarSnapshotResponse {
   partialErrors: string[];
   refreshing?: boolean;
   computedAt?: number;
+  catchup?: RelayCatchupProgress;
 }
 
 /**
@@ -451,6 +453,7 @@ export async function buildBarSnapshot(
     computedAt?: number;
     todayDate?: string;
     extraPartialErrors?: string[];
+    catchup?: RelayCatchupProgress;
   } = {}
 ): Promise<BarSnapshotResponse> {
   const home = opts.homeDir ?? core.getHomeDir?.() ?? homedir();
@@ -530,5 +533,6 @@ export async function buildBarSnapshot(
     partialErrors,
     ...(opts.refreshing !== undefined ? { refreshing: opts.refreshing } : {}),
     ...(opts.computedAt !== undefined ? { computedAt: opts.computedAt } : {}),
+    ...(opts.catchup !== undefined ? { catchup: opts.catchup } : {}),
   };
 }

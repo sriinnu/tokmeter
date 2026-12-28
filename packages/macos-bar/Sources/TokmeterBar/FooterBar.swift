@@ -85,12 +85,13 @@ struct FooterBar: View {
         let hasPartialStale = loader.isDaemonAlive && (!loader.partialStaleSections.isEmpty || loader.dailyRefreshFailed)
         if loader.pricingMtime > 0 || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
             || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale || loader.isRefreshingHistory
-            || loader.isDaemonDelayed {
+            || loader.isDaemonDelayed || loader.catchupProgress?.active == true {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     pricingFreshnessBadge
                     Spacer(minLength: 0)
                     delayedBadge
+                    catchupBadge
                     refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
@@ -99,6 +100,7 @@ struct FooterBar: View {
                 InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
                     pricingFreshnessBadge
                     delayedBadge
+                    catchupBadge
                     refreshingHistoryBadge
                     partialDataBadge
                     unpricedBadge
@@ -118,6 +120,15 @@ struct FooterBar: View {
             Label("Service busy…", systemImage: "clock.arrow.circlepath")
                 .foregroundStyle(theme.statusWarning)
                 .help("Usage service is running but slow to respond — showing last reading.")
+        }
+    }
+
+    @ViewBuilder
+    private var catchupBadge: some View {
+        if loader.isDaemonAlive, let catchup = loader.catchupProgress, catchup.active {
+            Text("Catching up \(catchup.sealed)/\(catchup.total)d…")
+                .foregroundStyle(printColor)
+                .help("Backfilling sealed daily history (\(catchup.gapStart) – \(catchup.through)). Today's live totals are already up to date.")
         }
     }
 

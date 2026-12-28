@@ -13,6 +13,7 @@ import { reconcileResponseRecords } from "./response-identity.js";
 
 import { existsSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as yieldToIO } from "node:timers/promises";
 import {
   aggregateRecordsByDay,
   cloneDay,
@@ -51,12 +52,108 @@ import {
   scanRawRecords,
 } from "./scan-pipeline.js";
 import { carriedRecordsFor, journalDates, withCarried } from "./today-journal.js";
-import type { ProviderId, ScanFaultDetail, ScanMeta, ScanWarning, TokenRecord } from "./types.js";
+import type {
+  ProviderId,
+  RelayCatchupProgress,
+  ScanFaultDetail,
+  ScanMeta,
+  ScanWarning,
+  TokenRecord,
+} from "./types.js";
 import { warningsBlockDay } from "./warning-coverage.js";
+
+/** Minimum missing-day gap that switches relay catch-up to streaming fold + batched sealing. */
+export const STREAMING_GAP_THRESHOLD_DAYS = 3;
+
+export interface RelayGapInfo {
+  maxOnDisk: string;
+  yesterday: string;
+  trailingStart: string;
+  gapStart: string;
+  retry: string[];
+  missingDaysCount: number;
+}
+
+export interface RelayCatchupOptions {
+  batchSize?: number;
+  shouldAbort?: () => boolean;
+  onBatchSealed?: (
+    progress: RelayCatchupProgress,
+    sealedDays: DailyAggregate[]
+  ) => Promise<void> | void;
+}
 
 export interface RelayState {
   aggregates: Map<string, DailyAggregate>;
   historySource: ScanMeta["historySource"];
+}
+
+/** Count inclusive local calendar days from `startKey` through `endKey` (DST-safe). */
+function countDaysInclusive(startKey: string, endKey: string): number {
+  let count = 0;
+  for (let d = startKey; d <= endKey; d = nextDayKey(d)) {
+    count += 1;
+    if (count > 3660) break; // safety guard against malformed keys
+  }
+  return count;
+}
+
+/**
+ * Inspect the on-disk relay for missing trailing or retryable days without
+ * scanning any session files. Returns null when the relay is empty (requires
+ * a full initial build) or already current through yesterday with no retries.
+ */
+export function inspectRelayGap(
+  homeDir: string,
+  referenceTimestamp: number,
+  preloaded?: {
+    aggregates?: Map<string, DailyAggregate>;
+    onDisk?: string[];
+    issues?: Map<string, string>;
+  }
+): RelayGapInfo | null {
+  const onDisk = preloaded?.onDisk ?? listDaysOnDisk(homeDir);
+  const maxOnDisk = onDisk.length > 0 ? onDisk[onDisk.length - 1]! : null;
+  if (maxOnDisk === null) return null;
+  const yesterday = yesterdayDateKey(referenceTimestamp);
+  const aggregates = preloaded?.aggregates ?? new Map<string, DailyAggregate>();
+  const issues = preloaded?.issues ?? relayIssues(homeDir);
+  const onDiskSet = preloaded?.aggregates ? undefined : new Set(onDisk);
+  const retry = [...issues]
+    .filter(
+      ([d, state]) =>
+        d <= yesterday &&
+        !(onDiskSet ? onDiskSet.has(d) : aggregates.has(d)) &&
+        (state === "pending" || state === "blocked" || state === "failed")
+    )
+    .map(([d]) => d)
+    .sort();
+  if (maxOnDisk >= yesterday && retry.length === 0) return null;
+  const trailingStart = nextDayKey(maxOnDisk);
+  const gapStart = [trailingStart, ...retry].sort()[0]!;
+  return {
+    maxOnDisk,
+    yesterday,
+    trailingStart,
+    gapStart,
+    retry,
+    missingDaysCount: countDaysInclusive(gapStart, yesterday),
+  };
+}
+
+/**
+ * Load whatever sealed days already exist on disk without running any gap-fill
+ * scan. Used by today-first cold startup when a multi-day gap is deferred to
+ * background streaming catch-up.
+ */
+export function loadExistingRelay(homeDir: string, warnings: ScanWarning[]): RelayState {
+  migrateV2IfNeeded(homeDir);
+  const aggregates = loadRelay(homeDir, warnings);
+  warnings.push(...relayWarnings(homeDir));
+  return {
+    aggregates,
+    historySource: aggregates.size > 0 ? "snapshot" : "none",
+  };
 }
 
 /**
@@ -110,18 +207,162 @@ function loadRelay(
 }
 
 /**
+ * Stream a multi-day gap through `foldRawIntoDays` (1-file peak RAM) and seal
+ * eligible days oldest-first in small batches, stopping cleanly at any
+ * faulted day (`heldFrom`) or abort signal so remaining days resume later.
+ */
+export async function streamCatchUpGap(
+  ctx: ScanContext,
+  referenceTimestamp: number,
+  gap: RelayGapInfo,
+  warnings: ScanWarning[],
+  aggregates: Map<string, DailyAggregate>,
+  opts?: RelayCatchupOptions
+): Promise<{ progress: RelayCatchupProgress; aborted: boolean }> {
+  const todayKey = localDateKey(referenceTimestamp);
+  const floorMs = startOfLocalDay(new Date(`${gap.gapStart}T00:00:00`).getTime());
+  const onDiskSet = new Set(listDaysOnDisk(ctx.homeDir));
+  const retrySet = new Set(gap.retry);
+  const requested = (date: string) => date >= gap.trailingStart || retrySet.has(date);
+  const issues = relayIssues(ctx.homeDir);
+
+  const captured = ctx.skipPricing
+    ? new Map<string, DayPrices>()
+    : capturedRates(ctx.homeDir, gap.gapStart);
+  const cardFor = (r: TokenRecord) => captured.get(localDateKey(r.timestamp))?.[r.model]?.card;
+
+  const warnBefore = warnings.length;
+  const days = await foldRawIntoDays(ctx, referenceTimestamp, warnings, floorMs, cardFor);
+  const gapWarnings = warnings.slice(warnBefore);
+
+  let heldFrom: string | null = null;
+  for (let date = gap.gapStart; date < todayKey; date = nextDayKey(date)) {
+    if (warningsBlockDay(gapWarnings, date)) {
+      heldFrom = date;
+      break;
+    }
+  }
+  if (heldFrom) {
+    markRelay(ctx.homeDir, heldFrom, "blocked");
+    warnings.push({
+      scope: "history",
+      message: `Gap fill not persisted from ${heldFrom} on: a file that may hold those days' records could not be fully read.`,
+    });
+  }
+
+  const batchSize = Math.max(1, opts?.batchSize ?? 3);
+  const observed = new Set<string>();
+  let sealedCount = 0;
+  let aborted = false;
+  let pendingBatch: DailyAggregate[] = [];
+
+  const sortedDates = [...days.keys()].sort();
+  for (const date of sortedDates) {
+    if (opts?.shouldAbort?.()) {
+      aborted = true;
+      break;
+    }
+    const day = days.get(date);
+    if (!day) continue;
+    if (date >= todayKey || date < gap.gapStart || !requested(date) || onDiskSet.has(date)) {
+      continue;
+    }
+    observed.add(date);
+    if (heldFrom && date >= heldFrom) {
+      markRelay(ctx.homeDir, date, "blocked");
+      continue;
+    }
+    await withPrices(ctx, day, warnings, captured.get(date));
+    try {
+      changeDay(ctx.homeDir, date, null, day);
+      aggregates.set(date, day);
+      sealedCount += 1;
+      pendingBatch.push(day);
+      if (pendingBatch.length >= batchSize) {
+        const flushed = pendingBatch;
+        pendingBatch = [];
+        await opts?.onBatchSealed?.(
+          {
+            active: true,
+            sealed: sealedCount,
+            total: gap.missingDaysCount,
+            gapStart: gap.gapStart,
+            through: gap.yesterday,
+          },
+          flushed
+        );
+      }
+      await yieldToIO();
+    } catch (error) {
+      markRelay(ctx.homeDir, date, "failed");
+      warnings.push({
+        scope: "cache",
+        message: `Failed to persist day ${date} to relay: ${toErrorMessage(error)}`,
+      });
+    }
+  }
+
+  if (pendingBatch.length > 0 && !opts?.shouldAbort?.()) {
+    const flushed = pendingBatch;
+    pendingBatch = [];
+    await opts?.onBatchSealed?.(
+      {
+        active: false,
+        sealed: sealedCount,
+        total: gap.missingDaysCount,
+        gapStart: gap.gapStart,
+        through: gap.yesterday,
+      },
+      flushed
+    );
+  }
+
+  if (!aborted) {
+    for (const date of retrySet) {
+      if (!observed.has(date)) {
+        warnings.push({
+          scope: "history",
+          message: `No raw records left for unresolved relay day ${date}.`,
+        });
+      }
+    }
+    if (
+      !heldFrom &&
+      !observed.has(gap.yesterday) &&
+      !issues.has(gap.yesterday) &&
+      !onDiskSet.has(gap.yesterday)
+    ) {
+      markRelay(ctx.homeDir, gap.yesterday, "empty");
+    }
+    warnings.push(...relayWarnings(ctx.homeDir));
+  }
+
+  return {
+    aborted,
+    progress: {
+      active: false,
+      sealed: sealedCount,
+      total: gap.missingDaysCount,
+      gapStart: gap.gapStart,
+      through: gap.yesterday,
+    },
+  };
+}
+
+/**
  * Refresh historical aggregates from the per-day relay store.
  *
  * Loads every per-day file present on disk, then fills any gap between
  * the newest on-disk day and yesterday via a bounded mtime-watermarked
- * raw scan. Bounded so cold start scales with the gap (typically 0–1
- * days), not with lifetime corpus size.
+ * raw scan. Gaps of `STREAMING_GAP_THRESHOLD_DAYS` or more stream file-by-file
+ * via `foldRawIntoDays` so peak memory stays bounded to a single file.
  */
 export async function refreshFromRelay(
   ctx: ScanContext,
   referenceTimestamp: number,
   warnings: ScanWarning[],
-  forceRebuild: boolean
+  forceRebuild: boolean,
+  opts?: RelayCatchupOptions
 ): Promise<RelayState> {
   migrateV2IfNeeded(ctx.homeDir);
 
@@ -137,26 +378,22 @@ export async function refreshFromRelay(
   // Idle dates need no scan. Explicitly unfinished writes must survive a
   // later day advancing the high-water mark, even across a process restart.
   const issues = relayIssues(ctx.homeDir);
-  const retry = new Set(
-    [...issues]
-      .filter(
-        ([d, state]) =>
-          d <= yesterday &&
-          !aggregates.has(d) &&
-          (state === "pending" || state === "blocked" || state === "failed")
-      )
-      .map(([d]) => d)
-  );
   for (const [d, state] of issues) {
     if (aggregates.has(d) && ["pending", "blocked", "failed"].includes(state))
       markRelay(ctx.homeDir, d, undefined);
   }
-  if (maxOnDisk >= yesterday && !retry.size) {
+  const gap = inspectRelayGap(ctx.homeDir, referenceTimestamp, { aggregates, onDisk, issues });
+  if (!gap) {
     warnings.push(...relayWarnings(ctx.homeDir));
     return { aggregates, historySource: "snapshot" };
   }
-  const trailingStart = nextDayKey(maxOnDisk);
-  const gapStart = [trailingStart, ...retry].sort()[0]!;
+  if (gap.missingDaysCount >= STREAMING_GAP_THRESHOLD_DAYS) {
+    await streamCatchUpGap(ctx, referenceTimestamp, gap, warnings, aggregates, opts);
+    return { aggregates, historySource: "extended" };
+  }
+  const trailingStart = gap.trailingStart;
+  const gapStart = gap.gapStart;
+  const retry = new Set(gap.retry);
   const floorMs = startOfLocalDay(new Date(`${gapStart}T00:00:00`).getTime());
   const warnBefore = warnings.length;
   const raw = await scanRawRecords(ctx, undefined, "history", warnings, floorMs);
@@ -313,7 +550,7 @@ async function foldRawIntoDays(
     }
   };
 
-  for (const parser of getParsers(undefined)) {
+  for (const parser of ctx.parsers ?? getParsers(undefined)) {
     // Per-file bounded-read faults surface here for visibility. Callers decide
     // whether the resulting fold may be persisted; full rebuilds abort every
     // write when any provider is incomplete, while recent-window rebuilds also

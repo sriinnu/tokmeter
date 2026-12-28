@@ -34,6 +34,7 @@ final class PanelVisibility: ObservableObject {
     static var treatOffscreenAsVisibleForTests = false
 
     private var observers: [NSObjectProtocol] = []
+    private var resignRecheckTask: Task<Void, Never>?
     private weak var window: NSWindow?
 
     init(managesWindowFrame: Bool = true) {
@@ -55,7 +56,8 @@ final class PanelVisibility: ObservableObject {
         screenHeight = window.screen?.visibleFrame.height ?? screenHeight
         fitWindow()
 
-        let refreshVisibility: @Sendable (Notification) -> Void = { [weak self, weak window] _ in
+        let refreshVisibility: @Sendable (Notification) -> Void = { [weak self, weak window] note in
+            let name = note.name
             Task { @MainActor in
                 guard let self, let window, self.window === window else { return }
                 let nowVisible = Self.computeIsVisible(for: window)
@@ -66,6 +68,30 @@ final class PanelVisibility: ObservableObject {
                 if nowVisible && self.managesWindowFrame {
                     self.topEdge = window.frame.maxY
                     self.fitWindow()
+                }
+                // NSWindow.isVisible is not KVO-compliant, and MenuBarExtra(.window)
+                // can order out its window just after resigning key/active. Schedule a
+                // short deferred recheck when it still reports visible at resign time.
+                if name == NSWindow.didResignKeyNotification || name == NSApplication.didResignActiveNotification {
+                    self.resignRecheckTask?.cancel()
+                    self.resignRecheckTask = nil
+                    if nowVisible {
+                        self.resignRecheckTask = Task { @MainActor [weak self, weak window] in
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                            guard !Task.isCancelled,
+                                  let self,
+                                  let window,
+                                  self.window === window else { return }
+                            let rechecked = Self.computeIsVisible(for: window)
+                            if self.isVisible != rechecked {
+                                self.isVisible = rechecked
+                            }
+                            self.resignRecheckTask = nil
+                        }
+                    }
+                } else if !nowVisible || name == NSWindow.didBecomeKeyNotification {
+                    self.resignRecheckTask?.cancel()
+                    self.resignRecheckTask = nil
                 }
             }
         }
@@ -84,12 +110,21 @@ final class PanelVisibility: ObservableObject {
         }
 
         observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main,
+            using: refreshVisibility
+        ))
+
+        observers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
         ) { [weak self, weak window] _ in
             Task { @MainActor in
                 guard let self, let window, self.window === window else { return }
+                self.resignRecheckTask?.cancel()
+                self.resignRecheckTask = nil
                 self.isVisible = false
             }
         })
@@ -156,12 +191,15 @@ final class PanelVisibility: ObservableObject {
     }
 
     func detach() {
+        resignRecheckTask?.cancel()
+        resignRecheckTask = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         window = nil
     }
 
     deinit {
+        resignRecheckTask?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 }

@@ -370,4 +370,81 @@ final class TokmeterLoaderRecoveryTests: XCTestCase {
         XCTAssertEqual(loader.consecutiveTimeouts, 0)
         XCTAssertEqual(loader.daemonPhase, .live)
     }
+
+    func testBarSnapshotResponseDecodesWithAndWithoutCatchupProgress() throws {
+        let withoutJSON = #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[]}"#
+        let without = try JSONDecoder().decode(BarSnapshotResponse.self, from: Data(withoutJSON.utf8))
+        XCTAssertNil(without.catchup)
+
+        let withJSON = #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[],"catchup":{"active":true,"sealed":3,"total":10,"gapStart":"2026-12-17","through":"2026-12-26"}}"#
+        let withCatchup = try JSONDecoder().decode(BarSnapshotResponse.self, from: Data(withJSON.utf8))
+        XCTAssertEqual(
+            withCatchup.catchup,
+            CatchupProgress(active: true, sealed: 3, total: 10, gapStart: "2026-12-17", through: "2026-12-26")
+        )
+    }
+
+    @MainActor
+    func testLoaderTracksAndClearsCatchupProgress() async {
+        let quickJSON = """
+        {
+          "ready": true,
+          "stats": {
+            "totalTokens": 12000, "totalCost": 3.25, "inputTokens": 3000, "outputTokens": 900,
+            "cacheReadTokens": 7500, "cacheWriteTokens": 400, "reasoningTokens": 200,
+            "totalRecords": 14, "projects": 1, "models": 1, "providers": 1,
+            "activeDays": 1, "longestStreak": 1, "firstUsed": 1763300000000, "lastUsed": 1764003600000
+          }
+        }
+        """
+        var catchupActive = true
+        SequenceURLProtocol.reset()
+        SequenceURLProtocol.handler = { request, _ in
+            if request.url?.path == "/api/quick" {
+                return (200, [:], Data(quickJSON.utf8), nil)
+            }
+            if request.url?.path == "/api/bar-snapshot" {
+                let body = catchupActive
+                    ? #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[],"catchup":{"active":true,"sealed":2,"total":5,"gapStart":"2026-12-22","through":"2026-12-26"}}"#
+                    : #"{"daily":[],"models":[],"todayModels":[],"sessions":[],"todayProjects":[],"partialErrors":[]}"#
+                return (200, [:], Data(body.utf8), nil)
+            }
+            return (404, [:], Data("{}".utf8), nil)
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SequenceURLProtocol.self]
+        let client = DaemonClient(pidPaths: [], tokenPaths: [], session: URLSession(configuration: cfg))
+        let loader = TokmeterLoader(client: client, startPolling: false)
+
+        await loader.loadData()
+        XCTAssertEqual(
+            loader.catchupProgress,
+            CatchupProgress(active: true, sealed: 2, total: 5, gapStart: "2026-12-22", through: "2026-12-26")
+        )
+
+        catchupActive = false
+        await loader.loadData()
+        XCTAssertNil(loader.catchupProgress)
+    }
+
+    @MainActor
+    func testPanelVisibilityDropsToFalseWhenWindowOrdersOut() async {
+        PanelVisibility.treatOffscreenAsVisibleForTests = false
+        let visibility = PanelVisibility(managesWindowFrame: false)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        visibility.attach(to: window)
+        // Simulate MenuBarExtra ordering out right after didResignKeyNotification.
+        window.orderFront(nil)
+        visibility.isVisible = true
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        window.orderOut(nil)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(visibility.isVisible)
+        visibility.detach()
+    }
 }

@@ -723,6 +723,14 @@ struct AgentMissionPayload: Codable, Equatable {
     let nodes: [AgentAttributionNode]
 }
 
+struct CatchupProgress: Decodable, Equatable {
+    let active: Bool
+    let sealed: Int
+    let total: Int
+    let gapStart: String
+    let through: String
+}
+
 /// Consolidated Phase-2 payload from GET /api/bar-snapshot (1 round-trip).
 struct BarSnapshotResponse: Decodable {
     let daily: [DailyData]?
@@ -742,4 +750,5 @@ struct BarSnapshotResponse: Decodable {
     let partialErrors: [String]?
     let refreshing: Bool?
     let computedAt: Double?
+    let catchup: CatchupProgress?
 }
