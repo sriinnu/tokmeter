@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sriinnu/tokmeter",
   "title": "Tokmeter — AI Agent Usage & Cost",
-  "description": "Tokens and cost for Claude Code, Codex and 22 more AI coding agents, from local session files.",
-  "websiteUrl": "https://github.com/sriinnu/tokmeter",
+  "description": "Tokens and cost for Claude Code, Codex and 23 more AI coding agents, from local session files.",
+  "websiteUrl": "https://tokmeter.srinivas.dev",
   "repository": {
     "url": "https://github.com/sriinnu/tokmeter",
     "source": "github"
@@ -15,6 +15,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sriinnu/tokmeter-mcp",
       "version": "1.30.4",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },

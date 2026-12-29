@@ -6,7 +6,7 @@
 // and is loaded via `launchctl bootstrap`. launchd handles missed events:
 // if the machine is asleep at 00:05, the job fires when it wakes up.
 
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,7 +41,7 @@ function xmlEscape(s: string): string {
 function resolveLaunchCommand(): { description: string; shellCommand: string } {
   // (1) `which tokmeter` — covers npm -g, brew install, manual /usr/local
   try {
-    const path = execSync("/usr/bin/which tokmeter", { encoding: "utf8" }).trim();
+    const path = execFileSync("/usr/bin/which", ["tokmeter"], { encoding: "utf8" }).trim();
     if (path && existsSync(path)) {
       return {
         description: `tokmeter binary on PATH (${path})`,
@@ -161,7 +161,9 @@ export function installDailyCron(): void {
 
   // Reload if already loaded — bootout fails when not loaded; that's fine.
   try {
-    execSync(`launchctl bootout gui/$(id -u)/${LABEL}`, { stdio: "ignore" });
+    execFileSync("launchctl", ["bootout", `gui/${process.getuid?.() ?? 0}/${LABEL}`], {
+      stdio: "ignore",
+    });
   } catch {
     // Expected on first install — there's nothing to bootout yet.
   }
@@ -181,7 +183,9 @@ export function installDailyCron(): void {
 
 export function uninstallDailyCron(): void {
   try {
-    execSync(`launchctl bootout gui/$(id -u)/${LABEL}`, { stdio: "ignore" });
+    execFileSync("launchctl", ["bootout", `gui/${process.getuid?.() ?? 0}/${LABEL}`], {
+      stdio: "ignore",
+    });
   } catch {
     // Not loaded — nothing to bootout, that's the success path for uninstall.
   }
@@ -199,21 +203,29 @@ export function cronStatus(): void {
   console.log(`Plist file: ${installed ? "present" : "absent"} (${PLIST_PATH})`);
   if (!installed) return;
 
+  let output = "";
   try {
-    const output = execSync(`launchctl print gui/$(id -u)/${LABEL} 2>&1 || true`, {
+    output = execFileSync("launchctl", ["print", `gui/${process.getuid?.() ?? 0}/${LABEL}`], {
       encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
     });
-    if (output.includes("could not find")) {
-      console.log("launchd: not loaded");
-    } else {
-      const stateLine = output.split("\n").find((l) => l.trim().startsWith("state ="));
-      const lastExitLine = output.split("\n").find((l) => l.trim().startsWith("last exit code"));
-      console.log("launchd: loaded");
-      if (stateLine) console.log(`  ${stateLine.trim()}`);
-      if (lastExitLine) console.log(`  ${lastExitLine.trim()}`);
+  } catch (err) {
+    const e = err as { stdout?: string | Buffer; stderr?: string | Buffer };
+    output = `${e.stdout ? String(e.stdout) : ""}${e.stderr ? String(e.stderr) : ""}`;
+    if (!output.includes("could not find")) {
+      console.log("launchd: status unavailable (launchctl print failed)");
+      console.log(`Logs: ${LOG_PATH}`);
+      return;
     }
-  } catch {
-    console.log("launchd: status unavailable (launchctl print failed)");
+  }
+  if (output.includes("could not find")) {
+    console.log("launchd: not loaded");
+  } else {
+    const stateLine = output.split("\n").find((l) => l.trim().startsWith("state ="));
+    const lastExitLine = output.split("\n").find((l) => l.trim().startsWith("last exit code"));
+    console.log("launchd: loaded");
+    if (stateLine) console.log(`  ${stateLine.trim()}`);
+    if (lastExitLine) console.log(`  ${lastExitLine.trim()}`);
   }
   console.log(`Logs: ${LOG_PATH}`);
 }

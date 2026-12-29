@@ -1,0 +1,9 @@
+name: "tokmeter CodeQL config"
+
+queries:
+  - uses: security-extended
+
+paths-ignore:
+  - packages/web/dist
+  - packages/*/dist
+  - packages/macos-bar/.build
