@@ -5,6 +5,9 @@
 # with the PRIVATE key (kept secret on your release machine) and verified by
 # the app using the PUBLIC key embedded in Info.plist (SUPublicEDKey).
 #
+# Note: Release builds read ~/.config/tokmeter/sparkle_private_key, never the
+# macOS Keychain.
+#
 # Output:
 #   sparkle_ed25519_priv      # secret — KEEP OFF GITHUB, mode 0600
 #   sparkle_ed25519_priv.pub  # base64 public key — paste into Info.plist
@@ -56,8 +59,6 @@ echo "==> Found generate_keys at: ${GEN_TOOL}"
 echo "==> Generating ed25519 keypair via ${GEN_TOOL}"
 "${GEN_TOOL}" > generate_keys.out 2>&1 || true
 
-# generate_keys writes the private key to ~/Library/Application Support/...
-# and prints the public key to stdout. We capture both into project-local files.
 PUBLIC_KEY=$(grep -E '^[A-Za-z0-9+/=]{40,}$' generate_keys.out | tail -1 || true)
 
 if [[ -z "${PUBLIC_KEY}" ]]; then
@@ -67,20 +68,17 @@ if [[ -z "${PUBLIC_KEY}" ]]; then
     exit 3
 fi
 
-# Sparkle stores the private key in the macOS keychain. Export it so we have
-# a portable copy under our control.
-SECURITY_LABEL="https://sparkle-project.org"
-PRIV_KEY=$(security find-generic-password -a "ed25519" -s "${SECURITY_LABEL}" -w 2>/dev/null || true)
-if [[ -z "${PRIV_KEY}" ]]; then
-    echo "WARNING: could not find private key in keychain at label '${SECURITY_LABEL}'"
+# Sparkle 2's generate_keys exports the private key directly with -x.
+# Release builds read ~/.config/tokmeter/sparkle_private_key, never the Keychain.
+if ! "${GEN_TOOL}" -x "${PRIV}" >/dev/null 2>&1 || [[ ! -s "${PRIV}" ]]; then
+    echo "WARNING: could not export private key with ${GEN_TOOL} -x ${PRIV}"
     echo "         Sparkle will still work via the keychain, but you have no portable backup."
     echo "         Public key (paste into Info.plist SUPublicEDKey if needed):"
     echo "${PUBLIC_KEY}"
-    rm -f generate_keys.out
+    rm -f "${PRIV}" generate_keys.out
     exit 0
 fi
 
-echo "${PRIV_KEY}" > "${PRIV}"
 chmod 600 "${PRIV}"
 echo "${PUBLIC_KEY}" > "${PUB}"
 chmod 644 "${PUB}"

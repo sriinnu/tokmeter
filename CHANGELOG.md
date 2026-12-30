@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.30.5] - 2026-12-29
+
+### Security
+
+- Closed transitive dependency advisories in `bun.lock` (`es-toolkit` `1.52.0` → `1.54.0` for `GHSA-mc5p-3gj7-h877` via root override; `hono` `4.13.21` → `4.13.28` for `GHSA-fchq-xxfc-3c5m`), carried Dependabot minor-and-patch updates (`@modelcontextprotocol/sdk` `1.32.3`, `@biomejs/biome` `2.6.12`, `vite` `8.4.6`, `three` `0.188.0`, `radix-ui` `1.9.1`, `lucide-react` `1.96.0`), and added a 7-day `minimumReleaseAge` cooldown in `bunfig.toml`.
+- Added SHA-pinned CodeQL (`javascript-typescript`, `actions`), OpenSSF Scorecard, PR Dependency Review, CI and daily scheduled `bun audit`, and a raw-bidi (Trojan Source) guard in CI.
+- Eliminated shell interpolation in `packages/cli/src/cron.ts` (`execFileSync` only), replaced literal UTF-8 `U+202E` characters in security tests with `\u202e` escapes, and switched `packages/macos-bar/generate-sparkle-keys.sh` from `security find-generic-password` to Sparkle's `generate_keys -x` with LF endings.
+
+### Changed
+
+- Updated `packages/mcp/server.json` (`runtimeHint: "npx"`, `websiteUrl: "https://tokmeter.srinivas.dev"`, 25 built-in agents), refreshed `llms-install.md` (Node 22+, 25 agents, 24 read-only tools), and added a 400×400 PNG icon (`docs/assets/tokmeter-icon-400.png`) for MCP directory submissions.
+
 ## [1.30.4] - 2026-12-28
 
 ### Added

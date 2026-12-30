@@ -188,7 +188,7 @@ describe("live poller trust boundaries", () => {
           cascadeModelConfigData: {
             clientModelConfigs: [
               {
-                label: "Gemini\u001b]0;owned\u0007 Pro‮",
+                label: "Gemini\u001b]0;owned\u0007 Pro\u202e",
                 quotaInfo: { resetTime: "2026-01-01\u001b[2J", remainingFraction: 0.5 },
               },
               { label: "\u001b[31m" },

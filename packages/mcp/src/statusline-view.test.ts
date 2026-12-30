@@ -589,13 +589,13 @@ describe("helpers", () => {
 });
 
 describe("text from outside", () => {
-  const hostile = "main\u001b]0;owned\u0007\u001b[2Jx‮";
+  const hostile = "main\u001b]0;owned\u0007\u001b[2Jx\u202e";
 
   test("a branch name cannot emit terminal controls", () => {
     const out = plain(base({ git: { branch: hostile, dirty: 1 } }));
     expect(out).not.toContain("\u001b");
     expect(out).not.toContain("\u0007");
-    expect(out).not.toContain("‮");
+    expect(out).not.toContain("\u202e");
     expect(out).toContain("main");
   });
 
@@ -610,7 +610,7 @@ describe("text from outside", () => {
     );
     expect(out).not.toContain("\u001b");
     expect(out).not.toContain("\u0007");
-    expect(out).not.toContain("‮");
+    expect(out).not.toContain("\u202e");
   });
 });
 
