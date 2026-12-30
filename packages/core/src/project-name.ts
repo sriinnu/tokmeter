@@ -338,15 +338,20 @@ export function canonicalizeProjectName(rawProject: string, fallback = "unknown"
     : stripWorkspaceSuffix(normalized) || fallback;
 }
 
+function trimEdgeDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) start++;
+  while (end > start && value.charCodeAt(end - 1) === 45) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 /**
  * Build a case-insensitive comparison key from any raw project identifier.
  */
 export function projectMatchKey(rawProject: string, fallback = "unknown"): string {
   const canonicalProject = canonicalizeProjectName(rawProject, fallback);
-  const key = canonicalProject
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  const key = trimEdgeDashes(canonicalProject.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
 
   return key || fallback.toLowerCase();
 }

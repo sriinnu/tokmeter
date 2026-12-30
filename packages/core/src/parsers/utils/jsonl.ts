@@ -2,7 +2,7 @@
  * @sriinnu/tokmeter-core — Bounded JSON and JSONL streaming readers.
  */
 
-import { type FileHandle, open, readFile, stat } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
 
 const MAX_JSONL_LINE_CHARS = 8 * 1024 * 1024;
 const OVERSIZED_KEEP_BYTES = 64 * 1024;
@@ -347,12 +347,17 @@ async function streamJsonlFile<T>(
 
 /** Read and parse JSON safely. */
 export async function readJsonFile<T>(path: string): Promise<T> {
-  const fileStat = await stat(path);
-  if (fileStat.size > MAX_JSONL_INPUT_BYTES) {
-    throw new Error(`JSON input limit (${MAX_JSONL_INPUT_BYTES} bytes) exceeded for ${path}`);
+  const fh = await open(path, "r");
+  try {
+    const fileStat = await fh.stat();
+    if (fileStat.size > MAX_JSONL_INPUT_BYTES) {
+      throw new Error(`JSON input limit (${MAX_JSONL_INPUT_BYTES} bytes) exceeded for ${path}`);
+    }
+    const raw = await fh.readFile("utf-8");
+    return JSON.parse(raw) as T;
+  } finally {
+    await fh.close();
   }
-  const raw = await readFile(path, "utf-8");
-  return JSON.parse(raw) as T;
 }
 
 /** Read JSONL file and parse each line. Malformed input is incomplete. A bounded

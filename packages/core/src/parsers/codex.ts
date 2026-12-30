@@ -528,43 +528,46 @@ async function readSessionMeta(
   let mtimeMs = 0;
   let sizeBytes = 0;
   try {
-    const st = await stat(file);
-    mtimeMs = st.mtimeMs;
-    sizeBytes = isZst(file) ? await rolloutSize(file) : st.size;
-    const fd = await open(file, "r");
-    try {
-      let text: string;
-      if (isZst(file)) {
-        // session_meta is among the first events; decompress and keep the head.
-        text = await readZstHead(file, 65_536);
-      } else {
+    let text: string;
+    if (isZst(file)) {
+      const st = await stat(file);
+      mtimeMs = st.mtimeMs;
+      sizeBytes = await rolloutSize(file);
+      // session_meta is among the first events; decompress and keep the head.
+      text = await readZstHead(file, 65_536);
+    } else {
+      const fd = await open(file, "r");
+      try {
+        const st = await fd.stat();
+        mtimeMs = st.mtimeMs;
+        sizeBytes = st.size;
         const buf = Buffer.alloc(Math.min(65_536, st.size));
         await fd.read(buf, 0, buf.length, 0);
         text = buf.toString("utf-8");
+      } finally {
+        await fd.close();
       }
-      // Scan the first few JSONL lines for a session_meta event.
-      const lines = text.split("\n").slice(0, 20);
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const evt = JSON.parse(line) as CodexEvent;
-          if (evt.type === "session_meta" && evt.payload) {
-            // FIRST session_meta only — subagent rollouts append a replay of
-            // the PARENT's session_meta right after their own, and reading
-            // that one would misattribute the file to the parent thread.
-            const p = evt.payload;
-            const agentMeta = extractCodexAgentMeta(p);
-            sessionId = p.id ?? "";
-            forkedFromId = p.forked_from_id ?? null;
-            isSubagent = agentMeta.isSubagent;
-            break;
-          }
-        } catch {
-          // partial line — ignore
+    }
+    // Scan the first few JSONL lines for a session_meta event.
+    const lines = text.split("\n").slice(0, 20);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const evt = JSON.parse(line) as CodexEvent;
+        if (evt.type === "session_meta" && evt.payload) {
+          // FIRST session_meta only — subagent rollouts append a replay of
+          // the PARENT's session_meta right after their own, and reading
+          // that one would misattribute the file to the parent thread.
+          const p = evt.payload;
+          const agentMeta = extractCodexAgentMeta(p);
+          sessionId = p.id ?? "";
+          forkedFromId = p.forked_from_id ?? null;
+          isSubagent = agentMeta.isSubagent;
+          break;
         }
+      } catch {
+        // partial line — ignore
       }
-    } finally {
-      await fd.close();
     }
   } catch (error) {
     onWarning?.(

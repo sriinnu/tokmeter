@@ -6,9 +6,11 @@ import {
   BUILT_IN_THEME_IDS,
   configFilePath,
   loadConfig,
+  readPath,
   STATUSLINE_DENSITIES,
   STATUSLINE_STYLES,
   setConfigValue,
+  writePath,
 } from "./config-service.js";
 import {
   getConfigPath,
@@ -257,5 +259,19 @@ describe("statusline config & palette resolution", () => {
     expect(hc.variant).toBe("dark");
     expect(hc.ok).toBe("#00ddff");
     expect(hc.bad).toBe("#ff7b00"); // orange, CVD-safe instead of red
+  });
+
+  it("blocks prototype pollution segments in readPath and writePath", () => {
+    const obj: Record<string, unknown> = { nested: { value: 42 } };
+    expect(readPath(obj, "nested.value")).toBe(42);
+    expect(readPath(obj, "__proto__.polluted")).toBeUndefined();
+    expect(readPath(obj, "constructor.prototype.polluted")).toBeUndefined();
+    expect(readPath(obj, "nested.toString")).toBeUndefined();
+
+    expect(() => writePath(obj, "__proto__.polluted", true)).toThrow(/Invalid config path segment/);
+    expect(() => writePath(obj, "nested.constructor.prototype.polluted", true)).toThrow(
+      /Invalid config path segment/
+    );
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
   });
 });

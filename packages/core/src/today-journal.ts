@@ -44,9 +44,7 @@ import {
   fsyncSync,
   openSync,
   readdirSync,
-  readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -54,7 +52,7 @@ import { join, resolve, sep } from "node:path";
 import { isValidRecord, recordFingerprint } from "./aggregates.js";
 import { endOfLocalDay, localDateKey, localDayBounds, startOfLocalDay } from "./date-utils.js";
 import { sanitizeDataLabel } from "./display-safety.js";
-import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
+import { ensurePrivateDirectory, readPrivateFileUtf8, withFileLockSync } from "./private-files.js";
 import {
   mergeResponseMaxima,
   reconcileResponseRecords,
@@ -251,13 +249,14 @@ export function pruneJournalPaths(homeDir: string, deletedPaths: string[]): void
 function readJournal(homeDir: string, date: string): JournalFile | null {
   const path = journalPath(homeDir, date);
   ensurePrivateDirectory(journalDir(homeDir));
-  if (!existsSync(path)) return null;
   try {
-    ensurePrivateFile(path);
-    if (statSync(path).size > MAX_JOURNAL_BYTES) {
-      throw new JournalLimitError(`Today journal exceeds ${MAX_JOURNAL_BYTES} bytes: ${path}`);
-    }
-    const raw = JSON.parse(readFileSync(path, "utf-8"));
+    const rawText = readPrivateFileUtf8(path, {
+      maxBytes: MAX_JOURNAL_BYTES,
+      onTooLarge: () =>
+        new JournalLimitError(`Today journal exceeds ${MAX_JOURNAL_BYTES} bytes: ${path}`),
+    });
+    if (rawText === null) return null;
+    const raw = JSON.parse(rawText);
     if (
       raw?.version !== 1 ||
       raw.date !== date ||

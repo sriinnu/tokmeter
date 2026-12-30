@@ -26,6 +26,28 @@ const publicDataPath = join(publicDir, "data.json");
 
 const DAEMON_SUMMARY_URL = "http://127.0.0.1:9877/api/summary";
 const DAEMON_FETCH_TIMEOUT_MS = 3_000;
+const MAX_DAEMON_SUMMARY_BYTES = 50 * 1024 * 1024;
+
+function isValidSummaryShape(value: unknown): value is TokmeterSummary {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  const meta = s.meta;
+  const hasMeta =
+    meta !== null &&
+    typeof meta === "object" &&
+    !Array.isArray(meta) &&
+    typeof (meta as Record<string, unknown>).lastScanAt === "number" &&
+    Number.isFinite((meta as Record<string, unknown>).lastScanAt);
+  return (
+    hasMeta &&
+    s.totals !== null &&
+    typeof s.totals === "object" &&
+    !Array.isArray(s.totals) &&
+    Array.isArray(s.daily) &&
+    Array.isArray(s.models) &&
+    Array.isArray(s.projects)
+  );
+}
 
 /**
  * Ensures the web package always has a fallback `public/data.json` summary.
@@ -102,7 +124,10 @@ async function fetchDaemonSummary(): Promise<TokmeterSummary | null> {
       signal: AbortSignal.timeout(DAEMON_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) return null;
-    return (await res.json()) as TokmeterSummary;
+    const raw = await res.text();
+    if (Buffer.byteLength(raw, "utf-8") > MAX_DAEMON_SUMMARY_BYTES) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidSummaryShape(parsed) ? parsed : null;
   } catch {
     return null; // daemon offline — fall back to cache/scan
   }

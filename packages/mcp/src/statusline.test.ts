@@ -9,6 +9,7 @@ import {
   afterOutput,
   buildAmbientStatusView,
   cacheFromInput,
+  cleanModelName,
   colorEnabled,
   findProjectTotal,
   formatAge,
@@ -237,6 +238,18 @@ describe("gitHeadPath — where a checkout's HEAD lives", () => {
     expect(gitHeadPath(broken)).toBeNull();
     writeFileSync(join(broken, ".git"), "not a pointer\n");
     expect(gitHeadPath(broken)).toBeNull();
+  });
+});
+
+describe("cleanModelName — linear [1m] stripping", () => {
+  test("handles normal names and 50k whitespace without backtracking", () => {
+    expect(cleanModelName("claude-sonnet-4-6-20260101")).toBe("sonnet-4-6");
+    expect(cleanModelName("claude-sonnet-4-6-20260101[1m]")).toBe("sonnet-4-6-20260101 ∞");
+    expect(cleanModelName("claude-opus-4-6   [1M]")).toBe("opus-4-6 ∞");
+    const t0 = performance.now();
+    expect(cleanModelName(`claude-opus-4${" ".repeat(50_000)}x`)).toContain("opus-4");
+    expect(cleanModelName(`claude-opus-4${" ".repeat(50_000)}[1m]`)).toBe("opus-4 ∞");
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });
 

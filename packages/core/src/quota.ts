@@ -396,24 +396,29 @@ export async function readGrokBotQuota(
     const file = join(dir, name);
     let result: QuotaSample | null;
     try {
-      const st = await stat(file);
-      const hit = grokBotCache.get(file);
-      if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
-        result = hit.result;
-      } else {
-        if (st.size > GROK_BOT_MAX_BYTES) {
-          onNotice?.("Grok Bot's weekly usage cache is unexpectedly large; skipped");
-          result = null;
+      const fh = await open(file, "r");
+      try {
+        const st = await fh.stat();
+        const hit = grokBotCache.get(file);
+        if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+          result = hit.result;
         } else {
-          const parsed = grokBotQuotaFromCache(readFileSync(file, "utf8"));
-          if ("notice" in parsed) {
-            onNotice?.(parsed.notice);
+          if (st.size > GROK_BOT_MAX_BYTES) {
+            onNotice?.("Grok Bot's weekly usage cache is unexpectedly large; skipped");
             result = null;
           } else {
-            result = parsed;
+            const parsed = grokBotQuotaFromCache(await fh.readFile("utf8"));
+            if ("notice" in parsed) {
+              onNotice?.(parsed.notice);
+              result = null;
+            } else {
+              result = parsed;
+            }
           }
+          grokBotCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, result });
         }
-        grokBotCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, result });
+      } finally {
+        await fh.close();
       }
     } catch {
       continue; // vanished or unreadable between readdir and read

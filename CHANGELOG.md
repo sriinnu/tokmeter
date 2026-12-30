@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Guarded config path traversal in `packages/core/src/config-service.ts` and `packages/cli/src/config.ts` against prototype pollution (`__proto__`, `constructor`, `prototype` and `Object.hasOwn` checks).
+- Replaced polynomial regex backtracking with O(n) string helpers in `packages/core/src/pricing.ts` (`stripEffortSuffix`), `packages/core/src/project-name.ts` & `packages/mcp/src/daemon/snapshots.ts` (`trimEdgeDashes`), and `packages/mcp/src/statusline.ts` (`cleanModelName`).
+- Sanitized logged request URLs and error messages with `%s` format placeholders and fixed generic 500 JSON responses in `packages/mcp/src/daemon/http-api.ts` (eliminating tainted format string, log injection, and internal error/stack exposure).
+- Added atomic `readPrivateFileUtf8` (`O_RDONLY | O_NOFOLLOW`, `fstatSync`, `fchmodSync`) and eliminated all 21 production file-system TOCTOU sites across `core`, `cli`, and `mcp` (plus atomic temp-file writes in `installer.ts`).
+- Renamed `sessionSecret` → `sessionId` in `packages/web/scripts/dashboard-server.mjs`, added size cap and strict shape validation on daemon responses in `packages/web/scripts/ensure-summary.ts`, pinned `npm@11.21.0` tarball by SHA-512 in `.github/workflows/publish.yml`, and excluded `**/*.test.ts(x)` from CodeQL.
+
 ## [1.30.5] - 2026-12-29
 
 ### Security

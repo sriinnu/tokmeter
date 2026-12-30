@@ -7,3 +7,7 @@ paths-ignore:
   - packages/web/dist
   - packages/*/dist
   - packages/macos-bar/.build
+  # Test files are not shipped and intentionally pair statSync with
+  # readFileSync/writeFileSync to assert inode and permission invariants.
+  - "**/*.test.ts"
+  - "**/*.test.tsx"

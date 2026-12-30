@@ -528,15 +528,17 @@ function getGitInfo(cwd: string): GitInfo | null {
 export function gitHeadPath(cwd: string): string | null {
   const dotGit = join(cwd, ".git");
   try {
-    if (statSync(dotGit).isDirectory()) {
-      const head = join(dotGit, "HEAD");
-      return existsSync(head) ? head : null;
-    }
-    const match = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf-8").slice(0, 4096));
+    const content = readFileSync(dotGit, "utf-8").slice(0, 4096);
+    const match = /^gitdir: (.+)$/m.exec(content);
     if (!match) return null;
     const head = join(resolve(cwd, match[1].trim()), "HEAD");
     return existsSync(head) ? head : null;
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EISDIR" || code === "EPERM") {
+      const head = join(dotGit, "HEAD");
+      return existsSync(head) ? head : null;
+    }
     return null;
   }
 }
@@ -901,10 +903,13 @@ async function getStatuslineContextCached(
   return { state: "down" };
 }
 
-function cleanModelName(raw: string): string {
+export function cleanModelName(raw: string): string {
   let name = raw;
   if (name.startsWith("claude-")) name = name.slice(7).replace(/-\d{8}$/, "");
-  return name.replace(/\s*\[1m\]$/i, " ∞");
+  if (name.toLowerCase().endsWith("[1m]")) {
+    return `${name.slice(0, -4).trimEnd()} ∞`;
+  }
+  return name;
 }
 
 function toRateWindowView(w: QuotaWindow | undefined): RateWindowView | undefined {

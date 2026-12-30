@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { filterByProject } from "./aggregator.js";
+import { stripEffortSuffix } from "./pricing.js";
 import {
   canonicalizeProjectName,
   projectMatchKey,
@@ -141,5 +142,20 @@ describe("project-name helpers", () => {
     expect(filterByProject(records, "/mnt/c/Acme/WeatherApp/frontend")).toHaveLength(1);
     expect(filterByProject(records, "-mnt-c-Acme-WeatherApp-frontend")).toHaveLength(1);
     expect(projectNameIncludes("WeatherApp/frontend", "frontend")).toBe(true);
+  });
+
+  it("handles pathological repeated dash and effort-suffix inputs in linear time", () => {
+    const dashes = "-".repeat(50_000);
+    const t0 = performance.now();
+    expect(projectMatchKey(`a${dashes}b`)).toBe("a-b");
+    expect(projectMatchKey(dashes)).toBe("unknown");
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    const lowRun = `gemini-4-neon${"-low".repeat(12_500)}x`;
+    const t1 = performance.now();
+    expect(stripEffortSuffix(lowRun)).toBe(lowRun);
+    expect(stripEffortSuffix(`gemini-4-neon${"-low".repeat(12_500)}`)).toBe("gemini-4-neon");
+    expect(stripEffortSuffix("gpt-5-mini-fast")).toBe("gpt-5-mini-fast");
+    expect(performance.now() - t1).toBeLessThan(100);
   });
 });

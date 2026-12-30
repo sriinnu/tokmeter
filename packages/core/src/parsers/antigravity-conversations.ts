@@ -35,11 +35,11 @@ import { recordReaderSkips } from "./utils/reader-metrics.js";
  * same files without tokmeter's code.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { sanitizeDataLabel } from "../display-safety.js";
-import { ensurePrivateDirectory, ensurePrivateFile, writePrivateFile } from "../private-files.js";
+import { ensurePrivateDirectory, readPrivateFileUtf8, writePrivateFile } from "../private-files.js";
 import { canonicalizeProjectName } from "../project-name.js";
 import type { ScanFilterOptions, TokenRecord } from "../types.js";
 import { ConversationReader } from "./antigravity-reader.js";
@@ -415,41 +415,38 @@ function getHomeEnumCache(homeDir: string): Map<string, EnumCacheEntry> {
   if (!loadedEnumHomes.has(homeKey)) {
     loadedEnumHomes.add(homeKey);
     const path = enumCachePath(homeKey);
-    if (existsSync(path)) {
-      try {
-        ensurePrivateFile(path);
-        const st = statSync(path);
-        if (st.size <= MAX_ENUM_CACHE_BYTES) {
-          const parsed = JSON.parse(readFileSync(path, "utf-8")) as SerializedEnumCacheFile;
-          if (
-            parsed &&
-            typeof parsed === "object" &&
-            !Array.isArray(parsed) &&
-            parsed.version === ENUM_CACHE_VERSION &&
-            parsed.entries &&
-            typeof parsed.entries === "object" &&
-            !Array.isArray(parsed.entries)
-          ) {
-            for (const [dbPath, entry] of Object.entries(parsed.entries)) {
-              if (
-                !entry ||
-                typeof entry !== "object" ||
-                Array.isArray(entry) ||
-                typeof entry.key !== "string"
-              ) {
-                continue;
-              }
-              cache.set(dbPath, {
-                key: entry.key,
-                ids: parseStringMap(entry.ids),
-                displays: parseStringMap(entry.displays),
-              });
+    try {
+      const raw = readPrivateFileUtf8(path, { maxBytes: MAX_ENUM_CACHE_BYTES });
+      if (raw !== null) {
+        const parsed = JSON.parse(raw) as SerializedEnumCacheFile;
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          !Array.isArray(parsed) &&
+          parsed.version === ENUM_CACHE_VERSION &&
+          parsed.entries &&
+          typeof parsed.entries === "object" &&
+          !Array.isArray(parsed.entries)
+        ) {
+          for (const [dbPath, entry] of Object.entries(parsed.entries)) {
+            if (
+              !entry ||
+              typeof entry !== "object" ||
+              Array.isArray(entry) ||
+              typeof entry.key !== "string"
+            ) {
+              continue;
             }
+            cache.set(dbPath, {
+              key: entry.key,
+              ids: parseStringMap(entry.ids),
+              displays: parseStringMap(entry.displays),
+            });
           }
         }
-      } catch {
-        // Ignore corrupt or unreadable cache; it will rebuild cleanly from SQLite.
       }
+    } catch {
+      // Ignore corrupt or unreadable cache; it will rebuild cleanly from SQLite.
     }
   }
   return cache;

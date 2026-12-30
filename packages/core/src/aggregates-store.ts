@@ -29,7 +29,6 @@ import {
   fsyncSync,
   openSync,
   readdirSync,
-  readFileSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -55,7 +54,7 @@ import {
 import { contextPricing } from "./context-pricing.js";
 import { localDateKey } from "./date-utils.js";
 import type { DayPrice, DayPrices } from "./day-prices.js";
-import { ensurePrivateDirectory, ensurePrivateFile, withFileLockSync } from "./private-files.js";
+import { ensurePrivateDirectory, readPrivateFileUtf8, withFileLockSync } from "./private-files.js";
 import { mergeResponseMaxima, stableResponseKey } from "./response-identity.js";
 import type { TokenRecord } from "./types.js";
 
@@ -159,19 +158,9 @@ export function readDayFile(
   onRepair?: (message: string) => void
 ): DailyAggregate | null {
   const path = dayFilePath(homeDir, date);
-  let size = 0;
   try {
-    size = statSync(path).size;
-  } catch (error) {
-    if (isMissingPathError(error)) return null;
-    throw error;
-  }
-  try {
-    if (size > MAX_AGGREGATE_FILE_BYTES) {
-      throw new Error(`file exceeds ${MAX_AGGREGATE_FILE_BYTES} bytes`);
-    }
-    ensurePrivateFile(path);
-    const raw = readFileSync(path, "utf-8");
+    const raw = readPrivateFileUtf8(path, { maxBytes: MAX_AGGREGATE_FILE_BYTES });
+    if (raw === null) return null;
     const parsed = JSON.parse(raw) as DailyAggregate;
     if (parsed.date !== date) {
       throw new Error(`embedded date ${JSON.stringify(parsed.date)} does not match filename`);

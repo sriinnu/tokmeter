@@ -5,9 +5,12 @@ import {
   chmodSync,
   closeSync,
   constants,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -47,6 +50,43 @@ export function ensurePrivateFile(path: string): void {
   }
   assertOwned(path, st.uid);
   if ((st.mode & 0o777) !== 0o600) chmodSync(path, 0o600);
+}
+
+/**
+ * Atomically open, verify ownership/type/link-count/mode on the fd, enforce
+ * an optional byte cap, and read UTF-8 contents without TOCTOU races.
+ * Returns `null` when the file does not exist (`ENOENT`).
+ */
+export function readPrivateFileUtf8(
+  path: string,
+  options: { maxBytes?: number; onTooLarge?: (size: number) => Error } = {}
+): string | null {
+  const posix = process.platform !== "win32";
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (posix ? (constants.O_NOFOLLOW ?? 0) : 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1) {
+      throw new Error(`Private storage path is not a singly linked regular file: ${path}`);
+    }
+    assertOwned(path, st.uid);
+    if (posix && (st.mode & 0o777) !== 0o600) {
+      fchmodSync(fd, 0o600);
+    }
+    if (options.maxBytes !== undefined && st.size > options.maxBytes) {
+      throw options.onTooLarge
+        ? options.onTooLarge(st.size)
+        : new Error(`file exceeds ${options.maxBytes} bytes`);
+    }
+    return readFileSync(fd, "utf-8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** Atomic replacement; the new inode is 0600 regardless of process umask. */

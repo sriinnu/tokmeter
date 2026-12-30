@@ -594,7 +594,7 @@ async function getHttpSummaryPayload(): Promise<{
             ...cached.warnings,
             {
               scope: "cache",
-              message: `Live summary refresh failed — serving persisted cache (${toErrorMessage(error)}).`,
+              message: "Live summary refresh failed — serving persisted cache.",
             },
           ],
           "snapshot-only"
@@ -605,6 +605,16 @@ async function getHttpSummaryPayload(): Promise<{
 
     throw error;
   }
+}
+
+export function sanitizeLogField(value: string | undefined): string {
+  const input = (value ?? "").slice(0, 512);
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    out += code <= 0x1f || code === 0x7f ? " " : input[i];
+  }
+  return out;
 }
 
 function json(res: ServerResponse, data: unknown): void {
@@ -1042,8 +1052,12 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             await rescanHttpCore();
             json(res, { ok: true });
           } catch (err) {
+            console.error(
+              "POST /api/update-pricing failed: %s",
+              sanitizeLogField(toErrorMessage(err))
+            );
             res.writeHead(500);
-            json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            json(res, { ok: false, error: "Pricing update failed" });
           }
         } else if (pathname === "/api/rescan") {
           try {
@@ -1109,8 +1123,9 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
               json(res, { ok: true, started: true });
             }
           } catch (err) {
+            console.error("POST /api/rescan failed: %s", sanitizeLogField(toErrorMessage(err)));
             res.writeHead(500);
-            json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            json(res, { ok: false, error: "Rescan failed" });
           }
         } else if (pathname === "/api/session-push") {
           const MAX_PUSH_BYTES = 65_536;
@@ -1219,8 +1234,12 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
             const snapshot = await pollAntigravityLiveStatus();
             json(res, { ok: true, snapshot });
           } catch (err) {
+            console.error(
+              "POST /api/antigravity-live/fetch failed: %s",
+              sanitizeLogField(toErrorMessage(err))
+            );
             res.writeHead(500);
-            json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
+            json(res, { ok: false, error: "Antigravity live fetch failed" });
           }
         } else {
           res.writeHead(404);
@@ -1232,11 +1251,12 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
       res.writeHead(405);
       json(res, { error: "Method not allowed" });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (process.env.TOKMETER_DAEMON_DEBUG === "1" && err instanceof Error) {
-        console.error(`HTTP request failed [${req.url}]:`, err.stack);
+      const safeUrl = sanitizeLogField(req.url);
+      const safeMsg = sanitizeLogField(err instanceof Error ? err.message : String(err));
+      if (process.env.TOKMETER_DAEMON_DEBUG === "1" && err instanceof Error && err.stack) {
+        console.error("HTTP request failed [%s]: %s", safeUrl, err.stack);
       } else {
-        console.error(`HTTP request failed [${req.url}]: ${msg}`);
+        console.error("HTTP request failed [%s]: %s", safeUrl, safeMsg);
       }
       res.writeHead(500);
       json(res, { error: "Internal server error" });

@@ -14,6 +14,7 @@ import {
   copyFileSync,
   existsSync,
   constants as fsConstants,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   mkdtempSync,
@@ -162,9 +163,14 @@ function readBackupInfo(
   expectedId: string,
   archivePath: string
 ): BackupInfo | null {
-  const st = statSync(metaPath);
-  if (!st.isFile() || st.size > MAX_BACKUP_METADATA_BYTES) return null;
-  return parseBackupInfo(readFileSync(metaPath, "utf-8"), expectedId, archivePath);
+  const fd = openSync(metaPath, fsConstants.O_RDONLY);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_BACKUP_METADATA_BYTES) return null;
+    return parseBackupInfo(readFileSync(fd, "utf-8"), expectedId, archivePath);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function syncBackupFile(path: string): void {
