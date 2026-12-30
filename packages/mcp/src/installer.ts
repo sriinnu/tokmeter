@@ -13,7 +13,19 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  existsSync,
+  constants as fsConstants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +33,40 @@ import { C } from "./formatter.js";
 
 // ─── CLI Command Resolution ────────────────────────────────────────────────
 // Prefer the local compiled dist (node). Fall back to npx @sriinnu/tokmeter-mcp.
+
+function readTextIfExists(path: string): string | null {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function writeTextAtomic(path: string, content: string): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true });
+  const tmp = join(dir, `.${randomBytes(8).toString("hex")}.tmp`);
+  const fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+  try {
+    writeFileSync(fd, content, "utf-8");
+  } catch (err) {
+    closeSync(fd);
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+  closeSync(fd);
+  try {
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {}
+    throw err;
+  }
+}
 // We always use node + dist/cli.js for installed commands because:
 //  1. node is always in PATH (bun may not be in Claude Code's subprocess env)
 //  2. dist/cli.js works without a TypeScript runtime
@@ -448,7 +494,7 @@ export function installMCP(editors?: string[]): void {
     // Handle TOML-based configs (Codex)
     if (editor.configFormat === "toml") {
       const configPath = editor.configPath ?? editor.settingsPath;
-      let existingContent = existsSync(configPath) ? readFileSync(configPath, "utf-8") : null;
+      let existingContent = readTextIfExists(configPath);
       const beforeMigration = existingContent;
       for (const legacy of LEGACY_MCP_SERVER_NAMES) {
         if (existingContent?.includes(`[mcp_servers.${legacy}]`)) {
@@ -456,7 +502,7 @@ export function installMCP(editors?: string[]): void {
         }
       }
       if (existingContent !== beforeMigration && existingContent !== null) {
-        writeFileSync(configPath, existingContent, "utf-8");
+        writeTextAtomic(configPath, existingContent);
         console.log(C.dim(`    removed legacy drishti entry from ${editor.name}`));
       }
 
@@ -470,7 +516,7 @@ export function installMCP(editors?: string[]): void {
       const newContent = generateMcpToml(existingContent, serverName, cliCommand("mcp"));
 
       ensureDir(configPath);
-      writeFileSync(configPath, newContent, "utf-8");
+      writeTextAtomic(configPath, newContent);
 
       console.log(C.success(`  ✓ ${editor.name} — installed`));
       console.log(C.dim(`    ${configPath}`));
@@ -585,13 +631,11 @@ export function uninstallMCP(editors?: string[]): void {
     // Handle TOML-based configs (Codex)
     if (editor.configFormat === "toml") {
       const configPath = editor.configPath ?? editor.settingsPath;
-
-      if (!existsSync(configPath)) {
+      const content = readTextIfExists(configPath);
+      if (content === null) {
         console.log(C.dim(`  ⊘ ${editor.name} — not installed`));
         continue;
       }
-
-      const content = readFileSync(configPath, "utf-8");
       const names = [MCP_SERVER_NAME, ...LEGACY_MCP_SERVER_NAMES].filter((name) =>
         content.includes(`[mcp_servers.${name}]`)
       );
@@ -602,7 +646,7 @@ export function uninstallMCP(editors?: string[]): void {
       }
 
       const newContent = names.reduce((acc, name) => removeMcpFromToml(acc, name), content);
-      writeFileSync(configPath, newContent, "utf-8");
+      writeTextAtomic(configPath, newContent);
       console.log(C.success(`  ✓ ${editor.name} — uninstalled`));
       continue;
     }
@@ -797,20 +841,18 @@ export function installPlugin(options: InstallPluginOptions = {}): {
         skipped.push(target.path);
         continue;
       }
-      if (existsSync(target.path)) {
-        const existing = readFileSync(target.path, "utf-8");
-        if (!existing.includes(MANAGED_PLUGIN_MARKER)) {
-          log(
-            C.warn(
-              `  ⊘ ${target.label} — custom command file exists, leaving untouched (${target.path})`
-            )
-          );
-          skipped.push(target.path);
-          continue;
-        }
+      const existing = readTextIfExists(target.path);
+      if (existing !== null && !existing.includes(MANAGED_PLUGIN_MARKER)) {
+        log(
+          C.warn(
+            `  ⊘ ${target.label} — custom command file exists, leaving untouched (${target.path})`
+          )
+        );
+        skipped.push(target.path);
+        continue;
       }
       ensureDir(target.path);
-      writeFileSync(target.path, buildSlashCommandDoc("tokmeter"), "utf-8");
+      writeTextAtomic(target.path, buildSlashCommandDoc("tokmeter"));
       written.push(target.path);
       log(C.success(`  ✓ ${target.label}`));
       log(C.dim(`    ${target.path}`));

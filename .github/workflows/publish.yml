@@ -174,7 +174,20 @@ jobs:
       # `npm stage` needs npm >= 11.15, and Node 22 still ships npm 10.
       - name: Upgrade npm for staged publishing
         run: |
-          npm install -g --ignore-scripts npm@11.21.0
+          set -euo pipefail
+          curl -fsSL https://registry.npmjs.org/npm/-/npm-11.21.0.tgz -o /tmp/npm-11.21.0.tgz
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const expected = "Zov8KhamNneiLdELtj5YALtNmJW4L4fCLTzjfpzXG2w6MSHcf0UxgdlK5uloCuksWT+7mGUU7wi79cO6RqivPg==";
+            const actual = crypto.createHash("sha512").update(fs.readFileSync("/tmp/npm-11.21.0.tgz")).digest("base64");
+            if (actual !== expected) {
+              throw new Error(`npm tarball sha512 mismatch: ${actual}`);
+            }
+          '
+          npm install -g --ignore-scripts /tmp/npm-11.21.0.tgz
+          rm -f /tmp/npm-11.21.0.tgz
+          test "$(npm --version)" = "11.21.0"
           npm --version
 
       - name: Stage verified package artifacts

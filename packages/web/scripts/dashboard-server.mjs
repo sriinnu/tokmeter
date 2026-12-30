@@ -10,7 +10,7 @@ const assets = await realpath(assetsArg);
 const tokenPath =
   process.env.TOKMETER_DAEMON_TOKEN_FILE ?? resolve(homedir(), ".tokmeter/daemon/daemon.token");
 
-const sessionSecret = randomBytes(32).toString("hex");
+const sessionId = randomBytes(32).toString("hex");
 let pendingStdin = "";
 let activeLaunchNonce = null;
 
@@ -121,16 +121,18 @@ const server = createServer(async (req, res) => {
     if (sessionParam !== null) {
       if (activeLaunchNonce && matchesSecret(sessionParam, activeLaunchNonce)) {
         activeLaunchNonce = null;
+        // Loopback-only (http://127.0.0.1) ephemeral session cookie for WKWebView;
+        // Secure is omitted because local HTTP has no TLS listener.
         res.writeHead(302, {
           Location: "/",
-          "Set-Cookie": `${cookieName}=${sessionSecret}; HttpOnly; SameSite=Strict; Path=/`,
+          "Set-Cookie": `${cookieName}=${sessionId}; HttpOnly; SameSite=Strict; Path=/`,
           "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
         });
         res.end();
         return;
       }
-      if (matchesSecret(cookie, sessionSecret)) {
+      if (matchesSecret(cookie, sessionId)) {
         res.writeHead(302, {
           Location: "/",
           "Cache-Control": "no-store",
@@ -142,7 +144,7 @@ const server = createServer(async (req, res) => {
       reply(403, "text/plain", "Forbidden");
       return;
     }
-    if (!matchesSecret(cookie, sessionSecret)) {
+    if (!matchesSecret(cookie, sessionId)) {
       reply(403, "text/plain", "Forbidden");
       return;
     }

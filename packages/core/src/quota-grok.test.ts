@@ -1,7 +1,6 @@
 // Grok Bot's plan meter. The cache shape is the real one on disk in November
 // 2026 (schemaVersion 3); account ids here are made up.
 
-import * as fs from "node:fs";
 import {
   chmodSync,
   mkdirSync,
@@ -15,9 +14,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-vi.mock("node:fs", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs")>();
-  return { ...real, readFileSync: vi.fn(real.readFileSync) };
+const openedPaths: string[] = [];
+const readPaths: string[] = [];
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    open: vi.fn(async (path: Parameters<typeof real.open>[0], ...rest: unknown[]) => {
+      const p = String(path);
+      openedPaths.push(p);
+      const fh = await (real.open as (...args: unknown[]) => ReturnType<typeof real.open>)(
+        path,
+        ...rest
+      );
+      const origReadFile = fh.readFile.bind(fh);
+      fh.readFile = ((...args: Parameters<typeof origReadFile>) => {
+        readPaths.push(p);
+        return origReadFile(...args);
+      }) as typeof fh.readFile;
+      return fh;
+    }),
+  };
 });
 
 const {
@@ -86,14 +104,15 @@ function cache(
 
 let home: string;
 let dir: string;
-const reads = () => vi.mocked(fs.readFileSync).mock.calls.map((c) => String(c[0]));
+const reads = () => [...readPaths];
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "tokmeter-grok-"));
   dir = grokBotPersistenceDir(home);
   mkdirSync(dir, { recursive: true });
   resetGrokBotQuotaCache();
-  vi.mocked(fs.readFileSync).mockClear();
+  openedPaths.length = 0;
+  readPaths.length = 0;
 });
 
 afterEach(() => {
@@ -141,6 +160,7 @@ describe("readGrokBotQuota", () => {
       },
     ]);
     expect(notices).toEqual([]);
+    expect(openedPaths).toEqual([join(dir, weeklyName())]);
     expect(reads()).toEqual([join(dir, weeklyName())]);
   });
 

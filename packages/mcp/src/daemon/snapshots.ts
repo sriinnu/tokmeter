@@ -105,11 +105,16 @@ export async function getCachedQuota(homeDir: string): Promise<QuotaWindow[]> {
   return entry.windows;
 }
 
+function trimEdgeDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) start++;
+  while (end > start && value.charCodeAt(end - 1) === 45) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 function normalizeProjectMatchKey(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
+  return trimEdgeDashes(name.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
 }
 
 export async function buildStatuslineContext(
@@ -297,13 +302,11 @@ export function readPricingStatusPayload(homeDir = homedir()): { registryMtime: 
   let mtime = 0;
   try {
     const path = join(homeDir, ".kosha", "registry.json");
-    if (existsSync(path)) {
-      const fd = openSync(path, fsConstants.O_RDONLY);
-      try {
-        mtime = fstatSync(fd).mtimeMs;
-      } finally {
-        closeSync(fd);
-      }
+    const fd = openSync(path, fsConstants.O_RDONLY);
+    try {
+      mtime = fstatSync(fd).mtimeMs;
+    } finally {
+      closeSync(fd);
     }
   } catch {}
   return { registryMtime: mtime };

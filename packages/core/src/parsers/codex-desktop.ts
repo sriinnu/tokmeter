@@ -37,7 +37,7 @@
  */
 
 import { createReadStream } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { localDateKey } from "../date-utils.js";
 import { canonicalizeProjectName } from "../project-name.js";
@@ -135,18 +135,21 @@ export async function hasJsonlTokenCoverage(
   day = localDateKey()
 ): Promise<boolean> {
   try {
-    const st = await stat(rolloutPath);
-    if (st.size === 0) return false;
-    const cacheKey = JSON.stringify([rolloutPath, threadId, day]);
-    const cached = coverageCache.get(cacheKey);
-    if (cached?.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.covered;
-    const remember = (covered: boolean) => {
-      if (coverageCache.size >= 2048) coverageCache.clear();
-      coverageCache.set(cacheKey, { size: st.size, mtimeMs: st.mtimeMs, covered });
-      return covered;
-    };
     const fd = await open(rolloutPath, "r");
+    let size = 0;
+    let remember: (covered: boolean) => boolean;
     try {
+      const st = await fd.stat();
+      if (st.size === 0) return false;
+      size = st.size;
+      const cacheKey = JSON.stringify([rolloutPath, threadId, day]);
+      const cached = coverageCache.get(cacheKey);
+      if (cached?.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.covered;
+      remember = (covered: boolean) => {
+        if (coverageCache.size >= 2048) coverageCache.clear();
+        coverageCache.set(cacheKey, { size: st.size, mtimeMs: st.mtimeMs, covered });
+        return covered;
+      };
       const tail = Math.min(TAIL_CHECK_BYTES, st.size);
       const buf = Buffer.alloc(tail);
       await fd.read(buf, 0, tail, st.size - tail);
@@ -158,7 +161,7 @@ export async function hasJsonlTokenCoverage(
     } finally {
       await fd.close();
     }
-    if (st.size > TAIL_CHECK_BYTES) {
+    if (size > TAIL_CHECK_BYTES) {
       const stream = createReadStream(rolloutPath, { encoding: "utf-8" });
       const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
       try {

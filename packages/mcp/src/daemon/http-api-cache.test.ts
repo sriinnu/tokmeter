@@ -396,3 +396,12 @@ test("deferred relay catch-up exposes live progress on /api/ready and /api/bar-s
   const snapAfter = await get("/api/bar-snapshot");
   expect(snapAfter.catchup).toBeUndefined();
 });
+
+test("sanitizeLogField strips CR/LF and control characters and caps length", async () => {
+  const { sanitizeLogField } = await import("./http-api.js");
+  expect(sanitizeLogField("/api/test\r\nFAKE%s%d\u0000\u001b[31m")).toBe(
+    "/api/test  FAKE%s%d  [31m"
+  );
+  expect(sanitizeLogField("x".repeat(1000))).toHaveLength(512);
+  expect(sanitizeLogField(undefined)).toBe("");
+});

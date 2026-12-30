@@ -194,18 +194,19 @@ export function daemonAuthHeader(
 ): string | null {
   try {
     const directory = lstatSync(stateDir);
-    const tokenPath = lstatSync(tokenFile);
     const uid = process.getuid?.();
     const posix = process.platform !== "win32";
     if (
       !directory.isDirectory() ||
-      tokenPath.isSymbolicLink() ||
       (posix && (directory.mode & 0o077) !== 0) ||
       (uid !== undefined && directory.uid !== uid)
     ) {
       return null;
     }
-    const fd = openSync(tokenFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    const fd = openSync(
+      tokenFile,
+      fsConstants.O_RDONLY | (posix ? (fsConstants.O_NOFOLLOW ?? 0) : 0)
+    );
     try {
       const file = fstatSync(fd);
       if (

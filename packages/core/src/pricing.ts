@@ -58,7 +58,14 @@
  * follows. User overrides are the only sanctioned escape hatch.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -134,7 +141,41 @@ export function withServedBy(model: string, servedBy: string | undefined | null)
 // inconsistent (Claude uses -YYYYMMDD, Qwen proxies use -MM-DD, etc).
 const DATE_SUFFIX_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2}|\d{2}-\d{2})$/;
 const PREVIEW_SUFFIX_RE = /-(?:eap|preview|exp)(?:-\d{2,4})*$/;
-const EFFORT_SUFFIX_RE = /(?:-(?:tiered-)?(?:minimal|low|medium|high|xhigh)|-thinking)+$/i;
+const EFFORT_SUFFIXES = [
+  "-tiered-minimal",
+  "-tiered-low",
+  "-tiered-medium",
+  "-tiered-high",
+  "-tiered-xhigh",
+  "-minimal",
+  "-low",
+  "-medium",
+  "-high",
+  "-xhigh",
+  "-thinking",
+] as const;
+
+/**
+ * Strip one or more trailing reasoning/effort suffixes in strict O(n) time
+ * (avoids polynomial regex backtracking on repeated "-low" runs).
+ * Never strips distinct pricing tiers (-fast, -lite, -mini, -nano, -pro, -flash).
+ */
+export function stripEffortSuffix(id: string): string {
+  let end = id.length;
+  const lower = id.toLowerCase();
+  let changed = true;
+  while (changed && end > 0) {
+    changed = false;
+    for (const suffix of EFFORT_SUFFIXES) {
+      if (end > suffix.length && lower.endsWith(suffix, end)) {
+        end -= suffix.length;
+        changed = true;
+        break;
+      }
+    }
+  }
+  return end === id.length ? id : id.slice(0, end);
+}
 
 /** An id that names a free route: "beam-free", "kimi-k2-6:free". */
 const FREE_TAG_RE = /[-:]free$/i;
@@ -760,11 +801,9 @@ export class PricingService {
       return pricing ? { pricing, matchedId: winner.modelId } : null;
     }
 
-    if (EFFORT_SUFFIX_RE.test(normalized)) {
-      const stripped = normalized.replace(EFFORT_SUFFIX_RE, "");
-      if (stripped && stripped !== normalized) {
-        return this.lookupFromRegistryManifest(stripped);
-      }
+    const stripped = stripEffortSuffix(normalized);
+    if (stripped && stripped !== normalized) {
+      return this.lookupFromRegistryManifest(stripped);
     }
 
     return null;
@@ -893,8 +932,8 @@ export class PricingService {
         if (pricing) return { pricing, matchedId: `${provider}:${hit.modelId}` };
       }
     }
-    if (!FREE_TAG_RE.test(want) && EFFORT_SUFFIX_RE.test(want)) {
-      const stripped = want.replace(EFFORT_SUFFIX_RE, "");
+    if (!FREE_TAG_RE.test(want)) {
+      const stripped = stripEffortSuffix(want);
       if (stripped && stripped !== want) {
         return this.matchRoute(models, stripped, provider);
       }
@@ -918,34 +957,36 @@ export class PricingService {
     canonicalProviderId?: string;
   }> | null {
     const path = join(this.effectiveHomeDir(), ".kosha", "registry.json");
-    let mtime = 0;
-    let size = 0;
+    let fd: number;
     try {
-      const s = statSync(path);
-      mtime = s.mtimeMs;
-      size = s.size;
+      fd = openSync(path, fsConstants.O_RDONLY);
     } catch {
       return null;
     }
-    // Cache key is (mtime, size). mtime alone could collide if two writes
-    // land in the same millisecond (rare on APFS but not guaranteed across
-    // filesystems); size adds an ETag-cheap distinguisher that nearly
-    // always changes when content does.
-    if (
-      this.manifestCache &&
-      this.manifestCache.mtimeMs === mtime &&
-      this.manifestCache.sizeBytes === size
-    ) {
-      return this.manifestCache.models as Array<{
-        modelId?: string;
-        pricing?: ModelPricing;
-        originPricing?: ModelPricing;
-        providerId?: string;
-        canonicalProviderId?: string;
-      }> | null;
-    }
+    let mtime = 0;
+    let size = 0;
     try {
-      const raw = readFileSync(path, "utf-8");
+      const s = fstatSync(fd);
+      mtime = s.mtimeMs;
+      size = s.size;
+      // Cache key is (mtime, size). mtime alone could collide if two writes
+      // land in the same millisecond (rare on APFS but not guaranteed across
+      // filesystems); size adds an ETag-cheap distinguisher that nearly
+      // always changes when content does.
+      if (
+        this.manifestCache &&
+        this.manifestCache.mtimeMs === mtime &&
+        this.manifestCache.sizeBytes === size
+      ) {
+        return this.manifestCache.models as Array<{
+          modelId?: string;
+          pricing?: ModelPricing;
+          originPricing?: ModelPricing;
+          providerId?: string;
+          canonicalProviderId?: string;
+        }> | null;
+      }
+      const raw = readFileSync(fd, "utf-8");
       const parsed = JSON.parse(raw) as { schemaVersion?: number; models?: unknown };
       // Schema-version guard: a future kosha bump that renames fields would
       // silently zero our pricing without this check.
@@ -967,6 +1008,8 @@ export class PricingService {
     } catch {
       this.manifestCache = { mtimeMs: mtime, sizeBytes: size, models: null };
       return null;
+    } finally {
+      closeSync(fd);
     }
   }
 
@@ -1019,13 +1062,19 @@ export class PricingService {
     providerId?: string;
   }> | null {
     const path = join(this.effectiveHomeDir(), ".kosha", "catalog-only.json");
+    let fd: number;
     try {
-      const { mtimeMs, size } = statSync(path);
+      fd = openSync(path, fsConstants.O_RDONLY);
+    } catch {
+      return null;
+    }
+    try {
+      const { mtimeMs, size } = fstatSync(fd);
       if (this.catalogOnlyCache?.mtimeMs === mtimeMs && this.catalogOnlyCache.sizeBytes === size) {
         return this.catalogOnlyCache.models;
       }
       this.catalogOnlyCache = { mtimeMs, sizeBytes: size, models: null };
-      const parsed = JSON.parse(readFileSync(path, "utf-8")) as {
+      const parsed = JSON.parse(readFileSync(fd, "utf-8")) as {
         schemaVersion?: number;
         models?: unknown;
       };
@@ -1039,6 +1088,8 @@ export class PricingService {
       return this.catalogOnlyCache.models;
     } catch {
       return null;
+    } finally {
+      closeSync(fd);
     }
   }
 
@@ -1148,7 +1199,7 @@ export class PricingService {
         })[0];
     };
 
-    const strippedBase = EFFORT_SUFFIX_RE.test(qBase) ? qBase.replace(EFFORT_SUFFIX_RE, "") : "";
+    const strippedBase = stripEffortSuffix(qBase);
     const best =
       findBest(qBase) ??
       (strippedBase && strippedBase !== qBase ? findBest(strippedBase) : undefined);

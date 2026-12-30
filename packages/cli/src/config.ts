@@ -175,11 +175,15 @@ function formatValue(v: unknown): string {
   return JSON.stringify(v);
 }
 
+const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function readPath(obj: unknown, path: string): unknown {
   const parts = path.split(".");
   let cur: unknown = obj;
   for (const p of parts) {
+    if (FORBIDDEN_PATH_KEYS.has(p)) return undefined;
     if (cur === null || typeof cur !== "object") return undefined;
+    if (!Object.hasOwn(cur, p)) return undefined;
     cur = (cur as Record<string, unknown>)[p];
   }
   return cur;

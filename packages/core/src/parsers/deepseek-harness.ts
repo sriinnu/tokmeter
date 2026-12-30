@@ -25,7 +25,7 @@
  * those, dedupAcrossFiles folds any copy that kept its message id.
  */
 
-import { readFile, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 // Namespace import: zstd is Node 22.15+, and a named import of it fails at
 // module load on older Node and takes the whole CLI down.
@@ -222,14 +222,19 @@ export class DeepSeekHarnessParser implements SessionParser {
     let bytes: Buffer;
     let snapshot: { mtimeMs: number; size: number; dev: number; ino: number; ctimeMs: number };
     try {
-      snapshot = await stat(file);
-      if (snapshot.size > MAX_SESSION_BYTES) {
-        opts?.onWarning?.(`failed read of ${file}: larger than ${MAX_SESSION_BYTES} bytes`, {
-          file,
-        });
-        return [];
+      const fh = await open(file, "r");
+      try {
+        snapshot = await fh.stat();
+        if (snapshot.size > MAX_SESSION_BYTES) {
+          opts?.onWarning?.(`failed read of ${file}: larger than ${MAX_SESSION_BYTES} bytes`, {
+            file,
+          });
+          return [];
+        }
+        bytes = await fh.readFile();
+      } finally {
+        await fh.close();
       }
-      bytes = await readFile(file);
     } catch (error) {
       opts?.onWarning?.(
         `failed read of ${file}: ${error instanceof Error ? error.message : error}`,

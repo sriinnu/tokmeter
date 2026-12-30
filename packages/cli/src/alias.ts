@@ -17,7 +17,7 @@
  * All user-set entries carry `modifiedBy: "user"` which auto-suggest leaves alone.
  */
 
-import { open, stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline";
@@ -525,9 +525,9 @@ function decodeClaudeSlugFromPath(filePath: string): string | undefined {
  */
 async function readCodexCwd(file: string): Promise<string | undefined> {
   try {
-    const st = await stat(file);
     const fd = await open(file, "r");
     try {
+      const st = await fd.stat();
       const buf = Buffer.alloc(Math.min(65_536, st.size));
       await fd.read(buf, 0, buf.length, 0);
       const text = buf.toString("utf-8");

@@ -204,7 +204,7 @@ export {
   isOpaqueModel,
   isUnpricedRecordCandidate,
 } from "./pricing-enrichment.js";
-export { ensurePrivateDirectory, writePrivateFile } from "./private-files.js";
+export { ensurePrivateDirectory, readPrivateFileUtf8, writePrivateFile } from "./private-files.js";
 export type {
   ModelFamily,
   ProjectModelEntryLike,

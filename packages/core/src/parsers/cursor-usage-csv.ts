@@ -37,7 +37,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { TokenRecord } from "../types.js";
 import { createRecord } from "./utils.js";
@@ -357,8 +357,14 @@ export async function readCursorUsageCsvDir(
   for (const name of names) {
     if (!/^usage-.*\.csv$/.test(name)) continue;
     const path = join(dir, name);
-    const { mtimeMs } = await stat(path);
-    files.push({ path, text: await readFile(path, "utf-8"), mtimeMs });
+    const fh = await open(path, "r");
+    try {
+      const { mtimeMs } = await fh.stat();
+      const text = await fh.readFile("utf-8");
+      files.push({ path, text, mtimeMs });
+    } finally {
+      await fh.close();
+    }
   }
   return mergeCursorUsageCsvs(files);
 }

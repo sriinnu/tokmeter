@@ -709,22 +709,31 @@ function coerceValue(field: ConfigFieldMeta, rawValue: string): unknown {
   }
 }
 
-function readPath(obj: unknown, path: string): unknown {
+const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function readPath(obj: unknown, path: string): unknown {
   const parts = path.split(".");
   let cur: unknown = obj;
   for (const p of parts) {
+    if (FORBIDDEN_PATH_KEYS.has(p)) return undefined;
     if (cur === null || typeof cur !== "object") return undefined;
+    if (!Object.hasOwn(cur, p)) return undefined;
     cur = (cur as Record<string, unknown>)[p];
   }
   return cur;
 }
 
-function writePath(obj: Record<string, unknown>, path: string, value: unknown): void {
+export function writePath(obj: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
+  for (const p of parts) {
+    if (FORBIDDEN_PATH_KEYS.has(p)) {
+      throw new Error(`Invalid config path segment: ${p}`);
+    }
+  }
   let cur: Record<string, unknown> = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const k = parts[i] as string;
-    if (typeof cur[k] !== "object" || cur[k] === null) {
+    if (!Object.hasOwn(cur, k) || typeof cur[k] !== "object" || cur[k] === null) {
       cur[k] = {};
     }
     cur = cur[k] as Record<string, unknown>;
