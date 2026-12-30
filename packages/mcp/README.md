@@ -1,6 +1,7 @@
 # tokmeter-mcp
 
 [![sriinnu/tokmeter MCP server](https://glama.ai/mcp/servers/sriinnu/tokmeter/badges/score.svg)](https://glama.ai/mcp/servers/sriinnu/tokmeter)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-sriinnu-tokmeter-5323003d/badge.svg)](https://www.tensorblock.co/mcp/servers/github-sriinnu-tokmeter-5323003d)
 
 `@sriinnu/tokmeter-mcp` provides an MCP server for usage queries, a local aggregation daemon, a live terminal UI, and editor statusline hooks.
 
