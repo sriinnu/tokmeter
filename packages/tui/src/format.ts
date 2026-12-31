@@ -14,3 +14,11 @@ export function truncateLabel(value: string, maxWidth: number): string {
   if (maxWidth <= 1) return value.slice(0, Math.max(0, maxWidth));
   return `${value.slice(0, maxWidth - 1)}…`;
 }
+
+/** Read terminal columns from Ink's stdout stream without unsafe casts. */
+export function getStdoutColumns(stdout: NodeJS.WritableStream | undefined, fallback = 80): number {
+  if (stdout && "columns" in stdout && typeof stdout.columns === "number" && stdout.columns > 0) {
+    return stdout.columns;
+  }
+  return fallback;
+}

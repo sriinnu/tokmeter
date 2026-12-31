@@ -10,10 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Added a quiet colophon support menu (`· ♥`) beside `by sriinnu` in `TokmeterBar` (`Star on GitHub` and `Sponsor on GitHub`), plus a one-time, dismissible Milestone Whisper pill after genuine local-ledger milestones (7-day streak, 10M+ tokens tracked, or 14+ active days) when no urgent footer badge is shown.
+- Added `tokmeter doctor` (`--json` supported): a read-only, zero-network local diagnostic checking Node runtime compatibility, detected agent session directories, daemon readiness/port/token permissions/macOS LaunchAgent `ProcessType`, Kosha pricing catalog freshness, relay ledger sealed-day integrity/gaps, and MCP/statusline integration wiring without ever reading or printing secrets.
+- Added a shareable 2× Retina Day Card exporter in `TokmeterBar` (`Copy Redacted Day Card`, `Copy Day Card`, `Save Redacted PNG…`, `Save PNG…`) honoring all 8 flagship themes, deterministically masking project names (`Project A`, `Project B`, …) when redacted, with a subtle `tokmeter.srinivas.dev` colophon mark.
 
 ### Changed
 
 - Upgraded `vitest` from `4.1.12` to `5.1.2`, migrated `vitest.config.ts` to `vitest.config.mts` using `import.meta.dirname`, replaced `__dirname` with `import.meta.dirname` in `packages/web/vite.config.ts`, split `three` into a dedicated `vendor-three` chunk, and cleared all 27 Biome `lint/style/useTemplate` info diagnostics.
+- Unified React 19 (`react@^19.3.1`) and upgraded `ink` from `5.x` to `8.0.0` in `packages/tui` and `packages/tokmeter`, removed unused `ink`/`react`/`@types/react` from `packages/mcp`, and renamed `packages/mcp/src/live.tsx` to `live.ts`.
+- Extracted focused helper modules from the largest TypeScript files with zero behavior change: `packages/core/src/pricing-helpers.ts`, `packages/mcp/src/daemon/http-headers.ts`, `packages/mcp/src/daemon/http-api-test-server.ts`, and `packages/mcp/src/statusline-helpers.ts`.
+- Replaced unconditional blind `RunLoop.main.run` sleeps in `TokmeterBar` layout tests with adaptive `settleLayout`/`settleWindowFrame` helpers and early-exit pixel scanning in `ThemeContrastTests`, cutting `swift test` runtime from ~107s to ~20s without loosening assertions.
+- Marked `DaemonClient` as `@unchecked Sendable` (`cachedBearerToken` is strictly guarded by `tokenLock`).
 
 ### Fixed
 

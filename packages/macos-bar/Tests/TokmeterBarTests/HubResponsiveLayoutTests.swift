@@ -39,25 +39,25 @@ final class HubResponsiveLayoutTests: XCTestCase {
                                       styleMask: [.borderless], backing: .buffered, defer: false)
                 window.contentView = host
                 defer { window.contentView = nil }
-                for _ in 0..<35 {
-                    host.layoutSubtreeIfNeeded()
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-                }
+                settleLayout(host, maxPasses: 25, step: 0.005)
                 XCTAssertEqual(host.fittingSize.width, width, accuracy: 1)
                 XCTAssertEqual(host.fittingSize.height, 900, accuracy: 1)
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                if theme == .surya {
-                    // Sunlit Surya uses warm parchment stock under both sidebar and detail.
-                    let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / Int(width) * 100,
-                        y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-                    XCTAssertGreaterThan(pixel.redComponent, 0.70)
-                    XCTAssertGreaterThan(pixel.greenComponent, 0.65)
-                }
-                if let directory = ProcessInfo.processInfo.environment["TOKMETER_UI_QA_DIR"] {
-                    try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                        .write(to: URL(fileURLWithPath: directory)
-                            .appendingPathComponent("hub-responsive-\(theme.rawValue)-\(Int(width)).png"))
+                let qaDir = ProcessInfo.processInfo.environment["TOKMETER_UI_QA_DIR"]
+                if theme == .surya || qaDir != nil {
+                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    if theme == .surya {
+                        // Sunlit Surya uses warm parchment stock under both sidebar and detail.
+                        let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / Int(width) * 100,
+                            y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                        XCTAssertGreaterThan(pixel.redComponent, 0.70)
+                        XCTAssertGreaterThan(pixel.greenComponent, 0.65)
+                    }
+                    if let directory = qaDir {
+                        try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                            .write(to: URL(fileURLWithPath: directory)
+                                .appendingPathComponent("hub-responsive-\(theme.rawValue)-\(Int(width)).png"))
+                    }
                 }
             }
         }

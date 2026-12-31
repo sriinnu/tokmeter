@@ -116,11 +116,7 @@ final class ThemeContrastTests: XCTestCase {
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: .darkAqua)
             window.contentView = host
-            for _ in 0..<20 {
-                host.layoutSubtreeIfNeeded()
-                window.setContentSize(host.fittingSize)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            }
+            settleLayout(host, window: window, resizeWindow: true, maxPasses: 20, step: 0.03, minPasses: 20)
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
             // Exercise production widgets inside a Dark Aqua native host even
@@ -135,11 +131,14 @@ final class ThemeContrastTests: XCTestCase {
             for color in expectedInks {
                 let expected = try nativeRenderedRGB(color)
                 var matches = 0
-                for y in 0..<bitmap.pixelsHigh {
+                pixelScan: for y in 0..<bitmap.pixelsHigh {
                     for x in 0..<bitmap.pixelsWide {
                         guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                         let actual = [pixel.redComponent, pixel.greenComponent, pixel.blueComponent]
-                        if zip(actual, expected).allSatisfy({ abs($0 - $1) < 0.025 }) { matches += 1 }
+                        if zip(actual, expected).allSatisfy({ abs($0 - $1) < 0.025 }) {
+                            matches += 1
+                            if matches > 5 { break pixelScan }
+                        }
                     }
                 }
                 XCTAssertGreaterThan(matches, 5, "Missing selected-theme status ink \(expected) in \(theme) widgets")

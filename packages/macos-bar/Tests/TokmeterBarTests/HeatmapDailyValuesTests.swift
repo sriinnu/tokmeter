@@ -44,12 +44,7 @@ final class HeatmapDailyValuesTests: XCTestCase {
             defer { window.contentView = nil }
 
             func settle() -> CGFloat {
-                for _ in 0..<10 {
-                    host.layoutSubtreeIfNeeded()
-                    window.setContentSize(host.fittingSize)
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-                }
-                return host.fittingSize.height
+                settleLayout(host, window: window, resizeWindow: true, maxPasses: 15, step: 0.005).height
             }
             let collapsedHeight = settle()
             XCTAssertNil(findTable(in: host))

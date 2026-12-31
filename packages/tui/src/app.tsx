@@ -2,6 +2,7 @@ import type { ProviderSummary, StatbarSignals, TokmeterSummary } from "@sriinnu/
 import { fetchDaemonJson, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter";
 import { Box, type Key, render, Text, useApp, useInput, useStdout } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getStdoutColumns } from "./format.js";
 import { T } from "./theme.js";
 import { CleanupView } from "./views/CleanupView.js";
 import { DailyView } from "./views/DailyView.js";
@@ -263,7 +264,7 @@ export function TokmeterApp({
 
   const { summary, providers, burnRatePerHour, subagentToday, source } = snapshot;
   const { stats, models, daily, projects, meta } = summary;
-  const columns = stdout?.columns ?? 80;
+  const columns = getStdoutColumns(stdout);
   const tabPadX = columns >= 95 ? 2 : 1;
 
   return (

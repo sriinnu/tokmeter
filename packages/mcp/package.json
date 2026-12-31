@@ -51,13 +51,10 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.6",
     "chalk": "^6.0.1",
-    "ink": "^5.0.0",
-    "react": "^18.3.0",
     "ws": "^8.23.3"
   },
   "devDependencies": {
     "@types/node": "^25.9.13",
-    "@types/react": "^18.3.0",
     "@types/ws": "^8.18.2",
     "typescript": "^5.7.0"
   },

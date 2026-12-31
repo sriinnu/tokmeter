@@ -45,6 +45,7 @@ export type CliCommand =
   | "backfill"
   | "coverage"
   | "quota"
+  | "doctor"
   | "cursor-hook";
 
 export interface CliArgs extends ScanOptions {
@@ -155,6 +156,7 @@ const SIMPLE_COMMANDS = new Set<CliCommand>([
   "bar",
   "coverage",
   "quota",
+  "doctor",
 ]);
 
 export const HELP_TEXT = `tokmeter — Token usage tracking for AI coding agents
@@ -176,6 +178,7 @@ Commands:
   bar             Multi-OS ambient bar output (--format tmux|starship|waybar|polybar|powershell|json)
   digest          Weekly cost digest with trends and tips
                   (aliases: weekly, report)
+  doctor          Local health check (runtime, agents, daemon, pricing, relay)
   backfill        Add a newly supported provider or custom source to
                   sealed history. --days N (default 30). With a provider
                   flag (e.g. --muse), adds only that provider's slice;

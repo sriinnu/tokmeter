@@ -28,6 +28,8 @@ struct FooterBar: View {
 
     /// Refresh icon rotation — spins while `loader.isLoading` is true.
     @State private var refreshAngle: Double = 0
+    @State private var dayCardCopied = false
+    @State private var dayCardResetTask: Task<Void, Never>?
     @AppStorage(SupportLinks.dismissedKey) private var milestoneDismissed: Bool = false
 
     private var appVersion: String {
@@ -323,6 +325,8 @@ struct FooterBar: View {
 
             Spacer(minLength: 0)
 
+            shareDayCardMenu
+
             FooterIconButton(systemImage: "macwindow", theme: theme, help: "Open Hub (⌘H)") {
                 openWindow(id: "tokmeter-hub")
             }
@@ -345,6 +349,62 @@ struct FooterBar: View {
             FooterIconButton(systemImage: "power", theme: theme, help: "Quit Tokmeter") {
                 NSApplication.shared.terminate(nil)
             }
+        }
+    }
+
+    private var shareDayCardMenu: some View {
+        Menu {
+            Button {
+                let snapshot = DayCardSnapshot.from(loader: loader, redacted: true)
+                if DayCardExporter.copyToPasteboard(snapshot: snapshot, theme: theme) {
+                    flashDayCardCopied()
+                }
+            } label: {
+                Label("Copy Redacted Day Card", systemImage: "eye.slash")
+            }
+            Button {
+                let snapshot = DayCardSnapshot.from(loader: loader, redacted: false)
+                if DayCardExporter.copyToPasteboard(snapshot: snapshot, theme: theme) {
+                    flashDayCardCopied()
+                }
+            } label: {
+                Label("Copy Day Card", systemImage: "doc.on.doc")
+            }
+            Divider()
+            Button {
+                let snapshot = DayCardSnapshot.from(loader: loader, redacted: true)
+                DayCardExporter.saveWithPanel(snapshot: snapshot, theme: theme)
+            } label: {
+                Label("Save Redacted PNG…", systemImage: "square.and.arrow.down")
+            }
+            Button {
+                let snapshot = DayCardSnapshot.from(loader: loader, redacted: false)
+                DayCardExporter.saveWithPanel(snapshot: snapshot, theme: theme)
+            } label: {
+                Label("Save PNG…", systemImage: "photo")
+            }
+        } label: {
+            Image(systemName: dayCardCopied ? "checkmark" : "square.and.arrow.up")
+                .font(.system(size: 12))
+                .foregroundColor(
+                    dayCardCopied ? theme.statusSuccess : theme.backgroundMode.secondaryTextColor
+                )
+                .opacity(loader.hasFreshData ? 1.0 : 0.38)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!loader.hasFreshData)
+        .accessibilityLabel(dayCardCopied ? "Day card copied" : "Share Day Card")
+        .help(dayCardCopied ? "Day card copied to clipboard" : "Copy or save a shareable Day Card")
+    }
+
+    private func flashDayCardCopied() {
+        dayCardResetTask?.cancel()
+        dayCardCopied = true
+        dayCardResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { dayCardCopied = false }
         }
     }
 

@@ -2,7 +2,7 @@ import type { DailyEntry } from "@sriinnu/tokmeter";
 import { Box, Text, useStdout } from "ink";
 import { Heatmap } from "../components/Heatmap.js";
 import { Sparkline } from "../components/Sparkline.js";
-import { formatNum } from "../format.js";
+import { formatNum, getStdoutColumns } from "../format.js";
 import { T } from "../theme.js";
 
 interface DailyViewProps {
@@ -11,7 +11,7 @@ interface DailyViewProps {
 
 export function DailyView({ daily }: DailyViewProps) {
   const { stdout } = useStdout();
-  const columns = stdout?.columns ?? 80;
+  const columns = getStdoutColumns(stdout);
   const sparkWidth = Math.min(60, Math.max(20, columns - 22));
 
   if (daily.length === 0) {

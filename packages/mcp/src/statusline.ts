@@ -12,12 +12,11 @@
  * from the Tokmeter daemon; nothing on this path reads a transcript.
  */
 
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   canonicalizeProjectName,
   claudeCodeQuota,
@@ -30,8 +29,6 @@ import {
   readDaemonAuthHeader,
   recordQuotaSamples,
   resolveDaemonHttpBase,
-  STATUSLINE_DENSITIES,
-  STATUSLINE_STYLES,
   type StatuslineDensity,
   type StatuslineStyle,
   writePrivateFile,
@@ -40,6 +37,17 @@ import type { TokenUsage } from "./daemon/protocol.js";
 import type { SessionPush } from "./daemon/push.js";
 import type { StatuslineContextResponse } from "./daemon/server.js";
 import { C, FALLBACK_STATUSLINE } from "./formatter.js";
+import {
+  cleanModelName,
+  colorEnabled,
+  formatAge,
+  gitHeadPath,
+  isDumbTerminal,
+  parseStatuslineArgs,
+  runGit,
+  type StatuslineCliOptions,
+  statuslineCacheDir,
+} from "./statusline-helpers.js";
 import {
   type CacheView,
   type PrReviewState,
@@ -50,6 +58,18 @@ import {
   type StatuslineFormat,
   type StatusView,
 } from "./statusline-view.js";
+
+export type { StatuslineCliOptions };
+export {
+  cleanModelName,
+  colorEnabled,
+  formatAge,
+  gitHeadPath,
+  isDumbTerminal,
+  parseStatuslineArgs,
+  runGit,
+  statuslineCacheDir,
+};
 
 // ─── Hot-path caches ────────────────────────────────────────────────────
 // The statusline runs as a fresh subprocess every ~200ms. To avoid
@@ -62,16 +82,6 @@ import {
 // cache lives in $XDG_RUNTIME_DIR (per-user, 0700, set by systemd/logind) when
 // present, else under ~/.cache/tokmeter. The dir is forced to 0700 and owned by
 // us; files are written atomically as 0600 without following symlinks.
-
-/** Where the statusline keeps its hot-path caches for this user. */
-export function statuslineCacheDir(
-  env: NodeJS.ProcessEnv = process.env,
-  home: string = homedir()
-): string {
-  const runtime = env.XDG_RUNTIME_DIR;
-  if (runtime && isAbsolute(runtime)) return join(runtime, "tokmeter-statusline");
-  return join(home, ".cache", "tokmeter", "statusline");
-}
 
 let cacheDirResolved = false;
 let cacheDir: string | null = null;
@@ -338,22 +348,6 @@ function terminalColumns(): number {
   return Math.max(1, cols - 2);
 }
 
-/** A terminal that declares itself dumb gets no color and ASCII glyphs. */
-export function isDumbTerminal(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.TERM === "dumb";
-}
-
-/**
- * NO_COLOR and a dumb terminal disable color; FORCE_COLOR (anything but "0")
- * re-enables it. cli.ts sets FORCE_COLOR itself for chalk, but only when
- * neither of those asked for plain text.
- */
-export function colorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const force = env.FORCE_COLOR;
-  if (force !== undefined) return force !== "0";
-  return !env.NO_COLOR && !isDumbTerminal(env);
-}
-
 /**
  * "Turns left" before the context fills, from how much the last few turns
  * added. Each upward step in the fill is one turn; a drop of more than 5
@@ -470,20 +464,6 @@ interface GitInfo {
 }
 
 /**
- * Run git in the session's repo without letting that repo run code or take
- * locks: the cwd is whatever project Claude Code has open, and its
- * .git/config could name an fsmonitor hook that `git status` would execute.
- */
-export function runGit(cwd: string, args: string[]): string {
-  return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
-    cwd,
-    timeout: 1500,
-    stdio: ["ignore", "pipe", "ignore"],
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-  }).toString();
-}
-
-/**
  * Get git branch + dirty count for a repo.
  *
  * Cache invalidation is content-aware: we key on the mtime of `.git/HEAD`,
@@ -519,30 +499,6 @@ function getGitInfo(cwd: string): GitInfo | null {
   }
 }
 
-/**
- * The HEAD file whose mtime tells one checkout state from the next:
- * `.git/HEAD`, or for a linked worktree (where `.git` is a one-line file
- * naming its git dir) that dir's HEAD. Only ever stat'ed; null when `cwd` is
- * not a repo root.
- */
-export function gitHeadPath(cwd: string): string | null {
-  const dotGit = join(cwd, ".git");
-  try {
-    const content = readFileSync(dotGit, "utf-8").slice(0, 4096);
-    const match = /^gitdir: (.+)$/m.exec(content);
-    if (!match) return null;
-    const head = join(resolve(cwd, match[1].trim()), "HEAD");
-    return existsSync(head) ? head : null;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null)?.code;
-    if (code === "EISDIR" || code === "EPERM") {
-      const head = join(dotGit, "HEAD");
-      return existsSync(head) ? head : null;
-    }
-    return null;
-  }
-}
-
 export interface ProjectTotal {
   cost: number;
   in: number;
@@ -566,130 +522,12 @@ function todayKey(): string {
   return localDateKey();
 }
 
-/** Compact age for stale markers: "41s", "3m", "2h". */
-export function formatAge(ms: number): string {
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  return `${Math.round(s / 3600)}h`;
-}
-
-/**
- * Today's totals across all providers — READ from the warm daemon, cached 20s.
- *
- * The statusline runs as a fresh subprocess every ~200ms. It must NEVER scan
- * the corpus itself: a full re-parse per tick was ballooning each invocation
- * to ~2GB RSS and stacking faster than they exit (→ kernel panic). The single
- * warm daemon is the source of truth; we just fetch `GET /api/today` (a cheap
- * filtered pass over the daemon's already-loaded records).
- *
- * The 20s file-cache stays as a buffer over the daemon response so most ticks
- * don't even hit the socket. Cache key is the YYYY-MM-DD date AND kosha mtime —
- * midnight rollover and pricing edits both invalidate it on the next pass.
- *
- * Never blank: Claude Code cancels a render that hasn't printed by its next
- * update (~300ms mid-turn). The old 1.5s fetch cap meant 41% of 138 captured
- * renders ran past 1s and showed nothing. So the fetch is capped at
- * DAEMON_FETCH_MS and a miss falls back to the last good totals for today,
- * marked stale with their age so the line never passes them off as live.
- *
- * Only a refused connection means the daemon is down. A slow answer is a busy
- * daemon; starting another one per tick just forks node for nothing. Even a
- * refused start is throttled to once a minute across all statusline processes.
- */
 const DAEMON_FETCH_MS = 300;
 const DAEMON_SPAWN_THROTTLE_MS = 60_000;
 /** Older than this, daemon numbers render dimmed with their age. */
 const TODAY_STALE_MS = 30_000;
 
-/** Interactive / multi-CLI flags accepted by `tokmeter-mcp statusline`. */
-export interface StatuslineCliOptions {
-  ambient: boolean;
-  agent?: string;
-  cwd?: string;
-  style?: StatuslineStyle;
-  density?: StatuslineDensity;
-  theme?: string;
-  format?: StatuslineFormat;
-  cols?: number;
-  watch: boolean;
-  watchMs: number;
-  noColor: boolean;
-}
-
-const VALID_FORMATS = new Set<string>(["ansi", "tmux", "plain", "title"]);
 const VALID_PR_STATES = new Set<string>(["approved", "pending", "changes_requested", "draft"]);
-
-export function parseStatuslineArgs(argv: string[]): StatuslineCliOptions {
-  const out: StatuslineCliOptions = {
-    ambient: false,
-    watch: false,
-    watchMs: 2000,
-    noColor: false,
-  };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--ambient") {
-      out.ambient = true;
-    } else if (a === "--no-color") {
-      out.noColor = true;
-    } else if (a === "--watch") {
-      out.watch = true;
-      out.ambient = true;
-      const next = argv[i + 1];
-      if (next && /^\d+$/.test(next)) {
-        out.watchMs = Math.max(500, Number.parseInt(next, 10));
-        i++;
-      }
-    } else if (a.startsWith("--watch=")) {
-      out.watch = true;
-      out.ambient = true;
-      const n = Number.parseInt(a.slice(8), 10);
-      if (Number.isFinite(n) && n > 0) out.watchMs = Math.max(500, n);
-    } else if (a === "--agent" && argv[i + 1]) {
-      out.agent = argv[++i];
-    } else if (a.startsWith("--agent=")) {
-      out.agent = a.slice(8);
-    } else if (a === "--cwd" && argv[i + 1]) {
-      out.cwd = argv[++i];
-    } else if (a.startsWith("--cwd=")) {
-      out.cwd = a.slice(6);
-    } else if (a === "--style" && argv[i + 1]) {
-      const val = argv[++i];
-      if (STATUSLINE_STYLES.includes(val as StatuslineStyle)) out.style = val as StatuslineStyle;
-    } else if (a.startsWith("--style=")) {
-      const val = a.slice(8);
-      if (STATUSLINE_STYLES.includes(val as StatuslineStyle)) out.style = val as StatuslineStyle;
-    } else if (a === "--density" && argv[i + 1]) {
-      const val = argv[++i];
-      if (STATUSLINE_DENSITIES.includes(val as StatuslineDensity)) {
-        out.density = val as StatuslineDensity;
-      }
-    } else if (a.startsWith("--density=")) {
-      const val = a.slice(10);
-      if (STATUSLINE_DENSITIES.includes(val as StatuslineDensity)) {
-        out.density = val as StatuslineDensity;
-      }
-    } else if (a === "--theme" && argv[i + 1]) {
-      out.theme = argv[++i];
-    } else if (a.startsWith("--theme=")) {
-      out.theme = a.slice(8);
-    } else if (a === "--format" && argv[i + 1]) {
-      const val = argv[++i];
-      if (VALID_FORMATS.has(val)) out.format = val as StatuslineFormat;
-    } else if (a.startsWith("--format=")) {
-      const val = a.slice(9);
-      if (VALID_FORMATS.has(val)) out.format = val as StatuslineFormat;
-    } else if (a === "--cols" && argv[i + 1]) {
-      const n = Number.parseInt(argv[++i], 10);
-      if (Number.isFinite(n) && n > 0) out.cols = n;
-    } else if (a.startsWith("--cols=")) {
-      const n = Number.parseInt(a.slice(7), 10);
-      if (Number.isFinite(n) && n > 0) out.cols = n;
-    }
-  }
-  return out;
-}
 
 type ContextRead =
   { state: "fresh" | "stale"; ctx: StatuslineContextResponse; ageMs: number } | { state: "down" };
@@ -901,15 +739,6 @@ async function getStatuslineContextCached(
     return { state: "stale", ctx: lastGood.ctx, ageMs: Math.max(0, now - lastGood.ts) };
   }
   return { state: "down" };
-}
-
-export function cleanModelName(raw: string): string {
-  let name = raw;
-  if (name.startsWith("claude-")) name = name.slice(7).replace(/-\d{8}$/, "");
-  if (name.toLowerCase().endsWith("[1m]")) {
-    return `${name.slice(0, -4).trimEnd()} ∞`;
-  }
-  return name;
 }
 
 function toRateWindowView(w: QuotaWindow | undefined): RateWindowView | undefined {

@@ -16,7 +16,6 @@ import {
   loadConfig,
   localDateKey,
   pollAntigravityLiveStatus,
-  type QuotaWindow,
   type RelayCatchupProgress,
   readCoverageReports,
   refreshKoshaRegistry,
@@ -24,9 +23,17 @@ import {
   TokmeterCore,
   type TokmeterSummary,
 } from "@sriinnu/tokmeter";
-import { API_HEADER, apiVersionHeaders, LEGACY_API_HEADER } from "./compat-names.js";
+import { apiVersionHeaders } from "./compat-names.js";
 import { applyStatsFloor, applyTodayFloor, computeTodayTotals } from "./floors.js";
-import { checkAuth, isAllowedHttpHost, isValidAuthHeader } from "./http-auth.js";
+import { checkAuth, isAllowedHttpHost } from "./http-auth.js";
+import {
+  type DailyFreshnessHeaderOptions,
+  json,
+  sanitizeLogField,
+  setCorsHeaders,
+  setDailyFreshnessHeaders,
+  type TestDailyHeaderOptions,
+} from "./http-headers.js";
 import { DAEMON_HOST, DAEMON_PORT, DAEMON_TOKEN_FILE, type DaemonEventKind } from "./protocol.js";
 import { RefreshCoordinator } from "./refresh-coordinator.js";
 import {
@@ -38,7 +45,7 @@ import {
   SUMMARY_SOURCE_HEADER,
   toErrorMessage,
 } from "./scoped-routes.js";
-import type { Session, SessionManager } from "./session.js";
+import type { SessionManager } from "./session.js";
 import {
   type BarSnapshotResponse,
   buildBarSnapshot,
@@ -55,51 +62,9 @@ import {
   sessionLedgerForTranscript,
 } from "./snapshots.js";
 
-function setCorsHeaders(req: IncomingMessage, res: ServerResponse): void {
-  const origin = req.headers.origin ?? "";
-  const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
-  res.setHeader("Access-Control-Allow-Origin", isLocalhost ? origin : "http://localhost");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-  res.setHeader(
-    "Access-Control-Expose-Headers",
-    `${API_HEADER}, ${LEGACY_API_HEADER}, ${SUMMARY_SOURCE_HEADER}, X-Tokmeter-Computed-At, X-Tokmeter-Refreshing, X-Tokmeter-Refresh-Failed`
-  );
-}
-
-export interface DailyFreshnessHeaderOptions {
-  computedAt: number;
-  refreshing: boolean;
-  refreshFailed: boolean;
-}
-
-export function setDailyFreshnessHeaders(
-  res: ServerResponse,
-  opts: DailyFreshnessHeaderOptions
-): void {
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("X-Tokmeter-Computed-At", String(opts.computedAt));
-  res.setHeader("X-Tokmeter-Refreshing", String(opts.refreshing));
-  res.setHeader("X-Tokmeter-Refresh-Failed", String(opts.refreshFailed));
-}
-
-export interface TestDailyHeaderOptions {
-  computedAt?: number | (() => number);
-  refreshing?: boolean | (() => boolean);
-  refreshFailed?: boolean | (() => boolean);
-}
-
-function resolveTestDailyHeaders(opts?: TestDailyHeaderOptions): DailyFreshnessHeaderOptions {
-  const computedAt = typeof opts?.computedAt === "function" ? opts.computedAt() : opts?.computedAt;
-  const refreshing = typeof opts?.refreshing === "function" ? opts.refreshing() : opts?.refreshing;
-  const refreshFailed =
-    typeof opts?.refreshFailed === "function" ? opts.refreshFailed() : opts?.refreshFailed;
-  return {
-    computedAt: computedAt ?? Date.now(),
-    refreshing: refreshing ?? false,
-    refreshFailed: refreshFailed ?? false,
-  };
-}
+export { createDaemonTestHttpServer } from "./http-api-test-server.js";
+export type { DailyFreshnessHeaderOptions, TestDailyHeaderOptions };
+export { sanitizeLogField, setDailyFreshnessHeaders };
 
 export const HTTP_PORT = DAEMON_PORT + 1;
 const API_VERSION = 1;
@@ -605,20 +570,6 @@ async function getHttpSummaryPayload(): Promise<{
 
     throw error;
   }
-}
-
-export function sanitizeLogField(value: string | undefined): string {
-  const input = (value ?? "").slice(0, 512).replaceAll("\r", " ").replaceAll("\n", " ");
-  let out = "";
-  for (let i = 0; i < input.length; i++) {
-    const code = input.charCodeAt(i);
-    out += code <= 0x1f || code === 0x7f ? " " : input[i];
-  }
-  return out;
-}
-
-function json(res: ServerResponse, data: unknown): void {
-  res.end(JSON.stringify(data));
 }
 
 export interface HttpApiHandlers {
@@ -1284,199 +1235,5 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
     console.log(`【♾️】 HTTP API listening on http://${DAEMON_HOST}:${HTTP_PORT}`);
     console.log(`   Auth token: ${DAEMON_TOKEN_FILE}`);
     handlers.onListening();
-  });
-}
-
-/**
- * Create an isolated loopback HTTP server backed by an injected `TokmeterCore`
- * for unit/integration tests without mutating process-wide daemon globals.
- */
-export function createDaemonTestHttpServer(
-  core: TokmeterCore,
-  token: string,
-  opts?: {
-    sessions?: Session[];
-    homeDir?: string;
-    quotas?: QuotaWindow[];
-    dailyHeaders?: TestDailyHeaderOptions;
-  }
-) {
-  return createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
-    setCorsHeaders(req, res);
-    res.setHeader("Content-Type", "application/json");
-    for (const [name, value] of apiVersionHeaders(API_VERSION)) res.setHeader(name, value);
-    res.setHeader("Cache-Control", "no-store");
-    if (!isAllowedHttpHost(req.headers.host)) {
-      res.writeHead(403);
-      json(res, { error: "Forbidden host" });
-      return;
-    }
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    const url = req.url ?? "/";
-    const pathname = url.split("?")[0];
-    if (req.method === "GET" && pathname === "/api/ready") {
-      json(res, { ready: true, warming: false, apiVersion: API_VERSION });
-      return;
-    }
-    if (!isValidAuthHeader(req.headers.authorization, token)) {
-      res.writeHead(401);
-      json(res, { error: "Unauthorized" });
-      return;
-    }
-    if (pathname === "/api/agents") {
-      const agentsResult = executeScopedRoute(pathname, url, core, 1)!;
-      if (agentsResult.status !== 200) res.writeHead(agentsResult.status);
-      json(res, agentsResult.body);
-      return;
-    }
-    const scoped = executeScopedRoute(pathname, url, core, 1);
-    if (scoped) {
-      if (scoped.headers) {
-        for (const [k, v] of Object.entries(scoped.headers)) res.setHeader(k, v);
-      }
-      if (pathname === "/api/daily" && scoped.status === 200) {
-        setDailyFreshnessHeaders(res, resolveTestDailyHeaders(opts?.dailyHeaders));
-      }
-      if (scoped.status !== 200) res.writeHead(scoped.status);
-      json(res, scoped.body);
-      return;
-    }
-    if (pathname === "/api/quick") {
-      const stats = core.getStats();
-      const blockElapsedPct = core.getBlockElapsedPct();
-      json(res, { ready: true, stats, blockElapsedPct });
-      return;
-    }
-    if (pathname === "/api/summary") {
-      res.setHeader(SUMMARY_SOURCE_HEADER, "live");
-      json(res, core.getSummary());
-      return;
-    }
-    if (pathname === "/api/stats") {
-      json(res, core.getStats());
-      return;
-    }
-    if (pathname === "/api/daily") {
-      const fresh = parseBoolParam(new URL(url, "http://localhost").searchParams.get("fresh"));
-      if (fresh === "invalid") {
-        res.writeHead(400);
-        json(res, { error: "fresh must be true or false." });
-        return;
-      }
-      setDailyFreshnessHeaders(res, resolveTestDailyHeaders(opts?.dailyHeaders));
-      json(res, core.getDailyBreakdown());
-      return;
-    }
-    if (pathname === "/api/models") {
-      json(res, core.getModelCosts());
-      return;
-    }
-    if (pathname === "/api/projects") {
-      json(res, core.getAllProjects());
-      return;
-    }
-    if (pathname === "/api/sessions") {
-      const today = new URL(url, "http://localhost").searchParams.get("today") === "true";
-      json(res, readSessionsPayload(core, today));
-      return;
-    }
-    if (pathname.startsWith("/api/projects/")) {
-      let name: string;
-      try {
-        name = decodeURIComponent(pathname.slice("/api/projects/".length));
-      } catch {
-        res.writeHead(400);
-        json(res, { error: "Invalid project name encoding" });
-        return;
-      }
-      const projectSummary = core.getProjectSummary(name);
-      if (!projectSummary) {
-        res.writeHead(404);
-        json(res, { error: "Not found" });
-        return;
-      }
-      json(res, projectSummary);
-      return;
-    }
-    if (pathname === "/api/providers") {
-      json(res, core.getProviderBreakdown());
-      return;
-    }
-    if (pathname === "/api/statbar-signals") {
-      json(res, core.getStatbarSignals());
-      return;
-    }
-    if (pathname === "/api/today") {
-      json(res, { ...computeTodayTotals(core), computedAt: Date.now() });
-      return;
-    }
-    if (pathname === "/api/statusline-context") {
-      const qi = url.indexOf("?");
-      const params = qi >= 0 ? new URLSearchParams(url.slice(qi + 1)) : new URLSearchParams();
-      json(
-        res,
-        await buildStatuslineContext(core, {
-          project: params.get("project")?.trim() || undefined,
-          agent: params.get("agent")?.trim() || undefined,
-          sessions: opts?.sessions ?? [],
-          homeDir: opts?.homeDir,
-          quotasOverride: opts?.quotas,
-        })
-      );
-      return;
-    }
-    if (pathname === "/api/rates") {
-      const scope =
-        new URL(url, "http://localhost").searchParams.get("scope") === "all" ? "all" : "today";
-      json(res, await core.getModelRates(scope));
-      return;
-    }
-    if (pathname === "/api/quota") {
-      json(res, { windows: opts?.quotas ?? (await getCachedQuota(opts?.homeDir ?? homedir())) });
-      return;
-    }
-    if (pathname === "/api/cross-tool") {
-      json(res, await core.getCrossToolComparison());
-      return;
-    }
-    if (pathname === "/api/health") {
-      json(res, readHealthPayload(core));
-      return;
-    }
-    if (pathname === "/api/pricing-status") {
-      json(res, readPricingStatusPayload(opts?.homeDir ?? homedir()));
-      return;
-    }
-    if (pathname === "/api/anomalies") {
-      json(res, readAnomaliesPayload(opts?.homeDir ?? homedir()));
-      return;
-    }
-    if (pathname === "/api/cron-status") {
-      json(res, readCronStatusPayload(opts?.homeDir ?? homedir()));
-      return;
-    }
-    if (pathname === "/api/antigravity-live") {
-      json(res, await readAntigravityLivePayload());
-      return;
-    }
-    if (pathname === "/api/bar-snapshot") {
-      json(
-        res,
-        await buildBarSnapshot(core, {
-          applyFloor: false,
-          homeDir: opts?.homeDir,
-          quotasOverride: opts?.quotas,
-          refreshing: false,
-          computedAt: Date.now(),
-        })
-      );
-      return;
-    }
-    res.writeHead(404);
-    json(res, { error: "Not found" });
   });
 }
