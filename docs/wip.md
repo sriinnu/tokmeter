@@ -38,7 +38,7 @@ Basic test coverage is in place with vitest:
 #### MCP/Drishti (`packages/mcp/`)
 - [x] Formatter tests — `formatNumber()`, `formatCost()`, `formatPercent()`, `formatBar()`, `formatDuration()`, `sparkline()`
 
-**Test runner:** vitest (configured in `vitest.config.ts`)
+**Test runner:** vitest (configured in `vitest.config.mts`)
 
 **Scripts:**
 - `bun test` — run tests

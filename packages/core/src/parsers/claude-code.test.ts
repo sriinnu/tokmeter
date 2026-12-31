@@ -946,7 +946,7 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
     const nestedFile = join(nestedSubDir, "agent-leaf.jsonl");
     writeFileSync(
       nestedFile,
-      [
+      `${[
         JSON.stringify({
           type: "assistant",
           timestamp: "2026-12-20T10:00:00.000Z",
@@ -965,7 +965,7 @@ describe("ClaudeCodeParser — 2026-10-29 accounting audit", () => {
             usage: { input_tokens: 400, output_tokens: 40 },
           },
         }),
-      ].join("\n") + "\n"
+      ].join("\n")}\n`
     );
 
     const parser = new ClaudeCodeParser();

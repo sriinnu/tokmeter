@@ -140,7 +140,7 @@ describe("KimiParser — Kimi Code sessions", () => {
     const t = at("2026-10-21T10:00:00");
     writeFileSync(
       join(subDir, "wire.jsonl"),
-      [
+      `${[
         JSON.stringify({
           type: "usage.record",
           time: t,
@@ -153,7 +153,7 @@ describe("KimiParser — Kimi Code sessions", () => {
           model: "kimi-code/k3",
           usage: { inputOther: 20, output: 4 },
         }),
-      ].join("\n") + "\n"
+      ].join("\n")}\n`
     );
     const records = await new KimiParser().scan(home);
     expect(records).toHaveLength(2);

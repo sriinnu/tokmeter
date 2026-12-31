@@ -608,7 +608,7 @@ async function getHttpSummaryPayload(): Promise<{
 }
 
 export function sanitizeLogField(value: string | undefined): string {
-  const input = (value ?? "").slice(0, 512);
+  const input = (value ?? "").slice(0, 512).replaceAll("\r", " ").replaceAll("\n", " ");
   let out = "";
   for (let i = 0; i < input.length; i++) {
     const code = input.charCodeAt(i);
@@ -1251,10 +1251,13 @@ export function startHttpApi(handlers: HttpApiHandlers): void {
       res.writeHead(405);
       json(res, { error: "Method not allowed" });
     } catch (err) {
-      const safeUrl = sanitizeLogField(req.url);
-      const safeMsg = sanitizeLogField(err instanceof Error ? err.message : String(err));
+      const safeUrl = sanitizeLogField(req.url).replaceAll("\r", " ").replaceAll("\n", " ");
+      const safeMsg = sanitizeLogField(err instanceof Error ? err.message : String(err))
+        .replaceAll("\r", " ")
+        .replaceAll("\n", " ");
       if (process.env.TOKMETER_DAEMON_DEBUG === "1" && err instanceof Error && err.stack) {
-        console.error("HTTP request failed [%s]: %s", safeUrl, err.stack);
+        const safeStack = err.stack.replaceAll("\r", " ").replaceAll("\n", " | ");
+        console.error("HTTP request failed [%s]: %s", safeUrl, safeStack);
       } else {
         console.error("HTTP request failed [%s]: %s", safeUrl, safeMsg);
       }

@@ -31,7 +31,7 @@ function stateDir(home: string) {
 }
 function datePath(home: string, date: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error("Invalid relay date");
-  return join(stateDir(home), date + ".state.json");
+  return join(stateDir(home), `${date}.state.json`);
 }
 export function relayIssues(home: string): Map<string, RelayIssue> {
   const result = new Map<string, RelayIssue>();
@@ -117,7 +117,7 @@ export function keysByDay(records: Iterable<TokenRecord>) {
   return result;
 }
 function receiptFile(home: string, day: DailyAggregate) {
-  return join(stateDir(home), "receipts", day.date + "-" + revision(day) + ".json");
+  return join(stateDir(home), "receipts", `${day.date}-${revision(day)}.json`);
 }
 function proofStamp(home: string, body: string) {
   const path = join(stateDir(home), "receipt-key");
@@ -156,7 +156,7 @@ function persistProof(home: string, day: DailyAggregate, proof: Proof) {
 function digests(home: string, date: string, keys: Proof) {
   const path = join(stateDir(home), "receipt-key");
   if (!existsSync(path))
-    withFileLockSync(path + ".lock", () => {
+    withFileLockSync(`${path}.lock`, () => {
       if (!existsSync(path)) writePrivateFile(path, randomBytes(32));
     });
   ensurePrivateFile(path);
@@ -223,7 +223,7 @@ export function changeDay(
   datePath(home, date);
   const dir = aggregatesStoreDir(home);
   withFileLockSync(join(dir, `.${date}.seal.lock`), () => {
-    const path = join(dir, date + ".json");
+    const path = join(dir, `${date}.json`);
     let current: DailyAggregate | null;
     try {
       current = readDayFile(home, date);
@@ -236,7 +236,7 @@ export function changeDay(
         join(
           stateDir(home),
           "originals",
-          date + "-" + createHash("sha256").update(raw).digest("hex") + ".json"
+          `${date}-${createHash("sha256").update(raw).digest("hex")}.json`
         ),
         raw
       );
@@ -273,7 +273,7 @@ export function changeDay(
         markRelay(home, date, undefined);
         return;
       }
-      const original = join(stateDir(home), "originals", date + "-" + revision(current) + ".json");
+      const original = join(stateDir(home), "originals", `${date}-${revision(current)}.json`);
       if (!existsSync(original)) writePrivateFile(original, readFileSync(path));
     } else if (next) {
       markRelay(home, date, "pending");
@@ -337,7 +337,7 @@ export function addLateReceipts(
 // Never restore over an existing file, including quarantined files. Explicit
 // cleanup removes the recovery copy under the same date lock.
 function confirmedPath(home: string, date: string) {
-  return join(stateDir(home), "confirmed", date + ".sealed.json");
+  return join(stateDir(home), "confirmed", `${date}.sealed.json`);
 }
 function confirmDay(home: string, day: DailyAggregate) {
   writePrivateFile(confirmedPath(home, day.date), JSON.stringify({ revision: revision(day), day }));
@@ -357,7 +357,7 @@ export function recoverAbsentSeals(home: string, warnings: ScanWarning[]) {
   for (const name of readdirSync(root)) {
     if (!/^\d{4}-\d{2}-\d{2}\.sealed\.json$/.test(name)) continue;
     const date = name.slice(0, 10);
-    const target = join(dir, date + ".json");
+    const target = join(dir, `${date}.json`);
     if (existsSync(target)) continue;
     withFileLockSync(join(dir, `.${date}.seal.lock`), () => {
       if (existsSync(target) || !existsSync(confirmedPath(home, date))) return;
@@ -365,7 +365,7 @@ export function recoverAbsentSeals(home: string, warnings: ScanWarning[]) {
       ensurePrivateFile(file);
       const saved = JSON.parse(readFileSync(file, "utf8"));
       if (saved.day?.date !== date || saved.revision !== revision(saved.day))
-        throw Error("Invalid recovery copy for " + date);
+        throw Error(`Invalid recovery copy for ${date}`);
       writeDayFile(home, saved.day);
       warnings.push({
         scope: "history",

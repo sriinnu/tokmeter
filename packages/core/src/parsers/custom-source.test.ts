@@ -98,7 +98,7 @@ describe("CustomSourceParser", () => {
       "usage.jsonl",
       [undefined, "", "   ", 99].map((upstream_account, i) => ({
         ts: 1_790_000_000_000,
-        id: "local-" + i,
+        id: `local-${i}`,
         model: "test",
         input_tokens: 40,
         upstream_issuer: "openai",

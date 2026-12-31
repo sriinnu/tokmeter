@@ -18,7 +18,7 @@ import { appNoticesPlugin } from "./scripts/app-notices.js";
 // Single source for the version shown in the dashboard's About block:
 // scripts/bump-version.sh rewrites this package.json with every release.
 const packageVersion: string = JSON.parse(
-  readFileSync(resolve(__dirname, "package.json"), "utf8")
+  readFileSync(resolve(import.meta.dirname, "package.json"), "utf8")
 ).version;
 
 const DEV_SUMMARY_TTL_MS = 15_000;
@@ -233,6 +233,9 @@ export default defineConfig(({ command }) => ({
           if (id.includes("/radix-ui/") || id.includes("/@radix-ui/")) {
             return "vendor-radix";
           }
+          if (id.includes("/three/")) {
+            return "vendor-three";
+          }
         },
       },
     },
@@ -241,19 +244,19 @@ export default defineConfig(({ command }) => ({
     alias: [
       {
         find: "@sriinnu/tokmeter-core/project-models",
-        replacement: resolve(__dirname, "../core/src/project-models.ts"),
+        replacement: resolve(import.meta.dirname, "../core/src/project-models.ts"),
       },
       {
         find: "@sriinnu/tokmeter-core/project-name",
-        replacement: resolve(__dirname, "../core/src/project-name.ts"),
+        replacement: resolve(import.meta.dirname, "../core/src/project-name.ts"),
       },
       {
         find: "@sriinnu/tokmeter-core/subagent-share",
-        replacement: resolve(__dirname, "../core/src/subagent-share.ts"),
+        replacement: resolve(import.meta.dirname, "../core/src/subagent-share.ts"),
       },
       {
         find: "@sriinnu/tokmeter-core",
-        replacement: resolve(__dirname, "../core/src/index.ts"),
+        replacement: resolve(import.meta.dirname, "../core/src/index.ts"),
       },
     ],
   },

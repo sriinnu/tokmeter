@@ -313,7 +313,7 @@ function renderDigest(
     `  ${chalk.dim("Overall Grade:")}   ${colorGrade(grade)} ${chalk.dim(`(${overallScore.toFixed(0)}/100)`)}`
   );
   console.log(
-    `  ${chalk.dim("Cache:")}           ${measured ? letterGrade(cacheScore) + " " + chalk.dim(`(${cacheScore.toFixed(0)})`) : "Unavailable"}`
+    `  ${chalk.dim("Cache:")}           ${measured ? `${letterGrade(cacheScore)} ${chalk.dim(`(${cacheScore.toFixed(0)})`)}` : "Unavailable"}`
   );
   console.log(
     `  ${chalk.dim("Model Selection:")} ${letterGrade(modelScore)} ${chalk.dim(`(${modelScore.toFixed(0)})`)}`

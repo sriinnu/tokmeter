@@ -709,13 +709,11 @@ function coerceValue(field: ConfigFieldMeta, rawValue: string): unknown {
   }
 }
 
-const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
 export function readPath(obj: unknown, path: string): unknown {
   const parts = path.split(".");
   let cur: unknown = obj;
   for (const p of parts) {
-    if (FORBIDDEN_PATH_KEYS.has(p)) return undefined;
+    if (p === "__proto__" || p === "constructor" || p === "prototype") return undefined;
     if (cur === null || typeof cur !== "object") return undefined;
     if (!Object.hasOwn(cur, p)) return undefined;
     cur = (cur as Record<string, unknown>)[p];
@@ -726,19 +724,26 @@ export function readPath(obj: unknown, path: string): unknown {
 export function writePath(obj: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split(".");
   for (const p of parts) {
-    if (FORBIDDEN_PATH_KEYS.has(p)) {
+    if (p === "__proto__" || p === "constructor" || p === "prototype") {
       throw new Error(`Invalid config path segment: ${p}`);
     }
   }
   let cur: Record<string, unknown> = obj;
   for (let i = 0; i < parts.length - 1; i++) {
     const k = parts[i] as string;
+    if (k === "__proto__" || k === "constructor" || k === "prototype") {
+      throw new Error(`Invalid config path segment: ${k}`);
+    }
     if (!Object.hasOwn(cur, k) || typeof cur[k] !== "object" || cur[k] === null) {
       cur[k] = {};
     }
     cur = cur[k] as Record<string, unknown>;
   }
-  cur[parts[parts.length - 1] as string] = value;
+  const lastKey = parts[parts.length - 1] as string;
+  if (lastKey === "__proto__" || lastKey === "constructor" || lastKey === "prototype") {
+    throw new Error(`Invalid config path segment: ${lastKey}`);
+  }
+  cur[lastKey] = value;
 }
 
 function deepClone<T>(v: T): T {

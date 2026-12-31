@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),\
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added a quiet colophon support menu (`· ♥`) beside `by sriinnu` in `TokmeterBar` (`Star on GitHub` and `Sponsor on GitHub`), plus a one-time, dismissible Milestone Whisper pill after genuine local-ledger milestones (7-day streak, 10M+ tokens tracked, or 14+ active days) when no urgent footer badge is shown.
+
+### Changed
+
+- Upgraded `vitest` from `4.1.12` to `5.1.2`, migrated `vitest.config.ts` to `vitest.config.mts` using `import.meta.dirname`, replaced `__dirname` with `import.meta.dirname` in `packages/web/vite.config.ts`, split `three` into a dedicated `vendor-three` chunk, and cleared all 27 Biome `lint/style/useTemplate` info diagnostics.
+
+### Fixed
+
+- Tightened inline prototype-pollution checks in `packages/core/src/config-service.ts` and explicit CRLF log sanitization in `packages/mcp/src/daemon/http-api.ts` for CodeQL clarity, guarded `scanIntervalSeconds` against `NaN`/`<= 0` in `packages/mcp/src/daemon/server.ts` (eliminating `TimeoutNaNWarning` and potential 1ms `setInterval` spin), and hardened `packages/mcp/src/daemon/push.test.ts` against parallel CPU-load flakes.
+
 ## [1.30.6] - 2026-12-31
 
 ### Security

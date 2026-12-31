@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 
-const rootDir = typeof __dirname === "string" ? __dirname : process.cwd();
+const rootDir = import.meta.dirname;
 
 export default defineConfig({
   resolve: {
