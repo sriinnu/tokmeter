@@ -28,6 +28,7 @@ struct FooterBar: View {
 
     /// Refresh icon rotation — spins while `loader.isLoading` is true.
     @State private var refreshAngle: Double = 0
+    @AppStorage(SupportLinks.dismissedKey) private var milestoneDismissed: Bool = false
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1"
@@ -53,6 +54,12 @@ struct FooterBar: View {
             }
             .buttonStyle(.plain)
             .help("Built by sriinnu — open GitHub profile")
+            SupportColophonMenu(
+                theme: theme,
+                printFont: printFont,
+                printColor: printColor,
+                onInteract: { milestoneDismissed = true }
+            )
             Spacer(minLength: 8)
             Text("v\(appVersion)")
                 .monospacedDigit()
@@ -83,9 +90,20 @@ struct FooterBar: View {
     @ViewBuilder
     private var pricingRow: some View {
         let hasPartialStale = loader.isDaemonAlive && (!loader.partialStaleSections.isEmpty || loader.dailyRefreshFailed)
-        if loader.pricingMtime > 0 || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
-            || (loader.pricingAnomalies?.total ?? 0) > 0 || hasPartialStale || loader.isRefreshingHistory
-            || loader.isDaemonDelayed || loader.catchupProgress?.active == true {
+        let hasUrgentBadge = hasPartialStale
+            || !(loader.healthStatus?.unpricedModels.isEmpty ?? true)
+            || (loader.pricingAnomalies?.total ?? 0) > 0
+            || loader.isRefreshingHistory
+            || loader.isDaemonDelayed
+            || loader.catchupProgress?.active == true
+        let whisperPrompt: MilestoneWhisperPrompt? = (loader.hasFreshData && loader.isDaemonAlive && !hasUrgentBadge)
+            ? MilestoneWhisper.evaluate(
+                stats: loader.stats,
+                totalTokens: loader.totalTokens,
+                hasDismissed: milestoneDismissed
+            )
+            : nil
+        if loader.pricingMtime > 0 || hasUrgentBadge || whisperPrompt != nil {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     pricingFreshnessBadge
@@ -96,6 +114,17 @@ struct FooterBar: View {
                     partialDataBadge
                     unpricedBadge
                     anomalyBadge
+                    if let prompt = whisperPrompt {
+                        MilestoneWhisperPill(
+                            prompt: prompt,
+                            theme: theme,
+                            onOpenRepo: {
+                                milestoneDismissed = true
+                                NSWorkspace.shared.open(SupportLinks.repoURL)
+                            },
+                            onDismiss: { milestoneDismissed = true }
+                        )
+                    }
                 }
                 InlineFlowLayout(horizontalSpacing: 8, verticalSpacing: 4) {
                     pricingFreshnessBadge
@@ -105,6 +134,17 @@ struct FooterBar: View {
                     partialDataBadge
                     unpricedBadge
                     anomalyBadge
+                    if let prompt = whisperPrompt {
+                        MilestoneWhisperPill(
+                            prompt: prompt,
+                            theme: theme,
+                            onOpenRepo: {
+                                milestoneDismissed = true
+                                NSWorkspace.shared.open(SupportLinks.repoURL)
+                            },
+                            onDismiss: { milestoneDismissed = true }
+                        )
+                    }
                 }
             }
             .font(printFont)

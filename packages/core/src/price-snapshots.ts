@@ -8,7 +8,7 @@ function dir(home: string) {
 }
 function path(home: string, date: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Error("Invalid rate date");
-  return join(dir(home), date + ".json");
+  return join(dir(home), `${date}.json`);
 }
 // A process may disappear between the last live scan and tomorrow's first
 // scan. Capture the day's cards independently of the five-minute journal.
@@ -18,13 +18,13 @@ export function readRateSnapshot(home: string, date: string): DayPrices | undefi
   ensurePrivateFile(file);
   const saved = JSON.parse(readFileSync(file, "utf8"));
   if (saved.date !== date || !saved.prices || typeof saved.prices !== "object")
-    throw Error("Invalid rate snapshot " + date);
+    throw Error(`Invalid rate snapshot ${date}`);
   return saved.prices;
 }
 export function saveRateSnapshot(home: string, date: string, prices: DayPrices) {
   if (!Object.keys(prices).length) return;
   const file = path(home, date);
-  withFileLockSync(file + ".lock", () => {
+  withFileLockSync(`${file}.lock`, () => {
     const previous = readRateSnapshot(home, date);
     const merged = { ...previous, ...prices };
     if (JSON.stringify(previous) !== JSON.stringify(merged))

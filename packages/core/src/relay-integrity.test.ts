@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 const date = "2026-06-13";
-const timestamp = Date.parse(date + "T12:00:00");
+const timestamp = Date.parse(`${date}T12:00:00`);
 const rec = (id: string, tokens: number, project = "A"): TokenRecord => ({
   timestamp,
   apiCallId: id,
@@ -64,18 +64,18 @@ test("retry only explicitly incomplete dates behind the newest day", async () =>
     { ...rec("later", 10), timestamp: timestamp + 86400000 },
   ])[0]!;
   writeDayFile(home, later);
-  const file = join(home, ".cache/tokmeter/aggregates", later.date + ".json");
+  const file = join(home, ".cache/tokmeter/aggregates", `${later.date}.json`);
   const bytes = readFileSync(file);
   markRelay(home, date, "failed");
   const root = join(home, ".claude/projects/demo");
   mkdirSync(root, { recursive: true });
   writeFileSync(
     join(root, "example.jsonl"),
-    JSON.stringify({
+    `${JSON.stringify({
       type: "assistant",
       timestamp: new Date(timestamp).toISOString(),
       message: { id: "call", model: "m", usage: { input_tokens: 28 } },
-    }) + "\n"
+    })}\n`
   );
   const ctx = { homeDir: home, skipPricing: true } as ScanContext;
   const state = await refreshFromRelay(ctx, Date.parse("2026-06-15T12:00:00"), [], false);
@@ -111,7 +111,7 @@ test("confirmed late calls are added once at the original rate, never by netting
 test("a confirmed seal can be recovered after file loss, explicit removal stays removed", () => {
   const day = aggregate(rec("original", 12));
   changeDay(home, date, null, day);
-  rmSync(join(home, ".cache/tokmeter/aggregates", date + ".json"));
+  rmSync(join(home, ".cache/tokmeter/aggregates", `${date}.json`));
   recoverAbsentSeals(home, []);
   expect(readDayFile(home, date)).toEqual(day);
   changeDay(home, date, day, null, { allowRemoval: true });

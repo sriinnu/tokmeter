@@ -797,8 +797,7 @@ export class TokmeterCore {
     } catch {
       this.scanMeta.warnings.push({
         scope: "cache",
-        message:
-          "Could not persist rates for " + acc.date + ". Keeping the previous price snapshot.",
+        message: `Could not persist rates for ${acc.date}. Keeping the previous price snapshot.`,
       });
     }
   }

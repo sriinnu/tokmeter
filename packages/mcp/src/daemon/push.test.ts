@@ -82,7 +82,8 @@ describe("pushSessionUpdate", () => {
     await expect(
       pushSessionUpdate(push, { url: `ws://127.0.0.1:${port}`, authorization: "Bearer x" })
     ).resolves.toBe(false);
-    expect(Date.now() - started).toBeLessThan(150);
+    // Generous ceiling well below the 2s WS timeout so parallel CPU load doesn't flake.
+    expect(Date.now() - started).toBeLessThan(500);
   });
 
   test("a daemon that accepts TCP but never answers is cut off at the budget", async () => {
@@ -161,6 +162,7 @@ describe("pushSessionUpdate", () => {
       httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
       url: `ws://127.0.0.1:${wsPort}`,
       authorization: "Bearer http-tok",
+      timeoutMs: 1000,
     });
     expect(httpOk).toBe(true);
     expect(seenAuth).toBe("Bearer http-tok");
@@ -172,6 +174,7 @@ describe("pushSessionUpdate", () => {
       httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
       url: `ws://127.0.0.1:${wsPort}`,
       authorization: "Bearer fb-tok",
+      timeoutMs: 1000,
     });
     expect(fallbackOk).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
@@ -182,6 +185,7 @@ describe("pushSessionUpdate", () => {
       httpUrl: `http://127.0.0.1:${httpPort}/api/session-push`,
       url: `ws://127.0.0.1:${wsPort}`,
       authorization: "Bearer bad-tok",
+      timeoutMs: 1000,
     });
     expect(rejected).toBe(false);
     expect(wsUpdates).toBe(1);

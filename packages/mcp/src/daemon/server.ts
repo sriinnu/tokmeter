@@ -135,12 +135,17 @@ const MAX_WS_CLIENTS = 128;
 const MAX_SESSIONS_PER_CLIENT = 64;
 const touchedKey = (provider: string, sessionId: string) => JSON.stringify([provider, sessionId]);
 
+function readScanIntervalSeconds(): number {
+  const raw = loadConfig().daemon?.scanIntervalSeconds;
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 60;
+}
+
 function syncSubscriberRefresh(): void {
   if (eventSubscribers.size === 0) {
     if (subscriberRefreshInterval) clearInterval(subscriberRefreshInterval);
     subscriberRefreshInterval = null;
   } else if (!subscriberRefreshInterval) {
-    const intervalMs = loadConfig().daemon.scanIntervalSeconds * 1000;
+    const intervalMs = readScanIntervalSeconds() * 1000;
     subscriberRefreshInterval = setInterval(() => refreshSubscribedCore(intervalMs), intervalMs);
     subscriberRefreshInterval.unref?.();
   }
@@ -261,8 +266,8 @@ export function startDaemon(): void {
       reassertLegacyShims();
     }, 10_000);
 
-    if (loadConfig().daemon.antigravityLivePolling) {
-      const scanIntervalMs = Math.max(loadConfig().daemon.scanIntervalSeconds, 30) * 1000;
+    if (loadConfig().daemon?.antigravityLivePolling) {
+      const scanIntervalMs = Math.max(readScanIntervalSeconds(), 30) * 1000;
       antigravityLivePollInterval = setInterval(() => {
         void pollAntigravityLiveStatus().catch(() => {});
       }, scanIntervalMs);

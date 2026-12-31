@@ -406,7 +406,7 @@ export function registerInsightTools(server: McpServer): void {
         `     ├─ Uncached Input:   ${fmtNum(usage.uncachedInputTokens)} tokens`,
         `     └─ Total Input:   ${fmtNum(usage.totalInputTokens)} tokens`,
         "",
-        `  Net cache savings at API rates: ${econ?.netUsd == null ? "Unavailable" : fmtCost(econ.netUsd) + " (" + fmtNum(econ.pricedTokens) + " of " + fmtNum(econ.cacheTokens) + " cache tokens priced)"}`,
+        `  Net cache savings at API rates: ${econ?.netUsd == null ? "Unavailable" : `${fmtCost(econ.netUsd)} (${fmtNum(econ.pricedTokens)} of ${fmtNum(econ.cacheTokens)} cache tokens priced)`}`,
         "",
       ];
 
