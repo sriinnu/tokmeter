@@ -34,7 +34,7 @@ enum DaemonError: Error, LocalizedError {
     }
 }
 
-final class DaemonClient {
+final class DaemonClient: @unchecked Sendable {
     static let shared = DaemonClient()
 
     /// API version this client expects from the daemon. If the daemon's

@@ -1,7 +1,7 @@
 import type { ModelSummary } from "@sriinnu/tokmeter";
 import { Box, Text, useStdout } from "ink";
 import { BarChart } from "../components/BarChart.js";
-import { formatNum, truncateLabel } from "../format.js";
+import { formatNum, getStdoutColumns, truncateLabel } from "../format.js";
 import { T } from "../theme.js";
 
 interface ModelsViewProps {
@@ -11,7 +11,7 @@ interface ModelsViewProps {
 
 export function ModelsView({ models, totalCost }: ModelsViewProps) {
   const { stdout } = useStdout();
-  const columns = stdout?.columns ?? 80;
+  const columns = getStdoutColumns(stdout);
   const modelColWidth = columns >= 96 ? 28 : 22;
 
   if (models.length === 0) {

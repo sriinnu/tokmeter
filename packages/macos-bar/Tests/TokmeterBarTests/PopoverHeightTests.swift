@@ -29,24 +29,18 @@ final class PopoverHeightTests: XCTestCase {
             window.contentView = host
             let topEdge = window.frame.maxY
             func settle() -> CGFloat {
-                for _ in 0..<12 {
-                    host.layoutSubtreeIfNeeded()
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-                }
+                let height = settleWindowFrame(host, window: window, expectedTopEdge: topEdge, maxPasses: 25, step: 0.005)
                 XCTAssertEqual(window.frame.height, host.fittingSize.height, accuracy: 1,
                                "\(theme): window height doesn't follow the panel")
                 XCTAssertEqual(window.frame.maxY, topEdge, accuracy: 1,
                                "\(theme): window moved its top edge instead of resizing down")
-                return window.frame.height
+                return height
             }
             // Opening the panel: the system hangs the window under the menu
             // bar (top edge at topEdge) and the panel becomes visible. An
             // offscreen test window never becomes visible, so post the
             // notification the app listens for, with the occlusion it reports.
-            for _ in 0..<12 {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            }
+            settleLayout(host, maxPasses: 20, step: 0.005)
             window.setFrameTopLeftPoint(NSPoint(x: 0, y: topEdge))
             PanelVisibility.treatOffscreenAsVisibleForTests = true
             NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: window)

@@ -139,6 +139,7 @@ describe("daemon contract — Swift decode structs stay within their TS source s
     const agentsTs = read("core/src/agents.ts");
     const snapshotsTs = read("mcp/src/daemon/snapshots.ts");
     const httpApiTs = read("mcp/src/daemon/http-api.ts");
+    const httpHeadersTs = read("mcp/src/daemon/http-headers.ts");
     const scopedRoutesTs = read("mcp/src/daemon/scoped-routes.ts");
     const contractPath = join(packagesDir, "..", "contracts", "daemon-api-contract.json");
     const contract = JSON.parse(readFileSync(contractPath, "utf8")) as {
@@ -176,9 +177,9 @@ describe("daemon contract — Swift decode structs stay within their TS source s
     expect(scopedRoutesTs).toContain('pathname === "/api/agents"');
     expect(httpApiTs).toContain('pathname === "/api/agents"');
     expect(httpApiTs).toContain("setDailyFreshnessHeaders");
-    expect(httpApiTs).toContain("X-Tokmeter-Computed-At");
-    expect(httpApiTs).toContain("X-Tokmeter-Refreshing");
-    expect(httpApiTs).toContain("X-Tokmeter-Refresh-Failed");
+    expect(httpHeadersTs).toContain("X-Tokmeter-Computed-At");
+    expect(httpHeadersTs).toContain("X-Tokmeter-Refreshing");
+    expect(httpHeadersTs).toContain("X-Tokmeter-Refresh-Failed");
 
     // Verify Swift structs match TS interfaces directly (including optionality parity).
     for (const f of swiftStructFields(modelsSwift, "AgentAttributionNode")) {

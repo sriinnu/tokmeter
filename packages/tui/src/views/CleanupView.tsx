@@ -15,7 +15,7 @@ import {
   type TokmeterCore,
 } from "@sriinnu/tokmeter";
 import { Box, type Key, Text, useInput } from "ink";
-import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatNum } from "../format.js";
 import { T } from "../theme.js";
 
@@ -53,7 +53,7 @@ interface CleanupViewProps {
   core: TokmeterCore;
   projects: ProjectSummary[];
   onRefresh: () => Promise<void>;
-  inputHandlerRef?: MutableRefObject<((input: string, key: Key) => boolean) | null>;
+  inputHandlerRef?: RefObject<((input: string, key: Key) => boolean) | null>;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ import { localDateKey, sanitizeDataLabel, TokmeterCore } from "@sriinnu/tokmeter
 import Table from "cli-table3";
 import { olderThanToIsoCutoff, parseArgs } from "./args.js";
 import { runBar } from "./commands/bar.js";
+import { runDoctor } from "./commands/doctor.js";
 import { runGit } from "./commands/git.js";
 import { runPricingAudit } from "./commands/pricing-audit.js";
 import { runReceipt } from "./commands/receipt.js";
@@ -107,6 +108,12 @@ async function main() {
 
   if (args.command === "bar") {
     await runBar(args);
+    return;
+  }
+
+  if (args.command === "doctor") {
+    const code = await runDoctor({ json: args.json });
+    if (code !== 0) process.exit(code);
     return;
   }
 

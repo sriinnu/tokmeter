@@ -34,12 +34,7 @@ final class PopoverLayoutTests: XCTestCase {
         window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         func settle() -> CGFloat {
-            for _ in 0..<10 {
-                host.layoutSubtreeIfNeeded()
-                window.setContentSize(host.fittingSize)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            }
-            return host.fittingSize.height
+            settleLayout(host, window: window, resizeWindow: true, maxPasses: 20, step: 0.005).height
         }
         // Even with no usage records, the explanation and disclosure must fit
         // between the actual production hero and footer on the first opening.
@@ -78,12 +73,7 @@ final class PopoverLayoutTests: XCTestCase {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         func settle() -> CGFloat {
-            for _ in 0..<10 {
-                host.layoutSubtreeIfNeeded()
-                window.setContentSize(host.fittingSize)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            }
-            return host.fittingSize.height
+            settleLayout(host, window: window, resizeWindow: true, maxPasses: 20, step: 0.005).height
         }
         let collapsed = settle()
         XCTAssertGreaterThan(collapsed, 30)
@@ -108,11 +98,7 @@ final class PopoverLayoutTests: XCTestCase {
         window.contentView = host
         func measuredHeight() -> CGFloat {
             // Geometry preferences commit on the next layout/run-loop turn.
-            for _ in 0..<5 {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            }
-            return host.fittingSize.height
+            settleLayout(host, maxPasses: 15, step: 0.005).height
         }
         XCTAssertEqual(measuredHeight(), 160, accuracy: 1)
         model.height = 900
@@ -282,11 +268,7 @@ final class PopoverLayoutTests: XCTestCase {
                                   styleMask: [.borderless], backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
             window.contentView = host
-            for _ in 0..<10 {
-                host.layoutSubtreeIfNeeded()
-                window.setContentSize(host.fittingSize)
-                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            }
+            settleLayout(host, window: window, resizeWindow: true, maxPasses: 20, step: 0.005)
 
             XCTAssertLessThanOrEqual(host.fittingSize.width, 401, "Popover widened past 400pt on theme \(theme.rawValue)")
             let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover")
@@ -335,10 +317,7 @@ final class PopoverLayoutTests: XCTestCase {
         let window = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: theme.backgroundMode.isLight ? .aqua : .darkAqua)
         window.contentView = host
-        for _ in 0..<5 {
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        }
+        settleLayout(host, maxPasses: 10, step: 0.005)
 
         loader.todayModels = [
             ModelUsage(model: "gemini-4-hydrogen", provider: "antigravity", cost: 2.94,
@@ -349,11 +328,7 @@ final class PopoverLayoutTests: XCTestCase {
         loader.todayProjects = [
             ProjectData(project: "inkling", totalCost: 2.94, totalTokens: 746_400_000, activeDays: 1, lastUsed: nil),
         ]
-        for _ in 0..<10 {
-            host.layoutSubtreeIfNeeded()
-            window.setContentSize(host.fittingSize)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-        }
+        settleLayout(host, window: window, resizeWindow: true, maxPasses: 20, step: 0.005)
 
         let scrollView = try XCTUnwrap(findFirstScrollView(in: host), "Expected NSScrollView in popover (\(theme.rawValue))")
         let docWidth = scrollView.documentView?.frame.width ?? 0
