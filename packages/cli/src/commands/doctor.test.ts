@@ -57,30 +57,41 @@ describe("tokmeter doctor", () => {
     const tokenPath = join(daemonDir, "daemon.token");
     const fixtureValue = "ab".repeat(32);
     writeFileSync(tokenPath, fixtureValue, "utf8");
-    chmodSync(tokenPath, 0o644);
-
     const report = await collectDoctorReport({
       homeDir: home,
       nodeVersion: "v22.16.0",
-      platform: "linux",
+      platform: "win32",
       probeDaemon: async () => "ready",
     });
-
-    const daemonCheck = report.checks.find((c) => c.id === "daemon");
-    expect(daemonCheck?.status).toBe("warn");
-    expect(daemonCheck?.detail).toContain("0644");
+    expect(report.checks.find((c) => c.id === "daemon")?.status).toBe("ok");
+    expect(report.checks.find((c) => c.id === "daemon")?.detail).toContain("token present");
     expect(JSON.stringify(report)).not.toContain(fixtureValue);
     expect(formatDoctorReport(report)).not.toContain(fixtureValue);
 
-    chmodSync(tokenPath, 0o600);
-    const fixedReport = await collectDoctorReport({
-      homeDir: home,
-      nodeVersion: "v22.16.0",
-      platform: "linux",
-      probeDaemon: async () => "ready",
-    });
-    expect(fixedReport.checks.find((c) => c.id === "daemon")?.status).toBe("ok");
-    expect(JSON.stringify(fixedReport)).not.toContain(fixtureValue);
+    if (process.platform !== "win32") {
+      chmodSync(tokenPath, 0o644);
+      const warnReport = await collectDoctorReport({
+        homeDir: home,
+        nodeVersion: "v22.16.0",
+        platform: "linux",
+        probeDaemon: async () => "ready",
+      });
+      const daemonCheck = warnReport.checks.find((c) => c.id === "daemon");
+      expect(daemonCheck?.status).toBe("warn");
+      expect(daemonCheck?.detail).toContain("0644");
+      expect(JSON.stringify(warnReport)).not.toContain(fixtureValue);
+      expect(formatDoctorReport(warnReport)).not.toContain(fixtureValue);
+
+      chmodSync(tokenPath, 0o600);
+      const fixedReport = await collectDoctorReport({
+        homeDir: home,
+        nodeVersion: "v22.16.0",
+        platform: "linux",
+        probeDaemon: async () => "ready",
+      });
+      expect(fixedReport.checks.find((c) => c.id === "daemon")?.status).toBe("ok");
+      expect(JSON.stringify(fixedReport)).not.toContain(fixtureValue);
+    }
   });
 
   it("detects macOS LaunchAgent ProcessType Background warning and fresh/stale kosha pricing", async () => {
