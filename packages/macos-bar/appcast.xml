@@ -7,6 +7,15 @@
         <description>Auto-update feed for TokmeterBar.app</description>
         <language>en</language>
         <item>
+            <title>TokmeterBar 1.31.0</title>
+            <pubDate>Fri, 01 Jan 2027 19:25:41 +0000</pubDate>
+            <sparkle:version>102</sparkle:version>
+            <sparkle:shortVersionString>1.31.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description>&lt;p&gt;See release notes at &lt;a href="https://github.com/sriinnu/tokmeter/releases/tag/v1.31.0"&gt;v1.31.0&lt;/a&gt;.&lt;/p&gt;</description>
+            <enclosure url="https://github.com/sriinnu/tokmeter/releases/download/v1.31.0/TokmeterBar-1.31.0.zip" type="application/octet-stream" sparkle:edSignature="n+z3sM/iRIoiv0/5vgSsUW3mhDiiaP01BOi9UtK2H/g7VwRnkxi0+uPUUZuFzkQSjTiLOzjRZPYsIcoeld+KDA==" length="10095999" />
+        </item>
+        <item>
             <title>TokmeterBar 1.30.6</title>
             <pubDate>Thu, 31 Dec 2026 14:41:57 +0000</pubDate>
             <sparkle:version>101</sparkle:version>
@@ -422,6 +431,6 @@
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: U0f/gRr0Q4AiXjymTmKLxR8ynurHluhtqofP603soRFnlQRWctKLcNisvJOdvVZnJbVoIqTgKATnlu2PvLocBg==
-length: 37068
+edSignature: kjJZTOW/KvFCEekl6rlkt4LX8fenBs4MC4cEL0rkK62FhMA3gBxuLWCvd8/HDEZSFXARbgciuBDFeypD+E3NBg==
+length: 37862
 -->
